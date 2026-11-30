@@ -6,13 +6,16 @@ import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import com.saltnote.bridge.StrokeSample
 import com.saltnote.ui.components.CalloutKind
+import com.saltnote.ui.components.CommandPaletteAction
 import com.saltnote.ui.components.LanPairingCodec
 import com.saltnote.ui.components.MdBlock
 import com.saltnote.ui.components.StrokeGeometry
 import com.saltnote.ui.components.colorToHexString
 import com.saltnote.ui.components.colorToHsv
+import com.saltnote.ui.components.filterCommandPaletteItems
 import com.saltnote.ui.components.hsvToColor
 import com.saltnote.ui.components.normalizeVaultImageRelPath
+import com.saltnote.ui.components.parseDocumentOutlineHeadings
 import com.saltnote.ui.components.parseHexColorOrNull
 import com.saltnote.ui.components.parseMarkdownBlocks
 import com.saltnote.ui.components.stripMathDelimiters
@@ -20,6 +23,8 @@ import com.saltnote.ui.i18n.AppLanguage
 import com.saltnote.ui.i18n.resolveAiOutputLanguageCode
 import com.saltnote.ui.i18n.resolveAppLanguage
 import com.saltnote.ui.i18n.stringsFor
+import com.saltnote.ui.state.WindowTier
+import com.saltnote.ui.state.resolveWindowTier
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
@@ -376,5 +381,124 @@ class SaltUiComponentsTest {
         assertEquals("Home", stringsFor(AppLanguage.En).navHome)
         assertEquals("首页", stringsFor(AppLanguage.ZhCn).navHome)
         assertEquals("首頁", stringsFor(AppLanguage.ZhTw).navHome)
+    }
+
+    @Test
+    fun windowTierBreakpointsMatchAdaptiveShell() {
+        assertEquals(WindowTier.Compact, resolveWindowTier(390f))
+        assertEquals(WindowTier.Compact, resolveWindowTier(599f))
+        assertEquals(WindowTier.Medium, resolveWindowTier(600f))
+        assertEquals(WindowTier.Medium, resolveWindowTier(959f))
+        assertEquals(WindowTier.Expanded, resolveWindowTier(960f))
+        assertEquals(WindowTier.Expanded, resolveWindowTier(1280f))
+    }
+
+    @Test
+    fun remasterLocalizedStringsCoverAllLanguages() {
+        val languages = listOf(
+            AppLanguage.ZhCn,
+            AppLanguage.ZhTw,
+            AppLanguage.En,
+            AppLanguage.Ja,
+            AppLanguage.Ko,
+        )
+        languages.forEach { lang ->
+            val s = stringsFor(lang)
+            val required = listOf(
+                s.navTodayHub,
+                s.quickCaptureSheetTitle,
+                s.continueLastNote,
+                s.todayPulseNotes,
+                s.todayPulseInbox,
+                s.todayPulseDue,
+                s.commandPalettePlaceholder,
+                s.commandPaletteEmpty,
+                s.cmdSectionActions,
+                s.cmdSectionNotes,
+                s.cmdNewNote,
+                s.cmdToggleDarkTheme,
+                s.cmdToggleSidebar,
+                s.cmdToggleSaltTray,
+                s.cmdSwitchCanvasDoc,
+                s.cmdTriggerSync,
+                s.cmdStartMicroReview,
+                s.cmdShortcutsTitle,
+                s.paperStyleTitle,
+                s.paperPatternDot,
+                s.paperPatternGrid,
+                s.paperPatternLined,
+                s.paperPatternBlank,
+                s.paperToneAuto,
+                s.paperToneSalt,
+                s.paperToneIvory,
+                s.paperToneKraft,
+                s.dockPositionLabel,
+                s.dockTop,
+                s.dockLeft,
+                s.dockRight,
+                s.outlineTitle,
+                s.outlineEmpty,
+                s.formatHeading,
+                s.formatBold,
+                s.formatList,
+                s.formatMath,
+                s.formatCode,
+                s.saltHaloToolsLabel,
+                s.reviewSessionSettings,
+                s.searchCardsPlaceholder,
+                s.shortcutsHintReview,
+                s.shortcutsHintGlobal,
+                s.advancedManualConnect,
+                s.filterKindAll,
+                s.filterKindPhoto,
+                s.filterKindVoice,
+                s.filterKindText,
+                s.providerConfigured,
+                s.providerUnconfigured,
+                s.expandDetails,
+                s.collapseDetails,
+                s.lightThemeTitle,
+            )
+            assertTrue(
+                required.all { it.isNotBlank() },
+                "All remaster strings must be non-blank for language $lang",
+            )
+        }
+    }
+
+    @Test
+    fun parseDocumentOutlineHeadingsIgnoresCodeFences() {
+        val md = """
+            # SaltNote Architecture
+            Intro text
+            ```kotlin
+            # Not a heading inside code
+            ```
+            ## Dual Canvas
+            ### Paper Presets
+            #### Ignored level 4
+        """.trimIndent()
+        val headings = parseDocumentOutlineHeadings(md)
+        assertEquals(3, headings.size)
+        assertEquals(1, headings[0].level)
+        assertEquals("SaltNote Architecture", headings[0].text)
+        assertEquals(2, headings[1].level)
+        assertEquals("Dual Canvas", headings[1].text)
+        assertEquals(3, headings[2].level)
+        assertEquals("Paper Presets", headings[2].text)
+    }
+
+    @Test
+    fun filterCommandPaletteItemsSupportsMultiTermMatching() {
+        val actions = listOf(
+            CommandPaletteAction("a1", "New Note", "Notes", "Ctrl+N"),
+            CommandPaletteAction("a2", "Toggle Dark Paper", "Settings"),
+            CommandPaletteAction("n1", "Linear Algebra Lecture", "Study · #math", isNote = true),
+        )
+        assertEquals(3, filterCommandPaletteItems("", actions).size)
+        val mathNotes = filterCommandPaletteItems("algebra math", actions)
+        assertEquals(1, mathNotes.size)
+        assertEquals("n1", mathNotes[0].id)
+        assertTrue(filterCommandPaletteItems("nonexistent", actions).isEmpty())
     }
 }

@@ -298,6 +298,7 @@ data class SaltStrings(
     val connectionFailed: String,
     val inboxStrings: SaltInboxStrings,
     val v03Strings: SaltV03Strings,
+    val remasterStrings: SaltRemasterStrings,
 ) {
     val navInbox: String get() = inboxStrings.navInbox
     val hubTitle: String get() = inboxStrings.hubTitle
@@ -440,7 +441,382 @@ data class SaltStrings(
     val imageSyncingFallbackHint: String get() = v03Strings.imageSyncingFallbackHint
     val imageMissingHint: String get() = v03Strings.imageMissingHint
     val tapToZoomImage: String get() = v03Strings.tapToZoomImage
+
+    // Remaster forwarding properties
+    val navTodayHub: String get() = remasterStrings.navTodayHub
+    val quickCaptureSheetTitle: String get() = remasterStrings.quickCaptureSheetTitle
+    val continueLastNote: String get() = remasterStrings.continueLastNote
+    val todayPulseNotes: String get() = remasterStrings.todayPulseNotes
+    val todayPulseInbox: String get() = remasterStrings.todayPulseInbox
+    val todayPulseDue: String get() = remasterStrings.todayPulseDue
+    val commandPalettePlaceholder: String get() = remasterStrings.commandPalettePlaceholder
+    val commandPaletteEmpty: String get() = remasterStrings.commandPaletteEmpty
+    val cmdSectionActions: String get() = remasterStrings.cmdSectionActions
+    val cmdSectionNotes: String get() = remasterStrings.cmdSectionNotes
+    val cmdNewNote: String get() = remasterStrings.cmdNewNote
+    val cmdToggleDarkTheme: String get() = remasterStrings.cmdToggleDarkTheme
+    val cmdToggleSidebar: String get() = remasterStrings.cmdToggleSidebar
+    val cmdToggleSaltTray: String get() = remasterStrings.cmdToggleSaltTray
+    val cmdSwitchCanvasDoc: String get() = remasterStrings.cmdSwitchCanvasDoc
+    val cmdTriggerSync: String get() = remasterStrings.cmdTriggerSync
+    val cmdStartMicroReview: String get() = remasterStrings.cmdStartMicroReview
+    val cmdShortcutsTitle: String get() = remasterStrings.cmdShortcutsTitle
+    val paperStyleTitle: String get() = remasterStrings.paperStyleTitle
+    val paperPatternDot: String get() = remasterStrings.paperPatternDot
+    val paperPatternGrid: String get() = remasterStrings.paperPatternGrid
+    val paperPatternLined: String get() = remasterStrings.paperPatternLined
+    val paperPatternBlank: String get() = remasterStrings.paperPatternBlank
+    val paperToneAuto: String get() = remasterStrings.paperToneAuto
+    val paperToneSalt: String get() = remasterStrings.paperToneSalt
+    val paperToneIvory: String get() = remasterStrings.paperToneIvory
+    val paperToneKraft: String get() = remasterStrings.paperToneKraft
+    val dockPositionLabel: String get() = remasterStrings.dockPositionLabel
+    val dockTop: String get() = remasterStrings.dockTop
+    val dockLeft: String get() = remasterStrings.dockLeft
+    val dockRight: String get() = remasterStrings.dockRight
+    val outlineTitle: String get() = remasterStrings.outlineTitle
+    val outlineEmpty: String get() = remasterStrings.outlineEmpty
+    val formatHeading: String get() = remasterStrings.formatHeading
+    val formatBold: String get() = remasterStrings.formatBold
+    val formatList: String get() = remasterStrings.formatList
+    val formatMath: String get() = remasterStrings.formatMath
+    val formatCode: String get() = remasterStrings.formatCode
+    val saltHaloToolsLabel: String get() = remasterStrings.saltHaloToolsLabel
+    val reviewSessionSettings: String get() = remasterStrings.reviewSessionSettings
+    val searchCardsPlaceholder: String get() = remasterStrings.searchCardsPlaceholder
+    val shortcutsHintReview: String get() = remasterStrings.shortcutsHintReview
+    val shortcutsHintGlobal: String get() = remasterStrings.shortcutsHintGlobal
+    val advancedManualConnect: String get() = remasterStrings.advancedManualConnect
+    val filterKindAll: String get() = remasterStrings.filterKindAll
+    val filterKindPhoto: String get() = remasterStrings.filterKindPhoto
+    val filterKindVoice: String get() = remasterStrings.filterKindVoice
+    val filterKindText: String get() = remasterStrings.filterKindText
+    val providerConfigured: String get() = remasterStrings.providerConfigured
+    val providerUnconfigured: String get() = remasterStrings.providerUnconfigured
+    val expandDetails: String get() = remasterStrings.expandDetails
+    val collapseDetails: String get() = remasterStrings.collapseDetails
+    val lightThemeTitle: String get() = remasterStrings.lightThemeTitle
 }
+
+data class SaltRemasterStrings(
+    val navTodayHub: String,
+    val quickCaptureSheetTitle: String,
+    val continueLastNote: String,
+    val todayPulseNotes: String,
+    val todayPulseInbox: String,
+    val todayPulseDue: String,
+    val commandPalettePlaceholder: String,
+    val commandPaletteEmpty: String,
+    val cmdSectionActions: String,
+    val cmdSectionNotes: String,
+    val cmdNewNote: String,
+    val cmdToggleDarkTheme: String,
+    val cmdToggleSidebar: String,
+    val cmdToggleSaltTray: String,
+    val cmdSwitchCanvasDoc: String,
+    val cmdTriggerSync: String,
+    val cmdStartMicroReview: String,
+    val cmdShortcutsTitle: String,
+    val paperStyleTitle: String,
+    val paperPatternDot: String,
+    val paperPatternGrid: String,
+    val paperPatternLined: String,
+    val paperPatternBlank: String,
+    val paperToneAuto: String,
+    val paperToneSalt: String,
+    val paperToneIvory: String,
+    val paperToneKraft: String,
+    val dockPositionLabel: String,
+    val dockTop: String,
+    val dockLeft: String,
+    val dockRight: String,
+    val outlineTitle: String,
+    val outlineEmpty: String,
+    val formatHeading: String,
+    val formatBold: String,
+    val formatList: String,
+    val formatMath: String,
+    val formatCode: String,
+    val saltHaloToolsLabel: String,
+    val reviewSessionSettings: String,
+    val searchCardsPlaceholder: String,
+    val shortcutsHintReview: String,
+    val shortcutsHintGlobal: String,
+    val advancedManualConnect: String,
+    val filterKindAll: String,
+    val filterKindPhoto: String,
+    val filterKindVoice: String,
+    val filterKindText: String,
+    val providerConfigured: String,
+    val providerUnconfigured: String,
+    val expandDetails: String,
+    val collapseDetails: String,
+    val lightThemeTitle: String,
+)
+
+private val ZhCnRemasterStrings = SaltRemasterStrings(
+    navTodayHub = "今日中枢",
+    quickCaptureSheetTitle = "快速收入盐池",
+    continueLastNote = "继续上次笔记",
+    todayPulseNotes = "篇笔记",
+    todayPulseInbox = "条待消盐",
+    todayPulseDue = "张待复习",
+    commandPalettePlaceholder = "搜索笔记、跳转页面或执行指令…",
+    commandPaletteEmpty = "未找到匹配的指令或笔记",
+    cmdSectionActions = "快捷指令",
+    cmdSectionNotes = "最近笔记",
+    cmdNewNote = "新建笔记",
+    cmdToggleDarkTheme = "切换深色 / 浅色纸面",
+    cmdToggleSidebar = "展开 / 收起笔记列表",
+    cmdToggleSaltTray = "展开 / 收起盐池抽屉",
+    cmdSwitchCanvasDoc = "切换画布 / 文档模式",
+    cmdTriggerSync = "立即触发同步",
+    cmdStartMicroReview = "开始 5 分钟微复习",
+    cmdShortcutsTitle = "键盘快捷键速查",
+    paperStyleTitle = "纸张纹路与纸色",
+    paperPatternDot = "细点阵",
+    paperPatternGrid = "方格",
+    paperPatternLined = "横线",
+    paperPatternBlank = "纯白",
+    paperToneAuto = "跟随主题",
+    paperToneSalt = "海盐白",
+    paperToneIvory = "暖象牙",
+    paperToneKraft = "牛皮纸",
+    dockPositionLabel = "工具条停靠位置",
+    dockTop = "顶部",
+    dockLeft = "左侧",
+    dockRight = "右侧",
+    outlineTitle = "文档大纲",
+    outlineEmpty = "暂无 Markdown 标题（使用 # 创建大纲）",
+    formatHeading = "二级标题",
+    formatBold = "加粗",
+    formatList = "列表",
+    formatMath = "公式",
+    formatCode = "代码块",
+    saltHaloToolsLabel = "Salt Halo 盐晶",
+    reviewSessionSettings = "微复习设置",
+    searchCardsPlaceholder = "搜索闪卡问题或答案…",
+    shortcutsHintReview = "Space 翻面 · 1-4 评分",
+    shortcutsHintGlobal = "Ctrl+K 命令面板 · Ctrl+/ 快捷键",
+    advancedManualConnect = "高级手动连接",
+    filterKindAll = "全部",
+    filterKindPhoto = "板书拍照",
+    filterKindVoice = "语音",
+    filterKindText = "速记",
+    providerConfigured = "已配置密钥",
+    providerUnconfigured = "未配置密钥",
+    expandDetails = "展开配置",
+    collapseDetails = "收起配置",
+    lightThemeTitle = "浅色模式",
+)
+
+private val ZhTwRemasterStrings = SaltRemasterStrings(
+    navTodayHub = "今日中樞",
+    quickCaptureSheetTitle = "快速收入鹽池",
+    continueLastNote = "繼續上次筆記",
+    todayPulseNotes = "篇筆記",
+    todayPulseInbox = "條待消鹽",
+    todayPulseDue = "張待複習",
+    commandPalettePlaceholder = "搜尋筆記、跳轉頁面或執行指令…",
+    commandPaletteEmpty = "未找到相符的指令或筆記",
+    cmdSectionActions = "快捷指令",
+    cmdSectionNotes = "最近筆記",
+    cmdNewNote = "新增筆記",
+    cmdToggleDarkTheme = "切換深色 / 淺色紙面",
+    cmdToggleSidebar = "展開 / 收合筆記列表",
+    cmdToggleSaltTray = "展開 / 收合鹽池抽屜",
+    cmdSwitchCanvasDoc = "切換畫布 / 文件模式",
+    cmdTriggerSync = "立即觸發同步",
+    cmdStartMicroReview = "開始 5 分鐘微複習",
+    cmdShortcutsTitle = "鍵盤快捷鍵速查",
+    paperStyleTitle = "紙張紋路與紙色",
+    paperPatternDot = "細點陣",
+    paperPatternGrid = "方格",
+    paperPatternLined = "橫線",
+    paperPatternBlank = "純白",
+    paperToneAuto = "跟隨主題",
+    paperToneSalt = "海鹽白",
+    paperToneIvory = "暖象牙",
+    paperToneKraft = "牛皮紙",
+    dockPositionLabel = "工具列停靠位置",
+    dockTop = "頂部",
+    dockLeft = "左側",
+    dockRight = "右側",
+    outlineTitle = "文件大綱",
+    outlineEmpty = "暫無 Markdown 標題（使用 # 建立大綱）",
+    formatHeading = "二級標題",
+    formatBold = "粗體",
+    formatList = "列表",
+    formatMath = "公式",
+    formatCode = "程式碼區塊",
+    saltHaloToolsLabel = "Salt Halo 鹽晶",
+    reviewSessionSettings = "微複習設定",
+    searchCardsPlaceholder = "搜尋閃卡問題或答案…",
+    shortcutsHintReview = "Space 翻面 · 1-4 評分",
+    shortcutsHintGlobal = "Ctrl+K 命令面板 · Ctrl+/ 快捷鍵",
+    advancedManualConnect = "進階手動連線",
+    filterKindAll = "全部",
+    filterKindPhoto = "板書拍照",
+    filterKindVoice = "語音",
+    filterKindText = "速記",
+    providerConfigured = "已設定金鑰",
+    providerUnconfigured = "未設定金鑰",
+    expandDetails = "展開設定",
+    collapseDetails = "收合設定",
+    lightThemeTitle = "淺色模式",
+)
+
+private val EnRemasterStrings = SaltRemasterStrings(
+    navTodayHub = "Today",
+    quickCaptureSheetTitle = "Quick Capture to Inbox",
+    continueLastNote = "Continue Last Note",
+    todayPulseNotes = "notes",
+    todayPulseInbox = "inbox",
+    todayPulseDue = "due",
+    commandPalettePlaceholder = "Search notes, switch tabs, or run a command…",
+    commandPaletteEmpty = "No matching commands or notes",
+    cmdSectionActions = "Commands",
+    cmdSectionNotes = "Notes",
+    cmdNewNote = "New Note",
+    cmdToggleDarkTheme = "Toggle Dark / Light Paper",
+    cmdToggleSidebar = "Toggle Notes Sidebar",
+    cmdToggleSaltTray = "Toggle Salt Tray",
+    cmdSwitchCanvasDoc = "Switch Canvas / Document",
+    cmdTriggerSync = "Sync Now",
+    cmdStartMicroReview = "Start 5-Min Micro Review",
+    cmdShortcutsTitle = "Keyboard Shortcuts",
+    paperStyleTitle = "Paper Pattern & Tone",
+    paperPatternDot = "Dots",
+    paperPatternGrid = "Grid",
+    paperPatternLined = "Lined",
+    paperPatternBlank = "Blank",
+    paperToneAuto = "Auto",
+    paperToneSalt = "Salt",
+    paperToneIvory = "Ivory",
+    paperToneKraft = "Kraft",
+    dockPositionLabel = "Toolbar Dock",
+    dockTop = "Top",
+    dockLeft = "Left",
+    dockRight = "Right",
+    outlineTitle = "Document Outline",
+    outlineEmpty = "No Markdown headings yet (use # to structure)",
+    formatHeading = "Heading",
+    formatBold = "Bold",
+    formatList = "List",
+    formatMath = "Math",
+    formatCode = "Code",
+    saltHaloToolsLabel = "Salt Halo",
+    reviewSessionSettings = "Session Settings",
+    searchCardsPlaceholder = "Search flashcards…",
+    shortcutsHintReview = "Space flip · 1-4 rate",
+    shortcutsHintGlobal = "Ctrl+K Palette · Ctrl+/ Shortcuts",
+    advancedManualConnect = "Advanced Manual Connect",
+    filterKindAll = "All",
+    filterKindPhoto = "Photo",
+    filterKindVoice = "Voice",
+    filterKindText = "Text",
+    providerConfigured = "Key saved",
+    providerUnconfigured = "No key",
+    expandDetails = "Expand",
+    collapseDetails = "Collapse",
+    lightThemeTitle = "Light Theme",
+)
+
+private val JaRemasterStrings = EnRemasterStrings.copy(
+    navTodayHub = "今日",
+    quickCaptureSheetTitle = "受信箱へクイック記録",
+    continueLastNote = "前回のノートを続ける",
+    todayPulseNotes = "件のノート",
+    todayPulseInbox = "件の未処理",
+    todayPulseDue = "枚の復習",
+    commandPalettePlaceholder = "ノート検索・画面移動・コマンド実行…",
+    commandPaletteEmpty = "一致するコマンドやノートがありません",
+    cmdSectionActions = "コマンド",
+    cmdSectionNotes = "ノート",
+    cmdNewNote = "新規ノート",
+    cmdToggleDarkTheme = "ライト / ダーク切替",
+    cmdToggleSidebar = "サイドバー切替",
+    cmdToggleSaltTray = "受信トレイ切替",
+    cmdSwitchCanvasDoc = "キャンバス / 文書切替",
+    cmdTriggerSync = "今すぐ同期",
+    cmdStartMicroReview = "5分マイクロ復習を開始",
+    cmdShortcutsTitle = "キーボードショートカット",
+    paperStyleTitle = "用紙パターンと色調",
+    paperPatternDot = "ドット",
+    paperPatternGrid = "方眼",
+    paperPatternLined = "罫線",
+    paperPatternBlank = "無地",
+    paperToneAuto = "自動",
+    paperToneSalt = "海塩白",
+    paperToneIvory = "アイボリー",
+    paperToneKraft = "クラフト",
+    dockPositionLabel = "ツールバー配置",
+    dockTop = "上",
+    dockLeft = "左",
+    dockRight = "右",
+    outlineTitle = "見出しアウトライン",
+    outlineEmpty = "見出しがありません（# で作成）",
+    reviewSessionSettings = "復習設定",
+    searchCardsPlaceholder = "カードを検索…",
+    advancedManualConnect = "詳細手動接続",
+    filterKindAll = "すべて",
+    filterKindPhoto = "写真",
+    filterKindVoice = "音声",
+    filterKindText = "メモ",
+    providerConfigured = "キー保存済み",
+    providerUnconfigured = "未設定",
+    expandDetails = "展開",
+    collapseDetails = "折りたたむ",
+    lightThemeTitle = "ライトモード",
+)
+
+private val KoRemasterStrings = EnRemasterStrings.copy(
+    navTodayHub = "오늘",
+    quickCaptureSheetTitle = "인박스에 빠르게 기록",
+    continueLastNote = "최근 노트 이어서 쓰기",
+    todayPulseNotes = "개 노트",
+    todayPulseInbox = "개 대기",
+    todayPulseDue = "장 복습",
+    commandPalettePlaceholder = "노트 검색, 탭 이동 또는 명령 실행…",
+    commandPaletteEmpty = "일치하는 명령이나 노트가 없습니다",
+    cmdSectionActions = "명령",
+    cmdSectionNotes = "노트",
+    cmdNewNote = "새 노트",
+    cmdToggleDarkTheme = "다크 / 라이트 전환",
+    cmdToggleSidebar = "노트 패널 전환",
+    cmdToggleSaltTray = "인박스 서랍 전환",
+    cmdSwitchCanvasDoc = "캔버스 / 문서 전환",
+    cmdTriggerSync = "지금 동기화",
+    cmdStartMicroReview = "5분 조각 복습 시작",
+    cmdShortcutsTitle = "키보드 단축키",
+    paperStyleTitle = "종이 패턴 및 색상",
+    paperPatternDot = "도트",
+    paperPatternGrid = "모눈",
+    paperPatternLined = "줄노트",
+    paperPatternBlank = "무지",
+    paperToneAuto = "자동",
+    paperToneSalt = "솔트",
+    paperToneIvory = "아이보리",
+    paperToneKraft = "크래프트",
+    dockPositionLabel = "도구 모음 위치",
+    dockTop = "상단",
+    dockLeft = "왼쪽",
+    dockRight = "오른쪽",
+    outlineTitle = "문서 개요",
+    outlineEmpty = "아직 제목이 없습니다 (#으로 추가)",
+    reviewSessionSettings = "복습 설정",
+    searchCardsPlaceholder = "카드 검색…",
+    advancedManualConnect = "고급 수동 연결",
+    filterKindAll = "전체",
+    filterKindPhoto = "사진",
+    filterKindVoice = "음성",
+    filterKindText = "메모",
+    providerConfigured = "키 저장됨",
+    providerUnconfigured = "미설정",
+    expandDetails = "펼치기",
+    collapseDetails = "접기",
+    lightThemeTitle = "라이트 모드",
+)
 
 data class SaltV03Strings(
     val navHome: String,
@@ -1469,6 +1845,7 @@ private val ZhCnStrings = SaltStrings(
     connectionFailed = "连接失败",
     inboxStrings = ZhCnInboxStrings,
     v03Strings = ZhCnV03Strings,
+    remasterStrings = ZhCnRemasterStrings,
 )
 
 private val ZhTwStrings = ZhCnStrings.copy(
@@ -1667,6 +2044,7 @@ private val ZhTwStrings = ZhCnStrings.copy(
     connectionFailed = "連線失敗",
     inboxStrings = ZhTwInboxStrings,
     v03Strings = ZhTwV03Strings,
+    remasterStrings = ZhTwRemasterStrings,
 )
 
 private val EnStrings = SaltStrings(
@@ -1894,6 +2272,7 @@ private val EnStrings = SaltStrings(
     connectionFailed = "Connection failed",
     inboxStrings = EnInboxStrings,
     v03Strings = EnV03Strings,
+    remasterStrings = EnRemasterStrings,
 )
 
 private val JaStrings = EnStrings.copy(
@@ -2002,6 +2381,7 @@ private val JaStrings = EnStrings.copy(
     testingAction = "テスト中…",
     inboxStrings = JaInboxStrings,
     v03Strings = JaV03Strings,
+    remasterStrings = JaRemasterStrings,
 )
 
 private val KoStrings = EnStrings.copy(
@@ -2084,6 +2464,7 @@ private val KoStrings = EnStrings.copy(
     testingAction = "테스트 중…",
     inboxStrings = KoInboxStrings,
     v03Strings = KoV03Strings,
+    remasterStrings = KoRemasterStrings,
 )
 
 fun stringsFor(lang: AppLanguage): SaltStrings = when (lang) {

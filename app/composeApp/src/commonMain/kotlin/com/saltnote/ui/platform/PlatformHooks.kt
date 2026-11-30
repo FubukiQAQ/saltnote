@@ -9,6 +9,7 @@ import com.saltnote.bridge.StrokeSample
 expect fun defaultVaultDirectory(): String
 expect fun defaultDeviceName(): String
 expect fun systemLanguageTag(): String
+expect fun isDesktopPlatform(): Boolean
 expect fun saveLastVaultDirectory(path: String)
 expect fun loadImageBitmapFromVault(vaultPath: String, relPath: String): ImageBitmap?
 expect fun readVaultAssetBytes(vaultPath: String, relPath: String): ByteArray?
@@ -111,4 +112,5 @@ expect fun PlatformInkSurface(
     onPanZoom: (dx: Float, dy: Float, zoomFactor: Float, pivotX: Float, pivotY: Float) -> Unit,
     onStrokeCompleted: (worldPoints: List<StrokeSample>) -> Unit,
     onEraserMove: (worldX: Float, worldY: Float) -> Unit,
+    onInkingStateChanged: (Boolean) -> Unit = {},
 )

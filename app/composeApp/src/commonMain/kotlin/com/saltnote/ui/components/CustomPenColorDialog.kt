@@ -44,14 +44,17 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.saltnote.bridge.DEFAULT_PEN_PALETTE_ARGB
 import com.saltnote.ui.i18n.LocalSaltStrings
 import com.saltnote.ui.state.argbLongToColor
+import com.saltnote.ui.theme.SaltTheme
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -191,10 +194,10 @@ fun CustomPenColorDialog(
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             modifier = Modifier.fillMaxWidth().widthIn(max = 420.dp),
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            shape = RoundedCornerShape(24.dp),
+            color = SaltTheme.colors.floatingChromeBg,
+            shadowElevation = 12.dp,
+            border = BorderStroke(1.dp, SaltTheme.colors.floatingChromeBorder),
         ) {
             Column(
                 modifier = Modifier
@@ -276,8 +279,8 @@ fun CustomPenColorDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(26.dp)
-                        .clip(RoundedCornerShape(13.dp))
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(13.dp)),
+                        .clip(RoundedCornerShape(50))
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(50)),
                 ) {
                     Canvas(
                         modifier = Modifier
@@ -297,16 +300,18 @@ fun CustomPenColorDialog(
                             },
                     ) {
                         drawRect(brush = Brush.horizontalGradient(hueColors))
-                        val thumbX = (hue.coerceIn(0f, 360f) / 360f) * size.width
+                        val thumbRadius = 10.dp.toPx()
+                        val thumbX = ((hue.coerceIn(0f, 360f) / 360f) * (size.width - thumbRadius * 2f) + thumbRadius)
+                            .coerceIn(thumbRadius, (size.width - thumbRadius).coerceAtLeast(thumbRadius))
                         val cy = size.height / 2f
                         drawCircle(
                             color = hsvToColor(hue, 1f, 1f),
-                            radius = 10.dp.toPx(),
+                            radius = thumbRadius,
                             center = Offset(thumbX, cy),
                         )
                         drawCircle(
                             color = Color.White,
-                            radius = 10.dp.toPx(),
+                            radius = thumbRadius,
                             center = Offset(thumbX, cy),
                             style = Stroke(width = 2.4.dp.toPx()),
                         )
@@ -409,12 +414,16 @@ fun CustomPenColorDialog(
                         Text(strings.resetDefaultPalette)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = onDismiss) {
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            shape = RoundedCornerShape(50),
+                        ) {
                             Text(strings.cancel)
                         }
                         Button(
                             onClick = { onApply(currentColor) },
                             enabled = !hexError,
+                            shape = RoundedCornerShape(50),
                         ) {
                             Text(strings.applyColor)
                         }
@@ -441,23 +450,92 @@ private fun ColorSwatchSection(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             colors.forEach { swatch ->
                 val isSelected = colorToHexString(swatch) == activeHex
-                Box(
-                    modifier = Modifier
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .background(swatch)
-                        .border(
-                            width = if (isSelected) 2.5.dp else 1.dp,
-                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                            shape = CircleShape,
-                        )
-                        .clickable { onSelect(swatch) },
+                SaltColorSwatchDot(
+                    color = swatch,
+                    selected = isSelected,
+                    onClick = { onSelect(swatch) },
+                    size = 28.dp,
                 )
+            }
+        }
+    }
+}
+
+/**
+ * Crisp vector circular color swatch rendered directly on [Canvas], avoiding Skia edge-bleed
+ * artifacts caused by stacking `.clip(CircleShape) + .background(...) + .border(...)`.
+ */
+@Composable
+fun SaltColorSwatchDot(
+    color: Color,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 28.dp,
+    showSelectedCenterDot: Boolean = false,
+) {
+    val ringColor = MaterialTheme.colorScheme.primary
+    val hairlineColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f)
+    val softHairlineColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .clickable(onClick = onClick),
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val outerR = this.size.minDimension / 2f
+            if (selected) {
+                val ringWidth = 2.dp.toPx()
+                val gap = 2.dp.toPx()
+                val fillRadius = (outerR - ringWidth - gap).coerceAtLeast(2f)
+                drawCircle(
+                    color = ringColor,
+                    radius = outerR - ringWidth / 2f,
+                    style = Stroke(width = ringWidth),
+                )
+                drawCircle(
+                    color = color,
+                    radius = fillRadius,
+                )
+                if (color.luminance() > 0.80f) {
+                    val hairline = 0.75.dp.toPx()
+                    drawCircle(
+                        color = hairlineColor,
+                        radius = (fillRadius - hairline / 2f).coerceAtLeast(1f),
+                        style = Stroke(width = hairline),
+                    )
+                }
+                if (showSelectedCenterDot) {
+                    drawCircle(
+                        color = if (color.luminance() > 0.65f) {
+                            Color.Black.copy(alpha = 0.72f)
+                        } else {
+                            Color.White.copy(alpha = 0.92f)
+                        },
+                        radius = 3.dp.toPx(),
+                    )
+                }
+            } else {
+                val fillRadius = (outerR - 1.dp.toPx()).coerceAtLeast(2f)
+                drawCircle(
+                    color = color,
+                    radius = fillRadius,
+                )
+                if (color.luminance() > 0.78f) {
+                    val hairline = 1.dp.toPx()
+                    drawCircle(
+                        color = softHairlineColor,
+                        radius = (fillRadius - hairline / 2f).coerceAtLeast(1f),
+                        style = Stroke(width = hairline),
+                    )
+                }
             }
         }
     }

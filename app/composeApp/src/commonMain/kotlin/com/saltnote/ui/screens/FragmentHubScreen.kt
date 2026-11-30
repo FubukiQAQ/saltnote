@@ -1,9 +1,11 @@
 package com.saltnote.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,34 +18,38 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.NoteAdd
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Style
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -62,8 +68,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -72,7 +80,10 @@ import com.saltnote.bridge.InboxItemViewDto
 import com.saltnote.bridge.InboxKindDto
 import com.saltnote.ui.components.AutoSyncStatusPill
 import com.saltnote.ui.components.SaltAssistChip
+import com.saltnote.ui.components.SaltEmptyState
 import com.saltnote.ui.components.SaltFilterChip
+import com.saltnote.ui.components.SaltHairlineDivider
+import com.saltnote.ui.components.SaltTonalSection
 import com.saltnote.ui.i18n.LocalSaltStrings
 import com.saltnote.ui.platform.PlatformVoiceRecorderSession
 import com.saltnote.ui.platform.formatUtcTimestamp
@@ -82,220 +93,158 @@ import com.saltnote.ui.platform.requestMicrophonePermission
 import com.saltnote.ui.platform.startVoiceRecording
 import com.saltnote.ui.state.NavTab
 import com.saltnote.ui.state.SaltAppState
+import com.saltnote.ui.theme.SaltTheme
 import kotlinx.coroutines.delay
+
+internal enum class InboxKindFilter {
+    All,
+    Photo,
+    Voice,
+    Text,
+}
+
+internal fun filterInboxByKind(
+    items: List<InboxItemViewDto>,
+    filter: InboxKindFilter,
+): List<InboxItemViewDto> = when (filter) {
+    InboxKindFilter.All -> items
+    InboxKindFilter.Photo -> items.filter { it.kind == InboxKindDto.PhotoNote }
+    InboxKindFilter.Voice -> items.filter { it.kind == InboxKindDto.VoiceMemo }
+    InboxKindFilter.Text -> items.filter { it.kind == InboxKindDto.QuickText || it.kind == InboxKindDto.WebClip }
+}
 
 @Composable
 fun FragmentHubScreen(
     state: SaltAppState,
+    isWideScreen: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalSaltStrings.current
     var previewPhotoItem by remember { mutableStateOf<InboxItemViewDto?>(null) }
+    var kindFilter by remember { mutableStateOf(InboxKindFilter.All) }
 
-    LazyColumn(
+    val filteredItems = remember(state.inboxItems.toList(), kindFilter) {
+        filterInboxByKind(state.inboxItems, kindFilter)
+    }
+
+    Box(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentAlignment = Alignment.TopCenter,
     ) {
-        // 1. 5-Minute Micro-Review Entry Card (No intimidating red overdue numbers!)
-        item(key = "hub-micro-review") {
-            ElevatedCard(
-                modifier = Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.large,
-            ) {
-                Column(
-                    modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                shape = CircleShape,
-                                modifier = Modifier.size(34.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        Icons.Rounded.Style,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
-                            Column {
-                                Text(strings.hubMicroReviewTitle, style = MaterialTheme.typography.titleMedium)
-                                Text(
-                                    text = if (state.dueCards.isEmpty()) {
-                                        strings.hubNoCardsDue
-                                    } else {
-                                        "${(state.microSessionBudgetSecs / 60).coerceAtLeast(1)} min · ${strings.microSessionRescueMode}"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                        if (state.dueCards.isNotEmpty()) {
-                            Box(
-                                modifier = Modifier
-                                    .size(10.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary),
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        listOf(180 to "3m", 300 to "5m", 600 to "10m").forEach { (secs, label) ->
-                            SaltFilterChip(
-                                selected = state.microSessionBudgetSecs == secs,
-                                onClick = { state.microSessionBudgetSecs = secs },
-                                label = { Text(label) },
-                            )
-                        }
-                        Spacer(Modifier.weight(1f))
-                        Button(
-                            onClick = {
-                                state.selectedTab = NavTab.Review
-                                state.startMicroReviewSession(budgetSeconds = state.microSessionBudgetSecs)
-                            },
-                            enabled = state.dueCards.isNotEmpty(),
-                        ) {
-                            Icon(Icons.Rounded.Bolt, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(strings.hubReadyStart)
-                        }
-                    }
-                }
-            }
-        }
-
-        // 2. Quick Capture Row (Photo / Voice / QuickText)
-        item(key = "hub-quick-capture") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                FilledTonalButton(
-                    onClick = { state.showCameraCaptureModal = true },
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-                ) {
-                    Icon(Icons.Rounded.CameraAlt, null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(strings.capturePhoto, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                FilledTonalButton(
-                    onClick = { state.showVoiceCaptureModal = true },
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-                ) {
-                    Icon(Icons.Rounded.Mic, null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(strings.captureVoice, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                FilledTonalButton(
-                    onClick = { state.showQuickTextCaptureModal = true },
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-                ) {
-                    Icon(Icons.Rounded.EditNote, null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(strings.captureText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-        }
-
-        // 3. Salt Inbox Timeline Header
-        item(key = "hub-inbox-header") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = if (isWideScreen) 960.dp else 680.dp),
+            contentPadding = PaddingValues(
+                horizontal = if (isWideScreen) 24.dp else 16.dp,
+                vertical = if (isWideScreen) 20.dp else 12.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            item(key = "hub-header") {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text(
-                        text = "${strings.inboxTitle} (${state.inboxItems.size})",
-                        style = MaterialTheme.typography.titleMedium,
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = strings.inboxTitle,
+                            style = if (isWideScreen) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.headlineSmall,
+                        )
+                        Text(
+                            text = "${state.inboxItems.size} ${strings.notesCountSuffix}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     AutoSyncStatusPill(
                         status = state.autoSyncStatus,
                         onClick = { state.triggerManualAutoSync() },
                     )
                 }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = strings.inboxShowArchived,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Switch(
-                        checked = state.showArchivedInbox,
-                        onCheckedChange = { state.toggleShowArchivedInbox(it) },
+            }
+
+            if (!isWideScreen) {
+                item(key = "hub-micro-review") {
+                    MicroReviewEntryCard(
+                        state = state,
+                        onStartReview = {
+                            state.selectedTab = NavTab.Review
+                            state.startMicroReviewSession(budgetSeconds = state.microSessionBudgetSecs)
+                        },
                     )
                 }
             }
-        }
 
-        if (state.inboxItems.isEmpty()) {
-            item(key = "hub-inbox-empty") {
-                OutlinedCard(
+            // Single Capture Strip
+            item(key = "hub-quick-capture") {
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.large,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    FilledTonalButton(
+                        onClick = { state.showCameraCaptureModal = true },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     ) {
-                        Icon(
-                            Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(28.dp),
-                        )
-                        Text(
-                            text = strings.inboxEmptyHint,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Icon(Icons.Rounded.CameraAlt, null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(strings.capturePhoto, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    FilledTonalButton(
+                        onClick = { state.showVoiceCaptureModal = true },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                    ) {
+                        Icon(Icons.Rounded.Mic, null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(strings.captureVoice, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    FilledTonalButton(
+                        onClick = { state.showQuickTextCaptureModal = true },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                    ) {
+                        Icon(Icons.Rounded.EditNote, null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(strings.captureText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
-        } else {
-            items(state.inboxItems, key = { it.inboxId }) { item ->
-                InboxTimelineCard(
-                    item = item,
-                    vaultPath = state.client.vaultPath,
-                    isEnriching = item.inboxId in state.enrichingInboxIds,
-                    isPlaying = state.playingAudioInboxId == item.inboxId,
-                    onTogglePrivate = { state.toggleInboxItemPrivate(item) },
-                    onEnrich = { state.enrichInboxItem(item.inboxId) },
-                    onTogglePlayAudio = { state.togglePlayInboxAudio(item) },
-                    onPreviewImage = { previewPhotoItem = item },
-                    onConsumeIntoPage = { state.consumeInboxIntoActivePage(item) },
-                    onDelete = { state.deleteInboxItem(item.inboxId) },
+
+            // Kind filter + Archived toggle
+            item(key = "hub-filter-bar") {
+                InboxKindFilterBar(
+                    selectedFilter = kindFilter,
+                    onSelectFilter = { kindFilter = it },
+                    showArchived = state.showArchivedInbox,
+                    onToggleArchived = { state.toggleShowArchivedInbox(it) },
                 )
+            }
+
+            if (filteredItems.isEmpty()) {
+                item(key = "hub-inbox-empty") {
+                    SaltEmptyState(
+                        icon = Icons.Rounded.Inbox,
+                        message = strings.inboxEmptyHint,
+                    )
+                }
+            } else {
+                items(filteredItems, key = { it.inboxId }) { item ->
+                    InboxTimelineCard(
+                        item = item,
+                        vaultPath = state.client.vaultPath,
+                        isEnriching = item.inboxId in state.enrichingInboxIds,
+                        isPlaying = state.playingAudioInboxId == item.inboxId,
+                        onTogglePrivate = { state.toggleInboxItemPrivate(item) },
+                        onEnrich = { state.enrichInboxItem(item.inboxId) },
+                        onTogglePlayAudio = { state.togglePlayInboxAudio(item) },
+                        onPreviewImage = { previewPhotoItem = item },
+                        onConsumeIntoPage = { state.consumeInboxIntoActivePage(item) },
+                        onDelete = { state.deleteInboxItem(item.inboxId) },
+                    )
+                }
             }
         }
     }
@@ -314,7 +263,141 @@ fun FragmentHubScreen(
 }
 
 @Composable
-private fun InboxTimelineCard(
+internal fun MicroReviewEntryCard(
+    state: SaltAppState,
+    onStartReview: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val strings = LocalSaltStrings.current
+    SaltTonalSection(
+        modifier = modifier,
+        contentPadding = 16.dp,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = CircleShape,
+                    modifier = Modifier.size(34.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Rounded.Style,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                Column {
+                    Text(strings.hubMicroReviewTitle, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = if (state.dueCards.isEmpty()) {
+                            strings.hubNoCardsDue
+                        } else {
+                            "${(state.microSessionBudgetSecs / 60).coerceAtLeast(1)} min · ${strings.microSessionRescueMode}"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            if (state.dueCards.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .size(9.dp)
+                        .clip(CircleShape)
+                        .background(SaltTheme.colors.haloGlacier),
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            listOf(180 to "3m", 300 to "5m", 600 to "10m").forEach { (secs, label) ->
+                SaltFilterChip(
+                    selected = state.microSessionBudgetSecs == secs,
+                    onClick = { state.microSessionBudgetSecs = secs },
+                    label = { Text(label) },
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            Button(
+                onClick = onStartReview,
+                enabled = state.dueCards.isNotEmpty(),
+            ) {
+                Icon(Icons.Rounded.Bolt, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(strings.hubReadyStart)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun InboxKindFilterBar(
+    selectedFilter: InboxKindFilter,
+    onSelectFilter: (InboxKindFilter) -> Unit,
+    showArchived: Boolean,
+    onToggleArchived: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val strings = LocalSaltStrings.current
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            listOf(
+                InboxKindFilter.All to strings.filterKindAll,
+                InboxKindFilter.Photo to strings.filterKindPhoto,
+                InboxKindFilter.Voice to strings.filterKindVoice,
+                InboxKindFilter.Text to strings.filterKindText,
+            ).forEach { (kind, label) ->
+                SaltFilterChip(
+                    selected = selectedFilter == kind,
+                    onClick = { onSelectFilter(kind) },
+                    label = { Text(label) },
+                )
+            }
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = strings.inboxShowArchived,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Switch(
+                checked = showArchived,
+                onCheckedChange = onToggleArchived,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun InboxTimelineCard(
     item: InboxItemViewDto,
     vaultPath: String,
     isEnriching: Boolean,
@@ -327,14 +410,17 @@ private fun InboxTimelineCard(
     onDelete: () -> Unit,
 ) {
     val strings = LocalSaltStrings.current
+    val extColors = SaltTheme.colors
     val thumbPath = item.thumbAssetPath ?: if (item.kind == InboxKindDto.PhotoNote) item.primaryAssetPath else null
     val thumbBmp = remember(vaultPath, thumbPath) {
         thumbPath?.let { loadImageBitmapFromVault(vaultPath, it) }
     }
 
-    OutlinedCard(
+    Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(1.dp, extColors.hairlineDivider),
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -345,12 +431,12 @@ private fun InboxTimelineCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                val kindIcon = when (item.kind) {
-                    InboxKindDto.PhotoNote -> Icons.Rounded.CameraAlt
-                    InboxKindDto.VoiceMemo -> Icons.Rounded.GraphicEq
-                    else -> Icons.Rounded.EditNote
+                val (kindIcon, kindColor) = when (item.kind) {
+                    InboxKindDto.PhotoNote -> Icons.Rounded.CameraAlt to MaterialTheme.colorScheme.primary
+                    InboxKindDto.VoiceMemo -> Icons.Rounded.GraphicEq to extColors.haloGlacier
+                    else -> Icons.Rounded.EditNote to extColors.haloAmber
                 }
-                Icon(kindIcon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                Icon(kindIcon, null, tint = kindColor, modifier = Modifier.size(18.dp))
                 Text(
                     text = formatUtcTimestamp(item.createdAtUtc),
                     style = MaterialTheme.typography.labelMedium,
@@ -391,7 +477,7 @@ private fun InboxTimelineCard(
             if (item.kind == InboxKindDto.VoiceMemo) {
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
@@ -499,6 +585,102 @@ private fun InboxTimelineCard(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+internal fun QuickCaptureActionSheet(
+    onPhoto: () -> Unit,
+    onVoice: () -> Unit,
+    onQuickText: () -> Unit,
+    onNewNote: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val strings = LocalSaltStrings.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(strings.quickCaptureSheetTitle) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    SheetCaptureTile(
+                        icon = Icons.Rounded.PhotoCamera,
+                        label = strings.capturePhoto,
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        onColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        onClick = onPhoto,
+                        modifier = Modifier.weight(1f),
+                    )
+                    SheetCaptureTile(
+                        icon = Icons.Rounded.Mic,
+                        label = strings.captureVoice,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        onColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        onClick = onVoice,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    SheetCaptureTile(
+                        icon = Icons.Rounded.Edit,
+                        label = strings.captureText,
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        onColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        onClick = onQuickText,
+                        modifier = Modifier.weight(1f),
+                    )
+                    SheetCaptureTile(
+                        icon = Icons.AutoMirrored.Rounded.NoteAdd,
+                        label = strings.newNote,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        onColor = MaterialTheme.colorScheme.onSurface,
+                        onClick = onNewNote,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(strings.close) }
+        },
+    )
+}
+
+@Composable
+private fun SheetCaptureTile(
+    icon: ImageVector,
+    label: String,
+    color: Color,
+    onColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier.height(78.dp),
+        shape = RoundedCornerShape(14.dp),
+        color = color,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(12.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Icon(icon, contentDescription = label, tint = onColor, modifier = Modifier.size(22.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Medium,
+                color = onColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

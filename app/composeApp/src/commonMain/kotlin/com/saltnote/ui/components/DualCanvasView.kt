@@ -1,10 +1,13 @@
 package com.saltnote.ui.components
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -12,6 +15,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -38,7 +43,6 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DoNotTouch
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -49,9 +53,7 @@ import androidx.compose.material.icons.rounded.UnfoldLess
 import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledIconToggleButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -60,8 +62,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,8 +71,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -79,11 +84,20 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -96,9 +110,11 @@ import com.saltnote.ui.i18n.LocalSaltStrings
 import com.saltnote.ui.platform.PlatformInkSurface
 import com.saltnote.ui.platform.loadImageBitmapFromVault
 import com.saltnote.ui.platform.pickLocalImageBytes
-import com.saltnote.ui.theme.SaltHaloAmber
-import com.saltnote.ui.theme.SaltHaloGlacier
-import com.saltnote.ui.theme.SaltHaloMineral
+import com.saltnote.ui.state.CanvasDockEdge
+import com.saltnote.ui.state.CanvasPaperPattern
+import com.saltnote.ui.state.CanvasPaperTone
+import com.saltnote.ui.theme.SaltTheme
+import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -124,6 +140,18 @@ private val DefaultInkPalette = listOf(
     Color(0xFF6A1B9A),
 )
 
+@Composable
+private fun resolvePaperBackground(tone: CanvasPaperTone): Color {
+    val colors = SaltTheme.colors
+    return when (tone) {
+        CanvasPaperTone.Auto -> colors.paperSalt
+        CanvasPaperTone.SaltWhite -> if (colors.isDark) Color(0xFF171B1E) else colors.paperSalt
+        CanvasPaperTone.WarmIvory -> colors.paperIvory
+        CanvasPaperTone.KraftPaper -> colors.paperKraft
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DualCanvasView(
     vaultPath: String,
@@ -168,8 +196,18 @@ fun DualCanvasView(
     onSelectImage: (String?) -> Unit = {},
     onMoveHaloPin: (String, Float, Float) -> Unit = { _, _, _ -> },
     onUpdateImageTransform: (String, Float, Float, Float, Float, Boolean) -> Unit = { _, _, _, _, _, _ -> },
+    paperPattern: CanvasPaperPattern = CanvasPaperPattern.DotGrid,
+    paperTone: CanvasPaperTone = CanvasPaperTone.Auto,
+    dockEdge: CanvasDockEdge = CanvasDockEdge.Top,
+    onPaperPatternChange: (CanvasPaperPattern) -> Unit = {},
+    onPaperToneChange: (CanvasPaperTone) -> Unit = {},
+    onDockEdgeChange: (CanvasDockEdge) -> Unit = {},
+    topChromeInset: Dp = 0.dp,
+    leftChromeInset: Dp = 0.dp,
+    rightChromeInset: Dp = 0.dp,
 ) {
     val strings = LocalSaltStrings.current
+    val extColors = SaltTheme.colors
     val density = LocalDensity.current
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     var activeGestureImageId by remember { mutableStateOf<String?>(null) }
@@ -178,6 +216,32 @@ fun DualCanvasView(
     var showBrushSettings by remember { mutableStateOf(false) }
     var renamingCanvas by remember { mutableStateOf<CanvasSnapshotDto?>(null) }
     var deletingCanvas by remember { mutableStateOf<CanvasSnapshotDto?>(null) }
+
+    // Auto-fade floating chrome while actively writing/erasing
+    var isActivelyInking by remember { mutableStateOf(false) }
+    var chromeFaded by remember { mutableStateOf(false) }
+    LaunchedEffect(isActivelyInking, showBrushSettings, showCustomColorDialog) {
+        if (showBrushSettings || showCustomColorDialog) {
+            chromeFaded = false
+        } else if (isActivelyInking) {
+            chromeFaded = true
+        } else {
+            delay(450L)
+            chromeFaded = false
+        }
+    }
+    val dockAlpha by animateFloatAsState(
+        targetValue = if (chromeFaded) 0.38f else 1f,
+        animationSpec = tween(durationMillis = 220),
+        label = "canvas-dock-alpha",
+    )
+    val cornerChromeAlpha by animateFloatAsState(
+        targetValue = if (chromeFaded) 0.22f else 1f,
+        animationSpec = tween(durationMillis = 220),
+        label = "canvas-corner-alpha",
+    )
+
+    val canvasFocusRequester = remember { FocusRequester() }
 
     val effectivePalette = remember(penPalette) {
         penPalette.ifEmpty { DefaultInkPalette }
@@ -190,10 +254,10 @@ fun DualCanvasView(
         c.title.ifBlank { if (c.canvasId == "main") strings.defaultMainCanvasTitle else c.canvasId }
 
     val activeToolColor = when (selectedTool) {
-        "halo_amber" -> SaltHaloAmber
-        "halo_glacier" -> SaltHaloGlacier
-        "halo_mineral" -> SaltHaloMineral
-        "highlighter" -> if (inkColor == effectivePalette.firstOrNull()) SaltHaloAmber else inkColor
+        "halo_amber" -> extColors.haloAmber
+        "halo_glacier" -> extColors.haloGlacier
+        "halo_mineral" -> extColors.haloMineral
+        "highlighter" -> if (inkColor == effectivePalette.firstOrNull()) extColors.haloAmber else inkColor
         else -> inkColor
     }
 
@@ -213,7 +277,7 @@ fun DualCanvasView(
     }
 
     val dotColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-    val paperBg = MaterialTheme.colorScheme.surfaceContainerLowest
+    val paperBg = resolvePaperBackground(paperTone)
     val defaultPrimaryColor = MaterialTheme.colorScheme.primary
 
     Box(
@@ -221,9 +285,32 @@ fun DualCanvasView(
             .fillMaxSize()
             .background(paperBg)
             .clipToBounds()
-            .onSizeChanged { viewportSize = it },
+            .onSizeChanged { viewportSize = it }
+            .focusRequester(canvasFocusRequester)
+            .focusable()
+            .onPreviewKeyEvent { ev ->
+                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                val mod = ev.isCtrlPressed || ev.isMetaPressed
+                if (mod && ev.key == Key.Zero) {
+                    onResetViewport()
+                    return@onPreviewKeyEvent true
+                }
+                if (mod) return@onPreviewKeyEvent false
+                when (ev.key) {
+                    Key.P -> { onSelectTool("pen"); true }
+                    Key.H -> { onSelectTool("highlighter"); true }
+                    Key.E -> { onSelectTool("eraser"); true }
+                    Key.V -> { onSelectTool("select"); true }
+                    Key.One -> { onSelectColorSlot(0); true }
+                    Key.Two -> { onSelectColorSlot(1); true }
+                    Key.Three -> { onSelectColorSlot(2); true }
+                    Key.Four -> { onSelectColorSlot(3); true }
+                    Key.Five -> { onSelectColorSlot(4); true }
+                    else -> false
+                }
+            },
     ) {
-        // Layer 1: WYSIWYG Native-DPI Smooth Dry-Ink, Placed Images & Active Halo Anchor Region
+        // Layer 1: Multi-paper pattern + WYSIWYG dry ink + images + active halo region
         CanvasDryContentLayer(
             strokes = strokes,
             decodedImages = decodedImages,
@@ -233,11 +320,12 @@ fun DualCanvasView(
             panX = panX,
             panY = panY,
             zoom = zoom,
+            paperPattern = paperPattern,
             dotColor = dotColor,
             defaultPrimaryColor = defaultPrimaryColor,
         )
 
-        // Layer 2: Platform low-latency wet-ink layer with palm rejection
+        // Layer 2: Platform low-latency wet-ink layer with palm rejection & inking callback
         PlatformInkSurface(
             modifier = Modifier.fillMaxSize(),
             toolKind = selectedTool,
@@ -251,6 +339,12 @@ fun DualCanvasView(
             onPanZoom = onPanZoom,
             onStrokeCompleted = onStrokeCompleted,
             onEraserMove = onEraserMove,
+            onInkingStateChanged = { inking ->
+                isActivelyInking = inking
+                if (inking) {
+                    runCatching { canvasFocusRequester.requestFocus() }
+                }
+            },
         )
 
         // Layer 2b: Interactive Image Move & Corner-Resize Overlay when Image Edit tool is active
@@ -311,314 +405,462 @@ fun DualCanvasView(
             )
         }
 
-        // Layer 4: Collapsible Floating Tool Dock
-        if (isDockCollapsed) {
-            ElevatedCard(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 12.dp),
+        // Layer 4: Non-overlapping Floating Ink Dock & Dedicated Salt Halo Crystal Capsule
+        val saltHaloCapsule: @Composable (Modifier) -> Unit = { capsuleModifier ->
+            SaltFloatingPill(
+                modifier = capsuleModifier,
                 shape = RoundedCornerShape(24.dp),
+                shadowElevation = 4.dp,
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    val toolIcon = when (selectedTool) {
-                        "highlighter" -> Icons.Rounded.BorderColor
-                        "eraser" -> Icons.Rounded.AutoFixOff
-                        "select" -> Icons.Rounded.AspectRatio
-                        "pan" -> Icons.Rounded.OpenWith
-                        else -> Icons.Rounded.Create
-                    }
-                    Icon(
-                        imageVector = toolIcon,
-                        contentDescription = null,
-                        tint = activeToolColor,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(18.dp)
-                            .clip(CircleShape)
-                            .background(activeToolColor)
-                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
-                            .clickable { showCustomColorDialog = true },
-                    )
-                    IconButton(
-                        onClick = onToggleDockCollapsed,
-                        modifier = Modifier.size(28.dp),
-                    ) {
-                        Icon(
-                            Icons.Rounded.UnfoldMore,
-                            contentDescription = strings.expandToolbarDesc,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                    IconButton(
-                        onClick = onToggleFocusMode,
-                        modifier = Modifier.size(28.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (isFocusMode) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
-                            contentDescription = if (isFocusMode) strings.exitFocusMode else strings.focusMode,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-            }
-        } else {
-            ElevatedCard(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 12.dp, start = 12.dp, end = 12.dp),
-                shape = RoundedCornerShape(28.dp),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    ToolToggleIcon(
-                        selected = selectedTool == "pen",
-                        onClick = { onSelectTool("pen") },
-                        icon = Icons.Rounded.Create,
-                        description = strings.toolPen,
-                    )
-                    ToolToggleIcon(
-                        selected = selectedTool == "highlighter",
-                        onClick = { onSelectTool("highlighter") },
-                        icon = Icons.Rounded.BorderColor,
-                        description = strings.toolHighlighter,
-                    )
-                    ToolToggleIcon(
-                        selected = selectedTool == "eraser",
-                        onClick = { onSelectTool("eraser") },
-                        icon = Icons.Rounded.AutoFixOff,
-                        description = strings.toolEraser,
-                    )
-                    ToolToggleIcon(
-                        selected = selectedTool == "select",
-                        onClick = { onSelectTool(if (selectedTool == "select") "pen" else "select") },
-                        icon = Icons.Rounded.AspectRatio,
-                        description = strings.toolSelectImage,
-                    )
-                    ToolToggleIcon(
-                        selected = selectedTool == "pan",
-                        onClick = { onSelectTool("pan") },
-                        icon = Icons.Rounded.OpenWith,
-                        description = strings.toolPan,
-                    )
-
-                    VerticalDivider(modifier = Modifier.height(24.dp).padding(horizontal = 4.dp))
-
-                    // 3-Color Salt Halo Command Pens
                     HaloPenButton(
                         label = strings.haloAmberShort,
-                        color = SaltHaloAmber,
+                        color = extColors.haloAmber,
                         selected = selectedTool == "halo_amber",
-                        onClick = { onSelectTool("halo_amber") },
+                        onClick = { onSelectTool(if (selectedTool == "halo_amber") "pen" else "halo_amber") },
                     )
                     HaloPenButton(
                         label = strings.haloGlacierShort,
-                        color = SaltHaloGlacier,
+                        color = extColors.haloGlacier,
                         selected = selectedTool == "halo_glacier",
-                        onClick = { onSelectTool("halo_glacier") },
+                        onClick = { onSelectTool(if (selectedTool == "halo_glacier") "pen" else "halo_glacier") },
                     )
                     HaloPenButton(
                         label = strings.haloMineralShort,
-                        color = SaltHaloMineral,
+                        color = extColors.haloMineral,
                         selected = selectedTool == "halo_mineral",
-                        onClick = { onSelectTool("halo_mineral") },
+                        onClick = { onSelectTool(if (selectedTool == "halo_mineral") "pen" else "halo_mineral") },
                     )
+                }
+            }
+        }
 
-                    VerticalDivider(modifier = Modifier.height(24.dp).padding(horizontal = 4.dp))
-
-                    // Custom-editable 5-slot Pen Color Swatches (tap active slot -> custom picker)
-                    effectivePalette.forEachIndexed { idx, swatch ->
-                        val chosen = idx == selectedColorSlotIndex && !selectedTool.startsWith("halo_")
+        val brushPopoverContent: @Composable () -> Unit = {
+            Box {
+                val dotSizeDp = (6f + strokeWidth * 0.65f).coerceIn(6f, 15f).dp
+                SaltCompactSurface(
+                    onClick = { showBrushSettings = true },
+                    modifier = Modifier.height(34.dp),
+                    shape = RoundedCornerShape(17.dp),
+                    color = if (stylusOnlyMode) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerLow
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (stylusOnlyMode) MaterialTheme.colorScheme.primary else extColors.hairlineDivider,
+                    ),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
                         Box(
-                            modifier = Modifier
-                                .size(25.dp)
-                                .clip(CircleShape)
-                                .background(swatch)
-                                .border(
-                                    width = if (chosen) 2.5.dp else 1.dp,
-                                    color = if (chosen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                                    shape = CircleShape,
-                                )
-                                .clickable {
-                                    if (chosen) {
-                                        showCustomColorDialog = true
-                                    } else {
-                                        onSelectColorSlot(idx)
-                                    }
-                                },
+                            modifier = Modifier.size(16.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            if (chosen) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.White.copy(alpha = 0.9f)),
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(Modifier.width(4.dp))
-
-                    // Brush width + Palm Rejection compact popover button
-                    Box {
-                        Surface(
-                            onClick = { showBrushSettings = true },
-                            shape = RoundedCornerShape(16.dp),
-                            color = if (stylusOnlyMode) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerLowest
-                            },
-                            border = BorderStroke(
-                                1.dp,
-                                if (stylusOnlyMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                            ),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Icon(
-                                    imageVector = if (stylusOnlyMode) Icons.Rounded.DoNotTouch else Icons.Rounded.Tune,
-                                    contentDescription = strings.brushSettingsDesc,
-                                    tint = if (stylusOnlyMode) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                                Text(
-                                    text = "${strokeWidth.roundToInt()}px",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (stylusOnlyMode) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-                                )
-                            }
-                        }
-
-                        DropdownMenu(
-                            expanded = showBrushSettings,
-                            onDismissRequest = { showBrushSettings = false },
-                        ) {
-                            Column(
+                            Box(
                                 modifier = Modifier
-                                    .widthIn(min = 230.dp, max = 270.dp)
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
+                                    .size(dotSizeDp)
+                                    .clip(CircleShape)
+                                    .background(activeToolColor),
+                            )
+                        }
+                        if (dockEdge == CanvasDockEdge.Top) {
+                            Text(
+                                text = "${strokeWidth.roundToInt()}px",
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                        Icon(
+                            imageVector = if (stylusOnlyMode) Icons.Rounded.DoNotTouch else Icons.Rounded.Tune,
+                            contentDescription = strings.brushSettingsDesc,
+                            tint = if (stylusOnlyMode) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
+
+                DropdownMenu(
+                    expanded = showBrushSettings,
+                    onDismissRequest = { showBrushSettings = false },
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .widthIn(min = 256.dp, max = 290.dp)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(strings.brushSettingsDesc, style = MaterialTheme.typography.labelLarge)
+                            Text("${strokeWidth.roundToInt()}px", style = MaterialTheme.typography.labelMedium)
+                        }
+                        Slider(
+                            value = strokeWidth,
+                            onValueChange = onStrokeWidthChange,
+                            valueRange = 1.5f..14f,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            listOf(2f, 3.5f, 6f, 10f).forEach { preset ->
+                                val activePreset = abs(strokeWidth - preset) < 0.7f
+                                SaltCompactSurface(
+                                    onClick = { onStrokeWidthChange(preset) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (activePreset) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerLow
+                                    },
                                 ) {
-                                    Text(strings.brushSettingsDesc, style = MaterialTheme.typography.labelLarge)
-                                    Text("${strokeWidth.roundToInt()}px", style = MaterialTheme.typography.labelMedium)
-                                }
-                                Slider(
-                                    value = strokeWidth,
-                                    onValueChange = onStrokeWidthChange,
-                                    valueRange = 1.5f..14f,
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    listOf(2f, 3.5f, 6f, 10f).forEach { preset ->
-                                        val activePreset = abs(strokeWidth - preset) < 0.7f
-                                        Surface(
-                                            onClick = { onStrokeWidthChange(preset) },
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = if (activePreset) {
-                                                MaterialTheme.colorScheme.primaryContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.surfaceContainerLow
-                                            },
-                                        ) {
-                                            Text(
-                                                text = "${preset.toInt()}px",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                            )
-                                        }
-                                    }
-                                }
-                                HorizontalDivider()
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { onToggleStylusOnly() },
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Icon(Icons.Rounded.DoNotTouch, null, modifier = Modifier.size(16.dp))
-                                        Text(strings.palmRejection, style = MaterialTheme.typography.bodySmall)
-                                    }
-                                    Switch(
-                                        checked = stylusOnlyMode,
-                                        onCheckedChange = { onToggleStylusOnly() },
+                                    Text(
+                                        text = "${preset.toInt()}px",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                                     )
                                 }
                             }
                         }
-                    }
 
-                    VerticalDivider(modifier = Modifier.height(24.dp).padding(horizontal = 4.dp))
+                        SaltHairlineDivider()
 
-                    IconButton(
-                        onClick = {
-                            pickLocalImageBytes()?.let { onInsertImageBytes(it) }
-                        },
-                        modifier = Modifier.size(32.dp),
-                    ) {
-                        Icon(Icons.Rounded.Image, strings.insertImageDesc, modifier = Modifier.size(19.dp))
-                    }
+                        Text(strings.paperStyleTitle, style = MaterialTheme.typography.labelMedium)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            listOf(
+                                CanvasPaperPattern.DotGrid to strings.paperPatternDot,
+                                CanvasPaperPattern.Grid to strings.paperPatternGrid,
+                                CanvasPaperPattern.Lined to strings.paperPatternLined,
+                                CanvasPaperPattern.Blank to strings.paperPatternBlank,
+                            ).forEach { (pattern, label) ->
+                                SaltFilterChip(
+                                    selected = paperPattern == pattern,
+                                    onClick = { onPaperPatternChange(pattern) },
+                                    label = { Text(label) },
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            listOf(
+                                CanvasPaperTone.Auto to (strings.paperToneAuto to extColors.paperSalt),
+                                CanvasPaperTone.SaltWhite to (strings.paperToneSalt to Color(0xFFFFFFFF)),
+                                CanvasPaperTone.WarmIvory to (strings.paperToneIvory to extColors.paperIvory),
+                                CanvasPaperTone.KraftPaper to (strings.paperToneKraft to extColors.paperKraft),
+                            ).forEach { (tone, labelAndColor) ->
+                                val isToneSelected = paperTone == tone
+                                SaltCompactSurface(
+                                    onClick = { onPaperToneChange(tone) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = labelAndColor.second,
+                                    border = BorderStroke(
+                                        width = if (isToneSelected) 2.dp else 1.dp,
+                                        color = if (isToneSelected) MaterialTheme.colorScheme.primary else extColors.hairlineDivider,
+                                    ),
+                                ) {
+                                    Text(
+                                        text = labelAndColor.first,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (extColors.isDark && tone != CanvasPaperTone.SaltWhite) {
+                                            MaterialTheme.colorScheme.onSurface
+                                        } else {
+                                            Color(0xFF191C1E)
+                                        },
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    )
+                                }
+                            }
+                        }
 
-                    IconButton(
-                        onClick = onToggleFocusMode,
-                        modifier = Modifier.size(32.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (isFocusMode) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
-                            contentDescription = if (isFocusMode) strings.exitFocusMode else strings.focusMode,
-                            modifier = Modifier.size(19.dp),
+                        SaltHairlineDivider()
+
+                        Text(strings.dockPositionLabel, style = MaterialTheme.typography.labelMedium)
+                        SaltSegmentedPill(
+                            options = listOf(
+                                CanvasDockEdge.Top to strings.dockTop,
+                                CanvasDockEdge.Start to strings.dockLeft,
+                                CanvasDockEdge.End to strings.dockRight,
+                            ),
+                            selected = dockEdge,
+                            onSelect = onDockEdgeChange,
                         )
-                    }
 
-                    IconButton(
-                        onClick = onToggleDockCollapsed,
-                        modifier = Modifier.size(30.dp),
-                    ) {
-                        Icon(
-                            Icons.Rounded.UnfoldLess,
-                            contentDescription = strings.collapseToolbarDesc,
-                            modifier = Modifier.size(18.dp),
-                        )
+                        SaltHairlineDivider()
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onToggleStylusOnly() },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(Icons.Rounded.DoNotTouch, null, modifier = Modifier.size(16.dp))
+                                Text(strings.palmRejection, style = MaterialTheme.typography.bodySmall)
+                            }
+                            Switch(
+                                checked = stylusOnlyMode,
+                                onCheckedChange = { onToggleStylusOnly() },
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // Layer 5: Bottom-Right Zoom Controls
-        Surface(
+        val mainInkDock: @Composable (Modifier) -> Unit = { dockModifier ->
+            if (isDockCollapsed) {
+                SaltFloatingPill(
+                    modifier = dockModifier,
+                    shape = RoundedCornerShape(24.dp),
+                ) {
+                    val collapsedContent: @Composable () -> Unit = {
+                        val toolIcon = when (selectedTool) {
+                            "highlighter" -> Icons.Rounded.BorderColor
+                            "eraser" -> Icons.Rounded.AutoFixOff
+                            "select" -> Icons.Rounded.AspectRatio
+                            "pan" -> Icons.Rounded.OpenWith
+                            else -> Icons.Rounded.Create
+                        }
+                        Icon(
+                            imageVector = toolIcon,
+                            contentDescription = null,
+                            tint = activeToolColor,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        SaltColorSwatchDot(
+                            color = activeToolColor,
+                            selected = false,
+                            onClick = { showCustomColorDialog = true },
+                            size = 22.dp,
+                        )
+                        IconButton(
+                            onClick = onToggleDockCollapsed,
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.UnfoldMore,
+                                contentDescription = strings.expandToolbarDesc,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        if (isFocusMode) {
+                            IconButton(
+                                onClick = onToggleFocusMode,
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.FullscreenExit,
+                                    contentDescription = strings.exitFocusMode,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                    if (dockEdge == CanvasDockEdge.Top) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) { collapsedContent() }
+                    } else {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) { collapsedContent() }
+                    }
+                }
+            } else {
+                SaltFloatingPill(
+                    modifier = dockModifier,
+                    shape = RoundedCornerShape(26.dp),
+                ) {
+                    if (dockEdge == CanvasDockEdge.Top) {
+                        Row(
+                            modifier = Modifier
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            ToolToggleIcon(selectedTool == "pen", { onSelectTool("pen") }, Icons.Rounded.Create, strings.toolPen)
+                            ToolToggleIcon(selectedTool == "highlighter", { onSelectTool("highlighter") }, Icons.Rounded.BorderColor, strings.toolHighlighter)
+                            ToolToggleIcon(selectedTool == "eraser", { onSelectTool("eraser") }, Icons.Rounded.AutoFixOff, strings.toolEraser)
+                            ToolToggleIcon(selectedTool == "select", { onSelectTool(if (selectedTool == "select") "pen" else "select") }, Icons.Rounded.AspectRatio, strings.toolSelectImage)
+                            ToolToggleIcon(selectedTool == "pan", { onSelectTool("pan") }, Icons.Rounded.OpenWith, strings.toolPan)
+
+                            Box(Modifier.height(22.dp).width(1.dp).background(extColors.hairlineDivider))
+                            Spacer(Modifier.width(2.dp))
+
+                            effectivePalette.forEachIndexed { idx, swatch ->
+                                PenColorSwatchDot(
+                                    color = swatch,
+                                    chosen = idx == selectedColorSlotIndex && !selectedTool.startsWith("halo_"),
+                                    onClick = {
+                                        if (idx == selectedColorSlotIndex && !selectedTool.startsWith("halo_")) {
+                                            showCustomColorDialog = true
+                                        } else {
+                                            onSelectColorSlot(idx)
+                                        }
+                                    },
+                                )
+                            }
+
+                            Spacer(Modifier.width(4.dp))
+                            brushPopoverContent()
+                            Box(Modifier.height(22.dp).width(1.dp).background(extColors.hairlineDivider))
+
+                            IconButton(
+                                onClick = { pickLocalImageBytes()?.let { onInsertImageBytes(it) } },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(Icons.Rounded.Image, strings.insertImageDesc, modifier = Modifier.size(18.dp))
+                            }
+
+                            if (isFocusMode) {
+                                IconButton(
+                                    onClick = onToggleFocusMode,
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(Icons.Rounded.FullscreenExit, strings.exitFocusMode, modifier = Modifier.size(18.dp))
+                                }
+                            }
+
+                            IconButton(
+                                onClick = onToggleDockCollapsed,
+                                modifier = Modifier.size(30.dp),
+                            ) {
+                                Icon(Icons.Rounded.UnfoldLess, strings.collapseToolbarDesc, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            ToolToggleIcon(selectedTool == "pen", { onSelectTool("pen") }, Icons.Rounded.Create, strings.toolPen)
+                            ToolToggleIcon(selectedTool == "highlighter", { onSelectTool("highlighter") }, Icons.Rounded.BorderColor, strings.toolHighlighter)
+                            ToolToggleIcon(selectedTool == "eraser", { onSelectTool("eraser") }, Icons.Rounded.AutoFixOff, strings.toolEraser)
+                            ToolToggleIcon(selectedTool == "select", { onSelectTool(if (selectedTool == "select") "pen" else "select") }, Icons.Rounded.AspectRatio, strings.toolSelectImage)
+                            ToolToggleIcon(selectedTool == "pan", { onSelectTool("pan") }, Icons.Rounded.OpenWith, strings.toolPan)
+
+                            Box(Modifier.width(22.dp).height(1.dp).background(extColors.hairlineDivider))
+
+                            effectivePalette.forEachIndexed { idx, swatch ->
+                                PenColorSwatchDot(
+                                    color = swatch,
+                                    chosen = idx == selectedColorSlotIndex && !selectedTool.startsWith("halo_"),
+                                    onClick = {
+                                        if (idx == selectedColorSlotIndex && !selectedTool.startsWith("halo_")) {
+                                            showCustomColorDialog = true
+                                        } else {
+                                            onSelectColorSlot(idx)
+                                        }
+                                    },
+                                )
+                            }
+
+                            brushPopoverContent()
+                            Box(Modifier.width(22.dp).height(1.dp).background(extColors.hairlineDivider))
+
+                            IconButton(
+                                onClick = { pickLocalImageBytes()?.let { onInsertImageBytes(it) } },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(Icons.Rounded.Image, strings.insertImageDesc, modifier = Modifier.size(18.dp))
+                            }
+
+                            if (isFocusMode) {
+                                IconButton(
+                                    onClick = onToggleFocusMode,
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(Icons.Rounded.FullscreenExit, strings.exitFocusMode, modifier = Modifier.size(18.dp))
+                                }
+                            }
+
+                            IconButton(
+                                onClick = onToggleDockCollapsed,
+                                modifier = Modifier.size(30.dp),
+                            ) {
+                                Icon(Icons.Rounded.UnfoldLess, strings.collapseToolbarDesc, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (dockEdge == CanvasDockEdge.Top) {
+            FlowRow(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(
+                        top = topChromeInset + 12.dp,
+                        start = leftChromeInset + 14.dp,
+                        end = rightChromeInset + 14.dp,
+                    ),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+            ) {
+                mainInkDock(Modifier.alpha(dockAlpha))
+                saltHaloCapsule(Modifier.alpha(cornerChromeAlpha))
+            }
+        } else {
+            saltHaloCapsule(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(
+                        top = topChromeInset + 12.dp,
+                        start = leftChromeInset + 14.dp,
+                        end = rightChromeInset + 14.dp,
+                    )
+                    .alpha(cornerChromeAlpha),
+            )
+            val sideAlignment = if (dockEdge == CanvasDockEdge.Start) Alignment.CenterStart else Alignment.CenterEnd
+            val sidePadding = if (dockEdge == CanvasDockEdge.Start) {
+                Modifier.padding(start = leftChromeInset + 12.dp, top = topChromeInset + 64.dp, bottom = 64.dp)
+            } else {
+                Modifier.padding(end = rightChromeInset + 12.dp, top = topChromeInset + 64.dp, bottom = 64.dp)
+            }
+            mainInkDock(
+                Modifier
+                    .align(sideAlignment)
+                    .then(sidePadding)
+                    .alpha(dockAlpha),
+            )
+        }
+
+        // Layer 5: Bottom-Right Zoom Controls (auto-fades while inking)
+        SaltFloatingPill(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(14.dp),
+                .padding(end = rightChromeInset + 14.dp, bottom = 14.dp)
+                .alpha(cornerChromeAlpha),
             shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
-            tonalElevation = 2.dp,
+            shadowElevation = 3.dp,
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -652,8 +894,9 @@ fun DualCanvasView(
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(14.dp)
-                .widthIn(max = 520.dp),
+                .padding(start = leftChromeInset + 14.dp, bottom = 14.dp)
+                .widthIn(max = 520.dp)
+                .alpha(cornerChromeAlpha),
             verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.Start,
         ) {
@@ -665,7 +908,7 @@ fun DualCanvasView(
                 }
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = activeToolColor.copy(alpha = 0.2f),
+                    color = activeToolColor.copy(alpha = 0.22f),
                     border = BorderStroke(1.dp, activeToolColor),
                 ) {
                     Text(
@@ -675,10 +918,9 @@ fun DualCanvasView(
                     )
                 }
             } else if (selectedTool == "select") {
-                Surface(
+                SaltFloatingPill(
                     shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.94f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    shadowElevation = 2.dp,
                 ) {
                     Row(
                         modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
@@ -688,7 +930,7 @@ fun DualCanvasView(
                         Text(
                             text = strings.imageEditHint,
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            color = MaterialTheme.colorScheme.onSurface,
                         )
                         TextButton(
                             onClick = {
@@ -704,16 +946,14 @@ fun DualCanvasView(
                 }
             }
 
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
-                tonalElevation = 2.dp,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+            SaltFloatingPill(
+                shape = RoundedCornerShape(18.dp),
+                shadowElevation = 3.dp,
             ) {
                 Row(
                     modifier = Modifier
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -721,7 +961,7 @@ fun DualCanvasView(
                         val isSelected = canvas.canvasId == activeCanvasId
                         var menuOpen by remember(canvas.canvasId) { mutableStateOf(false) }
                         Box {
-                            Surface(
+                            SaltCompactSurface(
                                 onClick = {
                                     if (isSelected) {
                                         menuOpen = true
@@ -729,6 +969,7 @@ fun DualCanvasView(
                                         onSwitchCanvas(canvas.canvasId)
                                     }
                                 },
+                                modifier = Modifier.height(28.dp),
                                 shape = RoundedCornerShape(14.dp),
                                 color = if (isSelected) {
                                     MaterialTheme.colorScheme.primaryContainer
@@ -737,7 +978,7 @@ fun DualCanvasView(
                                 },
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                                 ) {
@@ -791,7 +1032,7 @@ fun DualCanvasView(
 
                     IconButton(
                         onClick = onCreateCanvas,
-                        modifier = Modifier.size(26.dp),
+                        modifier = Modifier.size(28.dp),
                     ) {
                         Icon(
                             Icons.Rounded.Add,
@@ -846,10 +1087,23 @@ fun DualCanvasView(
     }
 }
 
+@Composable
+private fun PenColorSwatchDot(
+    color: Color,
+    chosen: Boolean,
+    onClick: () -> Unit,
+) {
+    SaltColorSwatchDot(
+        color = color,
+        selected = chosen,
+        onClick = onClick,
+        size = 26.dp,
+        showSelectedCenterDot = true,
+    )
+}
+
 /**
- * Compact (<600dp) phone HD read-only canvas preview rendered purely via Compose [Canvas]
- * without a `SurfaceView` overlay, eliminating Android surface Z-order glitches while
- * supporting pinch-zoom, panning, canvas switching, and clickable Salt Halo crystal pins.
+ * Compact (<600dp) phone HD read-only canvas preview rendered purely via Compose [Canvas].
  */
 @Composable
 fun CompactCanvasPreview(
@@ -868,6 +1122,9 @@ fun CompactCanvasPreview(
     canvases: List<CanvasSnapshotDto> = emptyList(),
     onSwitchCanvas: (String) -> Unit = {},
     activeHaloId: String? = null,
+    paperPattern: CanvasPaperPattern = CanvasPaperPattern.DotGrid,
+    paperTone: CanvasPaperTone = CanvasPaperTone.Auto,
+    topChromeInset: Dp = 0.dp,
 ) {
     val strings = LocalSaltStrings.current
     val density = LocalDensity.current
@@ -889,7 +1146,7 @@ fun CompactCanvasPreview(
     }
 
     val dotColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-    val paperBg = MaterialTheme.colorScheme.surfaceContainerLowest
+    val paperBg = resolvePaperBackground(paperTone)
     val defaultPrimaryColor = MaterialTheme.colorScheme.primary
 
     Box(
@@ -913,6 +1170,7 @@ fun CompactCanvasPreview(
             panX = panX,
             panY = panY,
             zoom = zoom,
+            paperPattern = paperPattern,
             dotColor = dotColor,
             defaultPrimaryColor = defaultPrimaryColor,
         )
@@ -938,13 +1196,12 @@ fun CompactCanvasPreview(
             )
         }
 
-        Surface(
+        SaltFloatingPill(
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(10.dp),
+                .padding(top = topChromeInset + 10.dp, start = 10.dp),
             shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
-            tonalElevation = 1.dp,
+            shadowElevation = 2.dp,
         ) {
             Text(
                 text = strings.compactCanvasPreviewHint,
@@ -955,14 +1212,13 @@ fun CompactCanvasPreview(
         }
 
         if (standaloneCanvases.size > 1) {
-            Surface(
+            SaltFloatingPill(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .padding(12.dp)
                     .widthIn(max = 220.dp),
                 shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
-                tonalElevation = 2.dp,
+                shadowElevation = 2.dp,
             ) {
                 Row(
                     modifier = Modifier
@@ -975,9 +1231,10 @@ fun CompactCanvasPreview(
                         val title = c.title.ifBlank {
                             if (c.canvasId == "main") strings.defaultMainCanvasTitle else c.canvasId
                         }
-                        Surface(
+                        SaltCompactSurface(
                             onClick = { onSwitchCanvas(c.canvasId) },
-                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.height(28.dp),
+                            shape = RoundedCornerShape(14.dp),
                             color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
                         ) {
                             Text(
@@ -986,7 +1243,7 @@ fun CompactCanvasPreview(
                                 color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp),
                             )
                         }
                     }
@@ -994,13 +1251,12 @@ fun CompactCanvasPreview(
             }
         }
 
-        Surface(
+        SaltFloatingPill(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(12.dp),
             shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
-            tonalElevation = 2.dp,
+            shadowElevation = 2.dp,
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -1032,22 +1288,59 @@ private fun CanvasDryContentLayer(
     panX: Float,
     panY: Float,
     zoom: Float,
+    paperPattern: CanvasPaperPattern,
     dotColor: Color,
     defaultPrimaryColor: Color,
 ) {
+    val activeHaloAccent = activeHalo?.let { haloPinColor(it.presetId, defaultPrimaryColor) } ?: defaultPrimaryColor
     Canvas(modifier = Modifier.fillMaxSize()) {
         val spacing = 32f * zoom
-        if (spacing >= 10f) {
+        if (spacing >= 10f && paperPattern != CanvasPaperPattern.Blank) {
             val startX = ((panX % spacing) + spacing) % spacing
             val startY = ((panY % spacing) + spacing) % spacing
-            var gx = startX
-            while (gx < size.width) {
-                var gy = startY
-                while (gy < size.height) {
-                    drawCircle(color = dotColor, radius = 1.25f, center = Offset(gx, gy))
-                    gy += spacing
+            when (paperPattern) {
+                CanvasPaperPattern.DotGrid -> {
+                    var gx = startX
+                    while (gx < size.width) {
+                        var gy = startY
+                        while (gy < size.height) {
+                            drawCircle(color = dotColor, radius = 1.25f, center = Offset(gx, gy))
+                            gy += spacing
+                        }
+                        gx += spacing
+                    }
                 }
-                gx += spacing
+                CanvasPaperPattern.Grid -> {
+                    val lineColor = dotColor.copy(alpha = dotColor.alpha * 0.65f)
+                    var gx = startX
+                    while (gx < size.width) {
+                        drawLine(lineColor, Offset(gx, 0f), Offset(gx, size.height), strokeWidth = 1f)
+                        gx += spacing
+                    }
+                    var gy = startY
+                    while (gy < size.height) {
+                        drawLine(lineColor, Offset(0f, gy), Offset(size.width, gy), strokeWidth = 1f)
+                        gy += spacing
+                    }
+                }
+                CanvasPaperPattern.Lined -> {
+                    val lineColor = dotColor.copy(alpha = dotColor.alpha * 0.72f)
+                    var gy = startY
+                    while (gy < size.height) {
+                        drawLine(lineColor, Offset(0f, gy), Offset(size.width, gy), strokeWidth = 1f)
+                        gy += spacing
+                    }
+                    val marginX = 72f * zoom + panX
+                    if (marginX in 0f..size.width) {
+                        drawLine(
+                            color = Color(0x45D9534F),
+                            start = Offset(marginX, 0f),
+                            end = Offset(marginX, size.height),
+                            strokeWidth = 1.4f,
+                        )
+                    }
+                }
+                CanvasPaperPattern.Blank -> Unit
             }
         }
 
@@ -1090,7 +1383,7 @@ private fun CanvasDryContentLayer(
 
             val bbox = activeHalo?.anchorBbox
             if (activeHalo != null && bbox != null) {
-                val accent = haloPinColor(activeHalo.presetId, defaultPrimaryColor)
+                val accent = activeHaloAccent
                 val safeZ = zoom.coerceAtLeast(0.25f)
                 val pad = 8f / safeZ
                 val left = bbox.minX - pad
@@ -1136,11 +1429,15 @@ private fun CanvasDryContentLayer(
     }
 }
 
-private fun haloPinColor(presetId: String, defaultColor: Color): Color = when (presetId) {
-    "builtin.amber_expand" -> SaltHaloAmber
-    "builtin.glacier_card" -> SaltHaloGlacier
-    "builtin.mineral_ocr" -> SaltHaloMineral
-    else -> defaultColor
+@Composable
+private fun haloPinColor(presetId: String, defaultColor: Color): Color {
+    val ext = SaltTheme.colors
+    return when (presetId) {
+        "builtin.amber_expand" -> ext.haloAmber
+        "builtin.glacier_card" -> ext.haloGlacier
+        "builtin.mineral_ocr" -> ext.haloMineral
+        else -> defaultColor
+    }
 }
 
 @Composable
@@ -1272,7 +1569,6 @@ private fun ImageManipulationOverlay(
         }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Unbounded border drawing: immune to parent Box constraints even when enlarged images exceed viewport size
         Canvas(modifier = Modifier.fillMaxSize()) {
             val borderCorner = CornerRadius(4.dp.toPx(), 4.dp.toPx())
             images.forEach { node ->
@@ -1299,7 +1595,6 @@ private fun ImageManipulationOverlay(
             }
         }
 
-        // Unified hit-testing for image selection/dragging and empty-space panning
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -1477,7 +1772,6 @@ private fun ImageManipulationOverlay(
                 }
             }
 
-            // Floating delete button positioned safely inside viewport bounds when image is enlarged
             val deleteSizePx = with(density) { 32.dp.toPx() }
             val vpW = viewportSize.width.toFloat().coerceAtLeast(400f)
             val vpH = viewportSize.height.toFloat().coerceAtLeast(400f)
@@ -1512,15 +1806,15 @@ private fun ImageManipulationOverlay(
 private fun ToolToggleIcon(
     selected: Boolean,
     onClick: () -> Unit,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     description: String,
 ) {
     FilledIconToggleButton(
         checked = selected,
         onCheckedChange = { onClick() },
-        modifier = Modifier.size(36.dp),
+        modifier = Modifier.size(34.dp),
     ) {
-        Icon(icon, contentDescription = description, modifier = Modifier.size(18.dp))
+        Icon(icon, contentDescription = description, modifier = Modifier.size(17.dp))
     }
 }
 
@@ -1531,31 +1825,36 @@ private fun HaloPenButton(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    Surface(
+    SaltCompactSurface(
         onClick = onClick,
-        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.height(34.dp),
+        shape = RoundedCornerShape(17.dp),
         color = if (selected) {
             color.copy(alpha = 0.28f)
         } else {
             MaterialTheme.colorScheme.surfaceContainerLowest
         },
         shadowElevation = 0.dp,
-        border = BorderStroke(if (selected) 1.5.dp else 1.dp, color.copy(alpha = if (selected) 1f else 0.55f)),
+        border = BorderStroke(
+            width = if (selected) 1.5.dp else 1.dp,
+            color = color.copy(alpha = if (selected) 1f else 0.55f),
+        ),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(10.dp)
+                    .size(9.dp)
                     .clip(CircleShape)
                     .background(color),
             )
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface,
             )
         }

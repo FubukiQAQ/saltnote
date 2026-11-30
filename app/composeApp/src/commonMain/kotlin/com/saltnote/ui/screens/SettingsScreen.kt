@@ -1,7 +1,12 @@
 package com.saltnote.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -10,24 +15,27 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Error
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -44,6 +52,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -52,11 +61,17 @@ import androidx.compose.ui.unit.dp
 import com.saltnote.bridge.ProviderConfigDto
 import com.saltnote.bridge.RouterConfigDto
 import com.saltnote.ui.components.SaltFilterChip
+import com.saltnote.ui.components.SaltHairlineDivider
+import com.saltnote.ui.components.SaltKeycapHint
+import com.saltnote.ui.components.SaltSectionHeader
+import com.saltnote.ui.components.SaltTonalSection
 import com.saltnote.ui.i18n.AiOutputLanguage
 import com.saltnote.ui.i18n.AppLanguage
 import com.saltnote.ui.i18n.LocalSaltStrings
+import com.saltnote.ui.platform.isDesktopPlatform
 import com.saltnote.ui.platform.pickVaultDirectory
 import com.saltnote.ui.state.SaltAppState
+import com.saltnote.ui.theme.SaltTheme
 
 @Composable
 fun SettingsScreen(state: SaltAppState) {
@@ -102,17 +117,22 @@ fun SettingsScreen(state: SaltAppState) {
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter,
     ) {
-        Text(strings.settingsTitle, style = MaterialTheme.typography.headlineMedium)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 860.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Text(strings.settingsTitle, style = MaterialTheme.typography.headlineMedium)
 
-        ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
-            Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            // Vault & Appearance Section
+            SaltTonalSection {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -139,7 +159,7 @@ fun SettingsScreen(state: SaltAppState) {
                     ) { Text(strings.switchAction) }
                 }
 
-                HorizontalDivider()
+                SaltHairlineDivider()
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -150,17 +170,27 @@ fun SettingsScreen(state: SaltAppState) {
                     Text(strings.darkThemeTitle, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                     Switch(checked = state.darkTheme, onCheckedChange = { state.darkTheme = it })
                 }
-            }
-        }
 
-        // Language Settings Card
-        ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
-            Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Language, null, tint = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.width(10.dp))
-                    Text(strings.languageCardTitle, style = MaterialTheme.typography.titleMedium)
+                if (isDesktopPlatform()) {
+                    SaltHairlineDivider()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { state.showShortcutCheatsheet = true }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Rounded.Keyboard, null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(10.dp))
+                        Text(strings.cmdShortcutsTitle, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                        SaltKeycapHint(keys = "Ctrl + /")
+                    }
                 }
+            }
+
+            // Language Settings Section
+            SaltTonalSection {
+                SaltSectionHeader(icon = Icons.Rounded.Language, title = strings.languageCardTitle)
 
                 Text(
                     text = strings.uiLanguageLabel,
@@ -215,34 +245,25 @@ fun SettingsScreen(state: SaltAppState) {
                     }
                 }
             }
-        }
 
-        ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
-            Column(
-                modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.Key, null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(8.dp))
-                        Text(strings.aiConfigTitle, style = MaterialTheme.typography.titleMedium)
-                    }
-                    Button(
-                        onClick = {
-                            val secrets = buildSecretSnapshot()
-                            state.saveRouterConfig(
-                                buildRouterConfigDto(),
-                                unsavedSecrets = secrets,
-                            )
-                            clearSavedKeyDrafts()
-                        },
-                    ) { Text(strings.saveAllConfig) }
-                }
+            // AI Providers & SaltRelay Section (Accordion Provider Cards)
+            SaltTonalSection {
+                SaltSectionHeader(
+                    icon = Icons.Rounded.Key,
+                    title = strings.aiConfigTitle,
+                    trailing = {
+                        Button(
+                            onClick = {
+                                val secrets = buildSecretSnapshot()
+                                state.saveRouterConfig(
+                                    buildRouterConfigDto(),
+                                    unsavedSecrets = secrets,
+                                )
+                                clearSavedKeyDrafts()
+                            },
+                        ) { Text(strings.saveAllConfig) }
+                    },
+                )
 
                 val activeTextName = editableProviders.firstOrNull { it.id == defaultTextId }?.let { "${it.name} · ${it.model}" } ?: defaultTextId
                 val activeVisionName = editableProviders.firstOrNull { it.id == defaultVisionId }?.let { "${it.name} · ${it.model}" } ?: defaultVisionId
@@ -259,8 +280,12 @@ fun SettingsScreen(state: SaltAppState) {
                     }
                 }
 
-                // SaltRelay LAN Compute Relay & Local Whisper Endpoint (v0.2-alpha Section 2.1.6 / 4.2)
-                OutlinedCard(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium) {
+                // SaltRelay LAN Compute Relay & Local Whisper Endpoint
+                OutlinedCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.medium,
+                    border = BorderStroke(1.dp, SaltTheme.colors.hairlineDivider),
+                ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -321,6 +346,7 @@ fun SettingsScreen(state: SaltAppState) {
                         secretDraft = keyInputs[provider.id].orEmpty(),
                         isTesting = state.testingProviderId == provider.id,
                         testResult = state.connectivityResults.value[provider.id],
+                        initiallyExpanded = defaultTextId == provider.id || defaultVisionId == provider.id || defaultAudioId == provider.id,
                         onUpdate = { updated ->
                             editableProviders = editableProviders.toMutableList().also { it[idx] = updated }
                         },
@@ -388,6 +414,7 @@ private fun ProviderCardEditor(
     secretDraft: String,
     isTesting: Boolean,
     testResult: com.saltnote.bridge.ConnectivityTestResultDto?,
+    initiallyExpanded: Boolean,
     onUpdate: (ProviderConfigDto) -> Unit,
     onSetDefaultText: () -> Unit,
     onSetDefaultVision: () -> Unit,
@@ -397,141 +424,185 @@ private fun ProviderCardEditor(
     onTestConnectivity: () -> Unit,
 ) {
     val strings = LocalSaltStrings.current
+    val extColors = SaltTheme.colors
     var showSecret by remember(provider.id) { mutableStateOf(false) }
+    var expanded by remember(provider.id) { mutableStateOf(initiallyExpanded) }
 
-    OutlinedCard(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium) {
+    OutlinedCard(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, extColors.hairlineDivider),
+    ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+                    .clickable { expanded = !expanded },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(provider.name, style = MaterialTheme.typography.titleSmall)
-                Spacer(Modifier.width(4.dp))
-                SaltFilterChip(
-                    selected = isDefaultText,
-                    onClick = onSetDefaultText,
-                    label = { Text(strings.defaultTextChip) },
-                )
-                SaltFilterChip(
-                    selected = isDefaultVision,
-                    onClick = onSetDefaultVision,
-                    label = { Text(strings.defaultVisionChip) },
-                )
-                SaltFilterChip(
-                    selected = isDefaultAudio,
-                    onClick = onSetDefaultAudio,
-                    label = { Text(strings.defaultAudioChip) },
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedTextField(
-                    value = provider.baseUrl,
-                    onValueChange = { raw ->
-                        val cleaned = raw.replace("\n", "").replace("\r", "").replace(" ", "")
-                        onUpdate(provider.copy(baseUrl = cleaned))
-                    },
-                    label = { Text(strings.apiUrlLabel) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        imeAction = ImeAction.Next,
-                        keyboardType = KeyboardType.Uri,
-                        autoCorrectEnabled = false,
-                    ),
-                    modifier = Modifier.weight(1.4f),
-                )
-                OutlinedTextField(
-                    value = provider.model,
-                    onValueChange = { raw ->
-                        val cleaned = raw.replace("\n", "").replace("\r", "")
-                        onUpdate(provider.copy(model = cleaned))
-                    },
-                    label = { Text(strings.modelNameLabel) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        imeAction = ImeAction.Next,
-                        autoCorrectEnabled = false,
-                    ),
-                    modifier = Modifier.weight(1f),
-                )
-            }
-
-            if (provider.apiKeyRef.isNotBlank()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedTextField(
-                        value = secretDraft,
-                        onValueChange = onSecretDraftChange,
-                        label = { Text(strings.apiKeyLabel) },
-                        placeholder = if (hasSavedSecret) {
-                            { Text(strings.savedPlaceholder) }
-                        } else {
-                            null
-                        },
-                        visualTransformation = if (showSecret) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { showSecret = !showSecret }) {
-                                Icon(
-                                    imageVector = if (showSecret) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                    contentDescription = if (showSecret) strings.hideSecretDesc else strings.showSecretDesc,
-                                )
-                            }
-                        },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(
-                            imeAction = ImeAction.Done,
-                            keyboardType = KeyboardType.Password,
-                            autoCorrectEnabled = false,
-                        ),
-                        modifier = Modifier.weight(1f),
-                    )
-                    FilledTonalButton(onClick = onSaveSecret) {
-                        Text(strings.saveKeyAction)
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(provider.name, style = MaterialTheme.typography.titleSmall)
+                        if (provider.apiKeyRef.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (hasSavedSecret) extColors.success else MaterialTheme.colorScheme.outlineVariant),
+                            )
+                        }
                     }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                FilledTonalButton(
-                    onClick = onTestConnectivity,
-                    enabled = !isTesting,
-                ) {
-                    if (isTesting) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                        )
-                    } else {
-                        Icon(Icons.Rounded.NetworkCheck, null, modifier = Modifier.size(16.dp))
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (isTesting) strings.testingAction else strings.testConnectionAction)
-                }
-                if (testResult != null) {
-                    Icon(
-                        imageVector = if (testResult.ok) Icons.Rounded.CheckCircle else Icons.Rounded.Error,
-                        contentDescription = null,
-                        tint = if (testResult.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(18.dp),
-                    )
                     Text(
-                        text = "${testResult.message} (${testResult.latencyMs}ms)",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (testResult.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                        text = provider.model.ifBlank { provider.baseUrl },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    SaltFilterChip(
+                        selected = isDefaultText,
+                        onClick = onSetDefaultText,
+                        label = { Text(strings.defaultTextChip) },
+                    )
+                    SaltFilterChip(
+                        selected = isDefaultVision,
+                        onClick = onSetDefaultVision,
+                        label = { Text(strings.defaultVisionChip) },
+                    )
+                    SaltFilterChip(
+                        selected = isDefaultAudio,
+                        onClick = onSetDefaultAudio,
+                        label = { Text(strings.defaultAudioChip) },
+                    )
+                }
+
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = if (expanded) strings.collapseDetails else strings.expandDetails,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SaltHairlineDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = provider.baseUrl,
+                            onValueChange = { raw ->
+                                val cleaned = raw.replace("\n", "").replace("\r", "").replace(" ", "")
+                                onUpdate(provider.copy(baseUrl = cleaned))
+                            },
+                            label = { Text(strings.apiUrlLabel) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                imeAction = ImeAction.Next,
+                                keyboardType = KeyboardType.Uri,
+                                autoCorrectEnabled = false,
+                            ),
+                            modifier = Modifier.weight(1.4f),
+                        )
+                        OutlinedTextField(
+                            value = provider.model,
+                            onValueChange = { raw ->
+                                val cleaned = raw.replace("\n", "").replace("\r", "")
+                                onUpdate(provider.copy(model = cleaned))
+                            },
+                            label = { Text(strings.modelNameLabel) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                imeAction = ImeAction.Next,
+                                autoCorrectEnabled = false,
+                            ),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+
+                    if (provider.apiKeyRef.isNotBlank()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = secretDraft,
+                                onValueChange = onSecretDraftChange,
+                                label = { Text(strings.apiKeyLabel) },
+                                placeholder = if (hasSavedSecret) {
+                                    { Text(strings.savedPlaceholder) }
+                                } else {
+                                    null
+                                },
+                                visualTransformation = if (showSecret) VisualTransformation.None else PasswordVisualTransformation(),
+                                trailingIcon = {
+                                    IconButton(onClick = { showSecret = !showSecret }) {
+                                        Icon(
+                                            imageVector = if (showSecret) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                            contentDescription = if (showSecret) strings.hideSecretDesc else strings.showSecretDesc,
+                                        )
+                                    }
+                                },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    imeAction = ImeAction.Done,
+                                    keyboardType = KeyboardType.Password,
+                                    autoCorrectEnabled = false,
+                                ),
+                                modifier = Modifier.weight(1f),
+                            )
+                            FilledTonalButton(onClick = onSaveSecret) {
+                                Text(strings.saveKeyAction)
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        FilledTonalButton(
+                            onClick = onTestConnectivity,
+                            enabled = !isTesting,
+                        ) {
+                            if (isTesting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                            } else {
+                                Icon(Icons.Rounded.NetworkCheck, null, modifier = Modifier.size(16.dp))
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (isTesting) strings.testingAction else strings.testConnectionAction)
+                        }
+                        if (testResult != null) {
+                            Icon(
+                                imageVector = if (testResult.ok) Icons.Rounded.CheckCircle else Icons.Rounded.Error,
+                                contentDescription = null,
+                                tint = if (testResult.ok) extColors.success else MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "${testResult.message} (${testResult.latencyMs}ms)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (testResult.ok) extColors.success else MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
                 }
             }
         }

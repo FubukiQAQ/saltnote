@@ -1,6 +1,9 @@
 package com.saltnote.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,6 +27,8 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
@@ -31,9 +37,7 @@ import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -51,7 +55,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -59,7 +62,10 @@ import com.saltnote.bridge.LanPeerInfoDto
 import com.saltnote.bridge.WebDavConfigDto
 import com.saltnote.ui.components.AutoSyncStatusPill
 import com.saltnote.ui.components.LanPairingCodec
+import com.saltnote.ui.components.SaltHairlineDivider
 import com.saltnote.ui.components.SaltQrCodeView
+import com.saltnote.ui.components.SaltSectionHeader
+import com.saltnote.ui.components.SaltTonalSection
 import com.saltnote.ui.i18n.LocalSaltStrings
 import com.saltnote.ui.platform.PlatformQrScannerDialog
 import com.saltnote.ui.platform.copyTextToClipboard
@@ -68,10 +74,12 @@ import com.saltnote.ui.platform.formatUtcTimestamp
 import com.saltnote.ui.platform.readTextFromClipboard
 import com.saltnote.ui.platform.supportsLiveCameraQrScan
 import com.saltnote.ui.state.SaltAppState
+import com.saltnote.ui.theme.SaltTheme
 
 @Composable
 fun SyncScreen(state: SaltAppState) {
     val strings = LocalSaltStrings.current
+    val extColors = SaltTheme.colors
     var endpoint by remember(state.webDavConfig) { mutableStateOf(state.webDavConfig.endpoint) }
     var rootPath by remember(state.webDavConfig) { mutableStateOf(state.webDavConfig.rootPath) }
     var username by remember(state.webDavConfig) { mutableStateOf(state.webDavConfig.username) }
@@ -82,75 +90,78 @@ fun SyncScreen(state: SaltAppState) {
     var manualPort by remember { mutableStateOf("47821") }
     var manualFp by remember { mutableStateOf("") }
     var manualPin by remember { mutableStateOf("") }
+    var showManualConnect by remember { mutableStateOf(false) }
     var showQrScannerDialog by remember { mutableStateOf(false) }
     var pendingPairPeer by remember { mutableStateOf<LanPeerInfoDto?>(null) }
     var pairPinInput by remember { mutableStateOf("") }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter,
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(strings.syncTitle, style = MaterialTheme.typography.headlineMedium)
-            AutoSyncStatusPill(
-                status = state.autoSyncStatus,
-                onClick = { state.triggerManualAutoSync() },
-            )
-        }
-
-        // Metered vs Wi-Fi Sync Guard Status Banner (v0.2-alpha Section 4.4)
-        Surface(
-            color = if (state.isMeteredNetwork) {
-                MaterialTheme.colorScheme.tertiaryContainer
-            } else {
-                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
-            },
-            shape = MaterialTheme.shapes.medium,
-            modifier = Modifier.fillMaxWidth(),
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 860.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Icon(
-                    imageVector = if (state.isMeteredNetwork) Icons.Rounded.SignalCellularAlt else Icons.Rounded.Wifi,
-                    contentDescription = null,
-                    tint = if (state.isMeteredNetwork) {
-                        MaterialTheme.colorScheme.onTertiaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.primary
-                    },
-                )
-                Text(
-                    text = if (state.isMeteredNetwork) {
-                        strings.meteredNetworkWarning
-                    } else {
-                        strings.unmeteredNetworkBanner
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (state.isMeteredNetwork) {
-                        MaterialTheme.colorScheme.onTertiaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSecondaryContainer
-                    },
+                Text(strings.syncTitle, style = MaterialTheme.typography.headlineMedium)
+                AutoSyncStatusPill(
+                    status = state.autoSyncStatus,
+                    onClick = { state.triggerManualAutoSync() },
                 )
             }
-        }
 
-        // Card 0: Auto-Sync Policy
-        ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
-            Column(
-                modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+            // Metered vs Wi-Fi Sync Guard Status Banner
+            Surface(
+                color = if (state.isMeteredNetwork) {
+                    extColors.warningContainer
+                } else {
+                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
+                },
+                shape = MaterialTheme.shapes.medium,
+                border = BorderStroke(1.dp, extColors.hairlineDivider),
+                modifier = Modifier.fillMaxWidth(),
             ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = if (state.isMeteredNetwork) Icons.Rounded.SignalCellularAlt else Icons.Rounded.Wifi,
+                        contentDescription = null,
+                        tint = if (state.isMeteredNetwork) {
+                            extColors.onWarningContainer
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
+                    )
+                    Text(
+                        text = if (state.isMeteredNetwork) {
+                            strings.meteredNetworkWarning
+                        } else {
+                            strings.unmeteredNetworkBanner
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (state.isMeteredNetwork) {
+                            extColors.onWarningContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        },
+                    )
+                }
+            }
+
+            // Section 0: Auto-Sync Policy
+            SaltTonalSection {
                 Text(strings.autoSyncSettingsTitle, style = MaterialTheme.typography.titleMedium)
                 SyncPrefSwitchRow(
                     label = strings.lanAutoStartLabel,
@@ -180,144 +191,19 @@ fun SyncScreen(state: SaltAppState) {
                     )
                 }
             }
-        }
 
-        // Card 1: WebDAV Sync
-        ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
-            Column(
-                modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.Rounded.CloudSync, null, tint = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.width(10.dp))
-                    Text(strings.webdavSync, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                    Switch(checked = webDavEnabled, onCheckedChange = { webDavEnabled = it })
-                }
-
-                OutlinedTextField(
-                    value = endpoint,
-                    onValueChange = { endpoint = it },
-                    label = { Text(strings.serverUrlLabel) },
-                    placeholder = { Text("https://dav.jianguoyun.com/dav/") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    OutlinedTextField(
-                        value = rootPath,
-                        onValueChange = { rootPath = it },
-                        label = { Text(strings.remoteDirLabel) },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedTextField(
-                        value = username,
-                        onValueChange = { username = it },
-                        label = { Text(strings.usernameLabel) },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                val hasSaved = state.client.secretVault.hasSecret(state.webDavConfig.passwordKeyRef)
-                OutlinedTextField(
-                    value = passwordInput,
-                    onValueChange = { passwordInput = it },
-                    label = { Text(strings.passwordLabel) },
-                    placeholder = if (hasSaved) {
-                        { Text(strings.savedPlaceholder) }
-                    } else {
-                        null
+            // Section 1: LAN Direct Sync & QR Pairing (Primary P2P Experience)
+            SaltTonalSection {
+                SaltSectionHeader(
+                    icon = Icons.Rounded.Wifi,
+                    title = strings.lanSyncTitle,
+                    trailing = {
+                        Switch(
+                            checked = state.lanNodeInfo != null,
+                            onCheckedChange = { state.toggleLanP2p(it) },
+                        )
                     },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
                 )
-
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    FilledTonalButton(
-                        onClick = {
-                            state.saveWebDavConfig(
-                                WebDavConfigDto(
-                                    endpoint = endpoint.trim(),
-                                    rootPath = rootPath.trim().ifEmpty { "/SaltNoteVault" },
-                                    username = username.trim(),
-                                    passwordKeyRef = "vault://webdav_password",
-                                    enabled = webDavEnabled,
-                                ),
-                                optionalPassword = passwordInput.takeIf { it.isNotBlank() },
-                            )
-                            passwordInput = ""
-                        },
-                    ) { Text(strings.saveConfig) }
-
-                    Button(
-                        onClick = { state.triggerWebDavSync() },
-                        enabled = !state.isSyncingWebDav && webDavEnabled,
-                    ) {
-                        if (state.isSyncingWebDav) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                            )
-                            Spacer(Modifier.width(8.dp))
-                        }
-                        Text(strings.syncNow)
-                    }
-                }
-
-                state.lastSyncReport?.let { r ->
-                    Surface(
-                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
-                        shape = MaterialTheme.shapes.small,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                text = "${strings.lastSyncPrefix}${strings.uploadedLabel} ${r.uploadedDeltas} · ${strings.downloadedLabel} ${r.downloadedDeltas}",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                            if (r.deferredAssets > 0) {
-                                Text(
-                                    text = "${strings.deferredAssetsPrefix}${r.deferredAssets}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.tertiary,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Card 2: LAN Direct Sync & QR Pairing
-        ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
-            Column(
-                modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.Rounded.Wifi, null, tint = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.width(10.dp))
-                    Text(strings.lanSyncTitle, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                    Switch(
-                        checked = state.lanNodeInfo != null,
-                        onCheckedChange = { state.toggleLanP2p(it) },
-                    )
-                }
 
                 state.lanNodeInfo?.let { node ->
                     val pairingUri = remember(node, state.deviceState.deviceName) {
@@ -331,7 +217,11 @@ fun SyncScreen(state: SaltAppState) {
                         )
                     }
 
-                    OutlinedCard(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium) {
+                    OutlinedCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, extColors.hairlineDivider),
+                    ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -458,7 +348,11 @@ fun SyncScreen(state: SaltAppState) {
                         val targetHost = livePeer?.host ?: paired.lastHost
                         val targetPort = livePeer?.port ?: paired.lastPort
 
-                        OutlinedCard(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) {
+                        OutlinedCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = MaterialTheme.shapes.small,
+                            border = BorderStroke(1.dp, extColors.hairlineDivider),
+                        ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -470,7 +364,7 @@ fun SyncScreen(state: SaltAppState) {
                                         .size(9.dp)
                                         .clip(CircleShape)
                                         .background(
-                                            if (isOnline) Color(0xFF2E7D32) else MaterialTheme.colorScheme.outline,
+                                            if (isOnline) extColors.success else MaterialTheme.colorScheme.outline,
                                         ),
                                 )
                                 Spacer(Modifier.width(8.dp))
@@ -488,7 +382,7 @@ fun SyncScreen(state: SaltAppState) {
                                         Text(paired.deviceName, style = MaterialTheme.typography.titleSmall)
                                         Surface(
                                             color = if (isOnline) {
-                                                Color(0xFF2E7D32).copy(alpha = 0.14f)
+                                                extColors.successContainer
                                             } else {
                                                 MaterialTheme.colorScheme.surfaceContainerHighest
                                             },
@@ -497,7 +391,7 @@ fun SyncScreen(state: SaltAppState) {
                                             Text(
                                                 text = if (isOnline) strings.onlineLabel else strings.offlineLabel,
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = if (isOnline) Color(0xFF2E7D32) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                color = if (isOnline) extColors.onSuccessContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                             )
                                         }
@@ -562,13 +456,17 @@ fun SyncScreen(state: SaltAppState) {
                 state.lanNodeInfo?.let {
                     val unpairedNearby = state.lanPeers.filter { !it.isPaired }
                     if (unpairedNearby.isNotEmpty()) {
-                        HorizontalDivider()
+                        SaltHairlineDivider()
                         Text(
                             "${strings.nearbyDevicesLabel} (${unpairedNearby.size})",
                             style = MaterialTheme.typography.titleSmall,
                         )
                         unpairedNearby.forEach { peer ->
-                            OutlinedCard(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) {
+                            OutlinedCard(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = MaterialTheme.shapes.small,
+                                border = BorderStroke(1.dp, extColors.hairlineDivider),
+                            ) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -628,106 +526,234 @@ fun SyncScreen(state: SaltAppState) {
                         }
                     }
 
-                    HorizontalDivider()
+                    SaltHairlineDivider()
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { showManualConnect = !showManualConnect }
+                            .padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Text(strings.manualConnect, style = MaterialTheme.typography.labelLarge)
-                        FilledTonalButton(
-                            onClick = {
-                                val clip = readTextFromClipboard().orEmpty()
-                                val parsed = LanPairingCodec.parse(clip)
-                                if (parsed != null) {
-                                    manualHost = parsed.host
-                                    manualPort = parsed.port.toString()
-                                    manualFp = parsed.fingerprint
-                                    if (parsed.token.isNotBlank()) {
-                                        manualPin = parsed.token
-                                    }
-                                    state.notifyMessage(strings.clipboardFilledToast)
-                                } else {
-                                    state.notifyMessage(strings.clipboardNoPairingUri)
-                                }
-                            },
+                        Text(strings.advancedManualConnect, style = MaterialTheme.typography.labelLarge)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Icon(Icons.Rounded.ContentPaste, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(strings.pastePairingUri)
+                            FilledTonalButton(
+                                onClick = {
+                                    val clip = readTextFromClipboard().orEmpty()
+                                    val parsed = LanPairingCodec.parse(clip)
+                                    if (parsed != null) {
+                                        manualHost = parsed.host
+                                        manualPort = parsed.port.toString()
+                                        manualFp = parsed.fingerprint
+                                        if (parsed.token.isNotBlank()) {
+                                            manualPin = parsed.token
+                                        }
+                                        showManualConnect = true
+                                        state.notifyMessage(strings.clipboardFilledToast)
+                                    } else {
+                                        state.notifyMessage(strings.clipboardNoPairingUri)
+                                    }
+                                },
+                            ) {
+                                Icon(Icons.Rounded.ContentPaste, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(strings.pastePairingUri)
+                            }
+                            Icon(
+                                imageVector = if (showManualConnect) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = null,
+                            )
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = manualHost,
-                            onValueChange = { manualHost = it },
-                            label = { Text(strings.ipAddressLabel) },
-                            placeholder = { Text("192.168.1.100") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                        )
-                        OutlinedTextField(
-                            value = manualPort,
-                            onValueChange = { manualPort = it },
-                            label = { Text(strings.portLabel) },
-                            singleLine = true,
-                            modifier = Modifier.width(110.dp),
-                        )
-                    }
-                    OutlinedTextField(
-                        value = manualFp,
-                        onValueChange = { manualFp = it },
-                        label = { Text(strings.peerFingerprintLabel) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = manualPin,
-                        onValueChange = { manualPin = it },
-                        label = { Text(strings.enterPinLabel) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    FilledTonalButton(
-                        onClick = {
-                            val p = manualPort.toIntOrNull()
-                            if (p != null && manualHost.isNotBlank() && manualFp.isNotBlank()) {
-                                if (manualPin.isNotBlank()) {
-                                    state.pairWithLanPeer(manualHost.trim(), p, manualFp.trim(), manualPin.trim())
-                                } else {
-                                    state.syncWithLanPeer(manualHost.trim(), p, manualFp.trim())
-                                }
+
+                    AnimatedVisibility(visible = showManualConnect) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = manualHost,
+                                    onValueChange = { manualHost = it },
+                                    label = { Text(strings.ipAddressLabel) },
+                                    placeholder = { Text("192.168.1.100") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                OutlinedTextField(
+                                    value = manualPort,
+                                    onValueChange = { manualPort = it },
+                                    label = { Text(strings.portLabel) },
+                                    singleLine = true,
+                                    modifier = Modifier.width(110.dp),
+                                )
                             }
-                        },
-                        enabled = !state.isSyncingLan,
-                    ) {
-                        Text(if (manualPin.isNotBlank()) strings.pairAndSyncAction else strings.connectAndSync)
+                            OutlinedTextField(
+                                value = manualFp,
+                                onValueChange = { manualFp = it },
+                                label = { Text(strings.peerFingerprintLabel) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = manualPin,
+                                onValueChange = { manualPin = it },
+                                label = { Text(strings.enterPinLabel) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            FilledTonalButton(
+                                onClick = {
+                                    val p = manualPort.toIntOrNull()
+                                    if (p != null && manualHost.isNotBlank() && manualFp.isNotBlank()) {
+                                        if (manualPin.isNotBlank()) {
+                                            state.pairWithLanPeer(manualHost.trim(), p, manualFp.trim(), manualPin.trim())
+                                        } else {
+                                            state.syncWithLanPeer(manualHost.trim(), p, manualFp.trim())
+                                        }
+                                    }
+                                },
+                                enabled = !state.isSyncingLan,
+                            ) {
+                                Text(if (manualPin.isNotBlank()) strings.pairAndSyncAction else strings.connectAndSync)
+                            }
+                        }
                     }
                 }
             }
-        }
 
-        // Card 3: Markdown Backup Export
-        ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(20.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Icon(Icons.Rounded.Archive, null, tint = MaterialTheme.colorScheme.primary)
-                Text(strings.exportMarkdownBackup, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                FilledTonalButton(
-                    onClick = {
-                        exportMarkdownBackupWithPicker(
-                            client = state.client,
-                            initialPath = state.client.vaultPath,
-                            strings = strings,
-                            onResult = { msg -> state.notifyMessage(msg) },
-                        )
+            // Section 2: WebDAV Cloud Roaming
+            SaltTonalSection {
+                SaltSectionHeader(
+                    icon = Icons.Rounded.CloudSync,
+                    title = strings.webdavSync,
+                    trailing = {
+                        Switch(checked = webDavEnabled, onCheckedChange = { webDavEnabled = it })
                     },
-                ) { Text(strings.exportLabel) }
+                )
+
+                OutlinedTextField(
+                    value = endpoint,
+                    onValueChange = { endpoint = it },
+                    label = { Text(strings.serverUrlLabel) },
+                    placeholder = { Text("https://dav.jianguoyun.com/dav/") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedTextField(
+                        value = rootPath,
+                        onValueChange = { rootPath = it },
+                        label = { Text(strings.remoteDirLabel) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = username,
+                        onValueChange = { username = it },
+                        label = { Text(strings.usernameLabel) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                val hasSaved = state.client.secretVault.hasSecret(state.webDavConfig.passwordKeyRef)
+                OutlinedTextField(
+                    value = passwordInput,
+                    onValueChange = { passwordInput = it },
+                    label = { Text(strings.passwordLabel) },
+                    placeholder = if (hasSaved) {
+                        { Text(strings.savedPlaceholder) }
+                    } else {
+                        null
+                    },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FilledTonalButton(
+                        onClick = {
+                            state.saveWebDavConfig(
+                                WebDavConfigDto(
+                                    endpoint = endpoint.trim(),
+                                    rootPath = rootPath.trim().ifEmpty { "/SaltNoteVault" },
+                                    username = username.trim(),
+                                    passwordKeyRef = "vault://webdav_password",
+                                    enabled = webDavEnabled,
+                                ),
+                                optionalPassword = passwordInput.takeIf { it.isNotBlank() },
+                            )
+                            passwordInput = ""
+                        },
+                    ) { Text(strings.saveConfig) }
+
+                    Button(
+                        onClick = { state.triggerWebDavSync() },
+                        enabled = !state.isSyncingWebDav && webDavEnabled,
+                    ) {
+                        if (state.isSyncingWebDav) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text(strings.syncNow)
+                    }
+                }
+
+                state.lastSyncReport?.let { r ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = "${strings.lastSyncPrefix}${strings.uploadedLabel} ${r.uploadedDeltas} · ${strings.downloadedLabel} ${r.downloadedDeltas}",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            if (r.deferredAssets > 0) {
+                                Text(
+                                    text = "${strings.deferredAssetsPrefix}${r.deferredAssets}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.tertiary,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Section 3: Markdown Backup Export
+            SaltTonalSection {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(Icons.Rounded.Archive, null, tint = MaterialTheme.colorScheme.primary)
+                    Text(strings.exportMarkdownBackup, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    FilledTonalButton(
+                        onClick = {
+                            exportMarkdownBackupWithPicker(
+                                client = state.client,
+                                initialPath = state.client.vaultPath,
+                                strings = strings,
+                                onResult = { msg -> state.notifyMessage(msg) },
+                            )
+                        },
+                    ) { Text(strings.exportLabel) }
+                }
             }
         }
     }

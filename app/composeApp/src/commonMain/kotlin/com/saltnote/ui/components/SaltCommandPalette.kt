@@ -1,0 +1,496 @@
+package com.saltnote.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ViewSidebar
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Draw
+import androidx.compose.material.icons.rounded.Inbox
+import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Style
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.saltnote.ui.i18n.LocalSaltStrings
+import com.saltnote.ui.state.EditorViewMode
+import com.saltnote.ui.state.NavTab
+import com.saltnote.ui.state.SaltAppState
+import com.saltnote.ui.theme.SaltTheme
+
+data class CommandPaletteAction(
+    val id: String,
+    val title: String,
+    val subtitle: String = "",
+    val shortcut: String? = null,
+    val isNote: Boolean = false,
+)
+
+internal fun filterCommandPaletteItems(
+    query: String,
+    actions: List<CommandPaletteAction>,
+): List<CommandPaletteAction> {
+    val trimmed = query.trim()
+    if (trimmed.isEmpty()) return actions
+    val terms = trimmed.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    return actions.filter { item ->
+        val haystack = "${item.title} ${item.subtitle}".lowercase()
+        terms.all { term -> haystack.contains(term) }
+    }
+}
+
+@Composable
+fun SaltCommandPaletteDialog(
+    state: SaltAppState,
+    onNewNote: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val strings = LocalSaltStrings.current
+    var query by remember { mutableStateOf("") }
+    var selectedIndex by remember { mutableStateOf(0) }
+    val focusRequester = remember { FocusRequester() }
+
+    val baseActions = remember(strings, state.pages.toList(), state.editorMode, state.dueCards.size) {
+        buildList {
+            add(CommandPaletteAction("action:new_note", strings.cmdNewNote, strings.navNotes, "Ctrl+N"))
+            add(CommandPaletteAction("action:toggle_theme", strings.cmdToggleDarkTheme, strings.settingsTitle))
+            add(CommandPaletteAction("action:toggle_mode", strings.cmdSwitchCanvasDoc, strings.navNotes, "Ctrl+E"))
+            add(CommandPaletteAction("action:toggle_nav", strings.toggleSidebarDesc, strings.navHome, "Ctrl+B"))
+            add(CommandPaletteAction("action:toggle_sidebar", strings.cmdToggleSidebar, strings.navNotes, "Ctrl+\\"))
+            add(CommandPaletteAction("action:toggle_tray", strings.cmdToggleSaltTray, strings.saltTrayTitle, "Ctrl+Shift+I"))
+            add(CommandPaletteAction("action:start_review", strings.cmdStartMicroReview, "${state.dueCards.size} ${strings.todayPulseDue}", "Ctrl+3"))
+            add(CommandPaletteAction("action:sync_now", strings.cmdTriggerSync, strings.syncTitle))
+            add(CommandPaletteAction("nav:home", strings.navHome, "", "Ctrl+1"))
+            add(CommandPaletteAction("nav:notes", strings.navNotes, "", "Ctrl+2"))
+            add(CommandPaletteAction("nav:hub", strings.navInbox, "", "Ctrl+4"))
+            add(CommandPaletteAction("nav:sync", strings.navSync))
+            add(CommandPaletteAction("nav:settings", strings.navSettings))
+            add(CommandPaletteAction("action:shortcuts", strings.cmdShortcutsTitle, "", "Ctrl+/"))
+
+            state.pages.forEach { page ->
+                val title = page.meta.title.ifBlank {
+                    if (page.meta.mode == "journal") strings.journalCanvas else strings.studyNote
+                }
+                val tags = page.meta.tags.take(3).joinToString(" ") { "#$it" }
+                val sub = listOf(
+                    if (page.meta.mode == "journal") strings.filterJournal else strings.filterStudy,
+                    tags,
+                ).filter { it.isNotBlank() }.joinToString(" · ")
+                add(
+                    CommandPaletteAction(
+                        id = "note:${page.meta.pageId}",
+                        title = title,
+                        subtitle = sub,
+                        isNote = true,
+                    ),
+                )
+            }
+        }
+    }
+
+    val filtered = remember(query, baseActions) {
+        filterCommandPaletteItems(query, baseActions)
+    }
+
+    LaunchedEffect(filtered.size) {
+        if (selectedIndex >= filtered.size) {
+            selectedIndex = (filtered.size - 1).coerceAtLeast(0)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
+
+    fun executeAction(action: CommandPaletteAction) {
+        onDismiss()
+        when {
+            action.id == "action:new_note" -> onNewNote()
+            action.id == "action:toggle_theme" -> state.darkTheme = !state.darkTheme
+            action.id == "action:toggle_mode" -> {
+                state.selectedTab = NavTab.Notes
+                state.editorMode = if (state.editorMode == EditorViewMode.Canvas) {
+                    EditorViewMode.Document
+                } else {
+                    EditorViewMode.Canvas
+                }
+            }
+            action.id == "action:toggle_nav" -> {
+                state.isNavRailCollapsed = !state.isNavRailCollapsed
+            }
+            action.id == "action:toggle_sidebar" -> {
+                state.selectedTab = NavTab.Notes
+                state.showVaultSidebar = !state.showVaultSidebar
+            }
+            action.id == "action:toggle_tray" -> {
+                state.selectedTab = NavTab.Notes
+                state.showSaltTray = !state.showSaltTray
+            }
+            action.id == "action:start_review" -> {
+                state.selectedTab = NavTab.Review
+                state.startMicroReviewSession(budgetSeconds = state.microSessionBudgetSecs)
+            }
+            action.id == "action:sync_now" -> state.triggerManualAutoSync()
+            action.id == "action:shortcuts" -> state.showShortcutCheatsheet = true
+            action.id == "nav:home" -> state.selectedTab = NavTab.Home
+            action.id == "nav:notes" -> state.selectedTab = NavTab.Notes
+            action.id == "nav:hub" -> state.selectedTab = NavTab.Hub
+            action.id == "nav:sync" -> state.selectedTab = NavTab.Sync
+            action.id == "nav:settings" -> state.selectedTab = NavTab.Settings
+            action.id.startsWith("note:") -> {
+                val pageId = action.id.removePrefix("note:")
+                state.openPage(pageId = pageId, switchToNotesTab = true)
+            }
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 48.dp),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 620.dp)
+                    .onPreviewKeyEvent { ev ->
+                        if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (ev.key) {
+                            Key.Escape -> {
+                                onDismiss()
+                                true
+                            }
+                            Key.DirectionDown -> {
+                                if (filtered.isNotEmpty()) {
+                                    selectedIndex = (selectedIndex + 1) % filtered.size
+                                }
+                                true
+                            }
+                            Key.DirectionUp -> {
+                                if (filtered.isNotEmpty()) {
+                                    selectedIndex = (selectedIndex - 1 + filtered.size) % filtered.size
+                                }
+                                true
+                            }
+                            Key.Enter -> {
+                                filtered.getOrNull(selectedIndex)?.let(::executeAction)
+                                true
+                            }
+                            else -> false
+                        }
+                    },
+                shape = MaterialTheme.shapes.extraLarge,
+                color = SaltTheme.colors.floatingChromeBg,
+                border = BorderStroke(1.dp, SaltTheme.colors.floatingChromeBorder),
+                shadowElevation = 12.dp,
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (query.isEmpty()) {
+                                Text(
+                                    text = strings.commandPalettePlaceholder,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            BasicTextField(
+                                value = query,
+                                onValueChange = {
+                                    query = it
+                                    selectedIndex = 0
+                                },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                ),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(focusRequester),
+                            )
+                        }
+                        SaltKeycapHint(keys = "Esc")
+                    }
+                    SaltHairlineDivider()
+
+                    if (filtered.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(28.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = strings.commandPaletteEmpty,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 380.dp)
+                                .padding(vertical = 6.dp),
+                        ) {
+                            itemsIndexed(filtered, key = { _, item -> item.id }) { idx, item ->
+                                val selected = idx == selectedIndex
+                                val icon = commandActionIcon(item)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                                        .background(
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                                            } else {
+                                                Color.Transparent
+                                            },
+                                            shape = RoundedCornerShape(10.dp),
+                                        )
+                                        .clickable { executeAction(item) }
+                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = null,
+                                        tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.title,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (item.subtitle.isNotBlank()) {
+                                            Text(
+                                                text = item.subtitle,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    item.shortcut?.let { SaltKeycapHint(keys = it) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun commandActionIcon(item: CommandPaletteAction): ImageVector = when {
+    item.isNote -> Icons.Rounded.Description
+    item.id == "action:new_note" -> Icons.Rounded.Add
+    item.id == "action:toggle_theme" -> Icons.Rounded.DarkMode
+    item.id == "action:toggle_mode" -> Icons.Rounded.SwapHoriz
+    item.id == "action:toggle_sidebar" || item.id == "action:toggle_tray" -> Icons.AutoMirrored.Rounded.ViewSidebar
+    item.id == "action:start_review" -> Icons.Rounded.Bolt
+    item.id == "action:sync_now" || item.id == "nav:sync" -> Icons.Rounded.CloudSync
+    item.id == "action:shortcuts" -> Icons.Rounded.Keyboard
+    item.id == "nav:home" -> Icons.Rounded.AutoStories
+    item.id == "nav:notes" -> Icons.Rounded.Draw
+    item.id == "nav:hub" -> Icons.Rounded.Inbox
+    item.id == "nav:settings" -> Icons.Rounded.Settings
+    else -> Icons.Rounded.Style
+}
+
+@Composable
+fun SaltShortcutCheatsheetDialog(
+    onDismiss: () -> Unit,
+) {
+    val strings = LocalSaltStrings.current
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 580.dp)
+                .onPreviewKeyEvent { ev ->
+                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
+                        onDismiss()
+                        true
+                    } else {
+                        false
+                    }
+                },
+            shape = MaterialTheme.shapes.extraLarge,
+            color = SaltTheme.colors.floatingChromeBg,
+            border = BorderStroke(1.dp, SaltTheme.colors.floatingChromeBorder),
+            shadowElevation = 10.dp,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Keyboard,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text(strings.cmdShortcutsTitle, style = MaterialTheme.typography.titleMedium)
+                    }
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = strings.close, modifier = Modifier.size(18.dp))
+                    }
+                }
+
+                SaltHairlineDivider()
+
+                ShortcutGroupSection(
+                    title = strings.cmdSectionActions,
+                    rows = listOf(
+                        strings.commandPalettePlaceholder.substringBefore("…") to "Ctrl + K",
+                        strings.cmdNewNote to "Ctrl + N",
+                        strings.navHome + " / " + strings.navNotes + " / " + strings.navReview + " / " + strings.navInbox to "Ctrl + 1..4",
+                        strings.toggleSidebarDesc to "Ctrl + B",
+                        strings.cmdToggleSidebar to "Ctrl + \\",
+                        strings.cmdToggleSaltTray to "Ctrl + Shift + I",
+                        strings.cmdSwitchCanvasDoc to "Ctrl + E",
+                        strings.cmdShortcutsTitle to "Ctrl + /",
+                    ),
+                )
+
+                ShortcutGroupSection(
+                    title = strings.modeCanvas,
+                    rows = listOf(
+                        "${strings.toolPen} / ${strings.toolHighlighter} / ${strings.toolEraser} / ${strings.toolSelectImage}" to "P / H / E / V",
+                        strings.defaultPaletteLabel to "1 .. 5",
+                        strings.resetViewportDesc to "Ctrl + 0",
+                    ),
+                )
+
+                ShortcutGroupSection(
+                    title = strings.reviewTitle,
+                    rows = listOf(
+                        strings.showAnswer to "Space",
+                        "${strings.ratingAgain} / ${strings.ratingHard} / ${strings.ratingGood} / ${strings.ratingEasy}" to "1 / 2 / 3 / 4",
+                    ),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShortcutGroupSection(
+    title: String,
+    rows: List<Pair<String, String>>,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            rows.forEach { (label, keys) ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    SaltKeycapHint(keys = keys)
+                }
+            }
+        }
+    }
+}

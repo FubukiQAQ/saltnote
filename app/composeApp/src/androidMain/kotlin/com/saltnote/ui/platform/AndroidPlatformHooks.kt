@@ -152,6 +152,8 @@ actual fun systemLanguageTag(): String {
     return locale.toLanguageTag()
 }
 
+actual fun isDesktopPlatform(): Boolean = false
+
 actual fun saveLastVaultDirectory(path: String) {
     if (!AndroidPlatformContext.isInitialized()) return
     AndroidPlatformContext.appContext
@@ -1297,6 +1299,7 @@ private class SaltWetInkSurfaceView(context: Context) : SurfaceView(context), Su
     var onPanZoom: ((Float, Float, Float, Float, Float) -> Unit)? = null
     var onStrokeCompleted: ((List<StrokeSample>) -> Unit)? = null
     var onEraserMove: ((Float, Float) -> Unit)? = null
+    var onInkingStateChanged: ((Boolean) -> Unit)? = null
 
     init {
         setZOrderOnTop(true)
@@ -1492,6 +1495,7 @@ private class SaltWetInkSurfaceView(context: Context) : SurfaceView(context), Su
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 activeHardwareEraser = isHardwareEraser
                 abortActiveStroke()
+                onInkingStateChanged?.invoke(true)
                 emitErase(event.getX(ptrIdx), event.getY(ptrIdx))
             }
             MotionEvent.ACTION_MOVE -> {
@@ -1502,6 +1506,7 @@ private class SaltWetInkSurfaceView(context: Context) : SurfaceView(context), Su
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 activeHardwareEraser = false
+                onInkingStateChanged?.invoke(false)
             }
         }
     }
@@ -1522,6 +1527,7 @@ private class SaltWetInkSurfaceView(context: Context) : SurfaceView(context), Su
                 cancelPendingClear()
                 activeStrokePointerId = ptrId
                 activeStrokeIsStylus = isStylus
+                onInkingStateChanged?.invoke(true)
                 collected.clear()
                 wetPoints.clear()
                 smoothedPressure = null
@@ -1579,6 +1585,7 @@ private class SaltWetInkSurfaceView(context: Context) : SurfaceView(context), Su
                 collected.clear()
                 wetPoints.clear()
                 smoothedPressure = null
+                onInkingStateChanged?.invoke(false)
 
                 if (finished.isNotEmpty()) {
                     // Synchronously commit optimistic dry stroke into Compose state
@@ -1664,6 +1671,7 @@ private class SaltWetInkSurfaceView(context: Context) : SurfaceView(context), Su
         collected.clear()
         wetPoints.clear()
         smoothedPressure = null
+        onInkingStateChanged?.invoke(false)
         clearWetBuffer()
     }
 
@@ -1771,10 +1779,12 @@ actual fun PlatformInkSurface(
     onPanZoom: (dx: Float, dy: Float, zoomFactor: Float, pivotX: Float, pivotY: Float) -> Unit,
     onStrokeCompleted: (worldPoints: List<StrokeSample>) -> Unit,
     onEraserMove: (worldX: Float, worldY: Float) -> Unit,
+    onInkingStateChanged: (Boolean) -> Unit,
 ) {
     val latestOnPanZoom by rememberUpdatedState(onPanZoom)
     val latestOnStroke by rememberUpdatedState(onStrokeCompleted)
     val latestOnErase by rememberUpdatedState(onEraserMove)
+    val latestOnInkingChanged by rememberUpdatedState(onInkingStateChanged)
 
     AndroidView(
         modifier = modifier.fillMaxSize(),
@@ -1791,6 +1801,7 @@ actual fun PlatformInkSurface(
             view.onPanZoom = latestOnPanZoom
             view.onStrokeCompleted = latestOnStroke
             view.onEraserMove = latestOnErase
+            view.onInkingStateChanged = latestOnInkingChanged
         },
     )
 }

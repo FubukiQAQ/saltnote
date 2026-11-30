@@ -1,5 +1,11 @@
 package com.saltnote.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,20 +17,28 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredWidth
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.MenuOpen
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoStories
-import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudSync
-import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Inbox
-import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SignalCellularAlt
@@ -48,14 +62,27 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -63,23 +90,40 @@ import com.saltnote.ui.components.LocalInboxFallbackResolver
 import com.saltnote.ui.components.LocalOnOpenImageLightbox
 import com.saltnote.ui.components.LocalSyncVersion
 import com.saltnote.ui.components.LocalVaultPath
+import com.saltnote.ui.components.SaltCommandPaletteDialog
+import com.saltnote.ui.components.SaltCompactSurface
+import com.saltnote.ui.components.SaltFloatingPill
+import com.saltnote.ui.components.SaltHairlineDivider
+import com.saltnote.ui.components.SaltKeycapHint
+import com.saltnote.ui.components.SaltPanelDurationMs
+import com.saltnote.ui.components.SaltShortcutCheatsheetDialog
+import com.saltnote.ui.components.saltPanelEnter
+import com.saltnote.ui.components.saltPanelExit
 import com.saltnote.ui.i18n.LocalSaltStrings
 import com.saltnote.ui.i18n.SaltStrings
 import com.saltnote.ui.platform.PlatformInboxCameraCaptureDialog
+import com.saltnote.ui.platform.isDesktopPlatform
 import com.saltnote.ui.platform.pickVaultDirectory
 import com.saltnote.ui.screens.FragmentHubScreen
 import com.saltnote.ui.screens.FsrsReviewScreen
 import com.saltnote.ui.screens.InboxImageLightboxDialog
+import com.saltnote.ui.screens.NewPageDialog
 import com.saltnote.ui.screens.NotesWorkspaceScreen
+import com.saltnote.ui.screens.QuickCaptureActionSheet
 import com.saltnote.ui.screens.QuickTextCaptureDialog
 import com.saltnote.ui.screens.QuickVoiceCaptureDialog
 import com.saltnote.ui.screens.SettingsScreen
 import com.saltnote.ui.screens.SyncScreen
 import com.saltnote.ui.screens.WelcomeHomeScreen
+import com.saltnote.ui.state.AutoSyncStateKind
+import com.saltnote.ui.state.EditorViewMode
 import com.saltnote.ui.state.LaunchRoute
 import com.saltnote.ui.state.NavTab
 import com.saltnote.ui.state.SaltAppState
+import com.saltnote.ui.state.WindowTier
+import com.saltnote.ui.state.resolveWindowTier
 import com.saltnote.ui.theme.SaltNoteTheme
+import com.saltnote.ui.theme.SaltTheme
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -103,17 +147,97 @@ fun SaltNoteApp(state: SaltAppState) {
                 }
             }
 
-            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                // Material 3 WindowSizeClass breakpoint: Compact < 600dp, Medium/Expanded >= 600dp
-                val isCompact = maxWidth < 600.dp
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onPreviewKeyEvent { keyEvent ->
+                        if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        val primaryMod = keyEvent.isCtrlPressed || keyEvent.isMetaPressed
+                        when {
+                            primaryMod && keyEvent.key == Key.K -> {
+                                state.showCommandPalette = !state.showCommandPalette
+                                true
+                            }
+                            primaryMod && keyEvent.key == Key.Slash -> {
+                                state.showShortcutCheatsheet = !state.showShortcutCheatsheet
+                                true
+                            }
+                            primaryMod && keyEvent.key == Key.N -> {
+                                state.showGlobalNewPageDialog = true
+                                true
+                            }
+                            primaryMod && keyEvent.key == Key.One -> {
+                                state.selectedTab = NavTab.Home
+                                true
+                            }
+                            primaryMod && keyEvent.key == Key.Two -> {
+                                state.selectedTab = NavTab.Notes
+                                true
+                            }
+                            primaryMod && keyEvent.key == Key.Three -> {
+                                state.selectedTab = NavTab.Review
+                                true
+                            }
+                            primaryMod && keyEvent.key == Key.Four -> {
+                                state.selectedTab = NavTab.Hub
+                                true
+                            }
+                            primaryMod && keyEvent.key == Key.Backslash -> {
+                                state.selectedTab = NavTab.Notes
+                                state.showVaultSidebar = !state.showVaultSidebar
+                                true
+                            }
+                            primaryMod && keyEvent.key == Key.B -> {
+                                state.isNavRailCollapsed = !state.isNavRailCollapsed
+                                true
+                            }
+                            primaryMod && keyEvent.isShiftPressed && keyEvent.key == Key.I -> {
+                                state.selectedTab = NavTab.Notes
+                                state.showSaltTray = !state.showSaltTray
+                                true
+                            }
+                            primaryMod && keyEvent.key == Key.E -> {
+                                state.selectedTab = NavTab.Notes
+                                state.editorMode = if (state.editorMode == EditorViewMode.Canvas) {
+                                    EditorViewMode.Document
+                                } else {
+                                    EditorViewMode.Canvas
+                                }
+                                true
+                            }
+                            keyEvent.key == Key.Escape -> {
+                                when {
+                                    state.showCommandPalette -> {
+                                        state.showCommandPalette = false
+                                        true
+                                    }
+                                    state.showShortcutCheatsheet -> {
+                                        state.showShortcutCheatsheet = false
+                                        true
+                                    }
+                                    state.isImmersiveEditorMode -> {
+                                        state.isCanvasFocusMode = false
+                                        state.isDocumentLargeScreenMode = false
+                                        true
+                                    }
+                                    else -> false
+                                }
+                            }
+                            else -> false
+                        }
+                    },
+            ) {
+                val windowTier = resolveWindowTier(maxWidth.value)
+                val isCompact = windowTier == WindowTier.Compact
                 val isWideScreen = !isCompact
                 val unprocessedInboxCount = state.inboxItems.count { it.state == "unprocessed" }
 
-                LaunchedEffect(isCompact) {
+                LaunchedEffect(windowTier) {
                     if (!state.initialTabResolved) {
                         state.selectedTab = NavTab.Home
                         state.initialTabResolved = true
-                    } else if (isWideScreen && state.selectedTab == NavTab.Hub) {
+                    } else if (isCompact && state.selectedTab == NavTab.Hub) {
+                        // Compact merges Home + Salt Inbox into Today Hub
                         state.selectedTab = NavTab.Home
                     } else if (isCompact && (state.selectedTab == NavTab.Sync || state.selectedTab == NavTab.Settings)) {
                         state.selectedTab = NavTab.Home
@@ -127,15 +251,18 @@ fun SaltNoteApp(state: SaltAppState) {
                 }
 
                 Scaffold(
+                    containerColor = MaterialTheme.colorScheme.background,
                     snackbarHost = { SnackbarHost(snackbarHostState) },
                     topBar = {
                         if (isCompact && !state.isImmersiveEditorMode) {
                             TopAppBar(
+                                colors = TopAppBarDefaults.topAppBarColors(
+                                    containerColor = MaterialTheme.colorScheme.background,
+                                ),
                                 title = {
                                     Text(
                                         text = when (state.selectedTab) {
-                                            NavTab.Home -> "SaltNote"
-                                            NavTab.Hub -> strings.hubTitle
+                                            NavTab.Home, NavTab.Hub -> strings.navTodayHub
                                             NavTab.Review -> strings.reviewTitle
                                             NavTab.Notes -> strings.navNotes
                                             NavTab.Sync, NavTab.Settings -> "SaltNote"
@@ -144,33 +271,71 @@ fun SaltNoteApp(state: SaltAppState) {
                                     )
                                 },
                                 actions = {
-                                    IconButton(onClick = { state.showCompactSyncModal = true }) {
-                                        val deferredCount = state.lastSyncReport?.deferredAssets ?: 0
-                                        if (state.isMeteredNetwork || deferredCount > 0) {
-                                            BadgedBox(
-                                                badge = {
-                                                    Badge {
-                                                        if (deferredCount > 0) {
-                                                            Text(deferredCount.toString())
-                                                        }
+                                    SaltFloatingPill(
+                                        shape = RoundedCornerShape(50),
+                                        shadowElevation = 3.dp,
+                                        modifier = Modifier.padding(end = 10.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            if (state.selectedTab == NavTab.Home || state.selectedTab == NavTab.Hub) {
+                                                IconButton(
+                                                    onClick = { state.showMobileCaptureSheet = true },
+                                                    modifier = Modifier.size(36.dp),
+                                                ) {
+                                                    Icon(
+                                                        Icons.Rounded.Add,
+                                                        contentDescription = strings.quickCaptureTitle,
+                                                        modifier = Modifier.size(20.dp),
+                                                    )
+                                                }
+                                            }
+                                            IconButton(
+                                                onClick = { state.showCompactSyncModal = true },
+                                                modifier = Modifier.size(36.dp),
+                                            ) {
+                                                val deferredCount = state.lastSyncReport?.deferredAssets ?: 0
+                                                if (state.isMeteredNetwork || deferredCount > 0) {
+                                                    BadgedBox(
+                                                        badge = {
+                                                            Badge {
+                                                                if (deferredCount > 0) {
+                                                                    Text(deferredCount.toString())
+                                                                }
+                                                            }
+                                                        },
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = if (state.isMeteredNetwork) {
+                                                                Icons.Rounded.SignalCellularAlt
+                                                            } else {
+                                                                Icons.Rounded.CloudSync
+                                                            },
+                                                            contentDescription = strings.navSync,
+                                                            modifier = Modifier.size(20.dp),
+                                                        )
                                                     }
-                                                },
+                                                } else {
+                                                    Icon(
+                                                        Icons.Rounded.CloudSync,
+                                                        contentDescription = strings.navSync,
+                                                        modifier = Modifier.size(20.dp),
+                                                    )
+                                                }
+                                            }
+                                            IconButton(
+                                                onClick = { state.showCompactSettingsModal = true },
+                                                modifier = Modifier.size(36.dp),
                                             ) {
                                                 Icon(
-                                                    imageVector = if (state.isMeteredNetwork) {
-                                                        Icons.Rounded.SignalCellularAlt
-                                                    } else {
-                                                        Icons.Rounded.CloudSync
-                                                    },
-                                                    contentDescription = strings.navSync,
+                                                    Icons.Rounded.Settings,
+                                                    contentDescription = strings.navSettings,
+                                                    modifier = Modifier.size(20.dp),
                                                 )
                                             }
-                                        } else {
-                                            Icon(Icons.Rounded.CloudSync, contentDescription = strings.navSync)
                                         }
-                                    }
-                                    IconButton(onClick = { state.showCompactSettingsModal = true }) {
-                                        Icon(Icons.Rounded.Settings, contentDescription = strings.navSettings)
                                     }
                                 },
                             )
@@ -178,118 +343,338 @@ fun SaltNoteApp(state: SaltAppState) {
                     },
                     bottomBar = {
                         if (isCompact && !state.isImmersiveEditorMode) {
-                            val compactTabs = listOf(NavTab.Home, NavTab.Hub, NavTab.Review, NavTab.Notes)
-                            NavigationBar {
-                                compactTabs.forEach { tab ->
-                                    val label = navTabLabel(tab, strings)
-                                    NavigationBarItem(
-                                        selected = state.selectedTab == tab,
-                                        onClick = { state.selectedTab = tab },
-                                        icon = {
-                                            NavTabIcon(
-                                                tab = tab,
-                                                dueCount = state.dueCards.size,
-                                                inboxUnprocessedCount = unprocessedInboxCount,
-                                                isCompact = true,
-                                                description = label,
+                            val compactTabs = listOf(NavTab.Home, NavTab.Review, NavTab.Notes)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .navigationBarsPadding()
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                SaltFloatingPill(
+                                    shape = RoundedCornerShape(50),
+                                    shadowElevation = 6.dp,
+                                    modifier = Modifier.widthIn(max = 420.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        compactTabs.forEach { tab ->
+                                            val label = if (tab == NavTab.Home) strings.navTodayHub else navTabLabel(tab, strings)
+                                            val selected = state.selectedTab == tab ||
+                                                (tab == NavTab.Home && state.selectedTab == NavTab.Hub)
+                                            FloatingCompactNavPillItem(
+                                                selected = selected,
+                                                label = label,
+                                                onClick = { state.selectedTab = tab },
+                                                icon = {
+                                                    NavTabIcon(
+                                                        tab = tab,
+                                                        dueCount = state.dueCards.size,
+                                                        inboxUnprocessedCount = unprocessedInboxCount,
+                                                        isCompact = true,
+                                                        description = label,
+                                                    )
+                                                },
+                                                modifier = Modifier.weight(1f),
                                             )
-                                        },
-                                        label = { Text(label) },
-                                    )
+                                        }
+                                    }
                                 }
                             }
                         }
                     },
                 ) { innerPadding ->
-                    Row(
+                    val showExpandedRail = isWideScreen && !state.isImmersiveEditorMode && !state.isNavRailCollapsed
+                    val showCollapsedRailStub = isWideScreen && !state.isImmersiveEditorMode && state.isNavRailCollapsed
+                    val isFullBleedCanvas = isWideScreen &&
+                        state.selectedTab == NavTab.Notes &&
+                        state.editorMode == EditorViewMode.Canvas &&
+                        state.activePage != null
+                    val railHeaderStartInset by animateDpAsState(
+                        targetValue = when {
+                            !isWideScreen || state.isImmersiveEditorMode -> 0.dp
+                            state.isNavRailCollapsed -> 64.dp
+                            else -> 104.dp
+                        },
+                        animationSpec = tween(SaltPanelDurationMs, easing = FastOutSlowInEasing),
+                    )
+                    val railFullHeightInset by animateDpAsState(
+                        targetValue = when {
+                            !isWideScreen || state.isImmersiveEditorMode || state.isNavRailCollapsed -> 0.dp
+                            else -> 104.dp
+                        },
+                        animationSpec = tween(SaltPanelDurationMs, easing = FastOutSlowInEasing),
+                    )
+
+                    Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(innerPadding),
                     ) {
-                        if (isWideScreen && !state.isImmersiveEditorMode) {
-                            val wideTabs = listOf(NavTab.Home, NavTab.Notes, NavTab.Review, NavTab.Sync, NavTab.Settings)
-                            NavigationRail(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                header = {
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        modifier = Modifier.padding(vertical = 12.dp),
-                                    ) {
-                                        Surface(
-                                            shape = MaterialTheme.shapes.medium,
-                                            color = MaterialTheme.colorScheme.primaryContainer,
-                                            modifier = Modifier
-                                                .size(44.dp)
-                                                .clickable { state.selectedTab = NavTab.Home },
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(
-                                                    Icons.Rounded.AutoStories,
-                                                    contentDescription = "SaltNote",
-                                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                )
-                                            }
-                                        }
-                                        Spacer(Modifier.height(4.dp))
-                                        Text("SaltNote", style = MaterialTheme.typography.labelSmall)
-                                    }
-                                },
-                            ) {
-                                wideTabs.forEach { tab ->
-                                    val label = navTabLabel(tab, strings)
-                                    NavigationRailItem(
-                                        selected = state.selectedTab == tab,
-                                        onClick = { state.selectedTab = tab },
-                                        icon = {
-                                            NavTabIcon(
-                                                tab = tab,
-                                                dueCount = state.dueCards.size,
-                                                inboxUnprocessedCount = unprocessedInboxCount,
-                                                isCompact = false,
-                                                description = label,
-                                            )
-                                        },
-                                        label = { Text(label) },
-                                    )
-                                }
-                            }
-                            VerticalDivider()
-                        }
-
-                        Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(start = if (isFullBleedCanvas) 0.dp else railHeaderStartInset),
+                        ) {
                             if (isCompact) {
                                 when (state.selectedTab) {
-                                    NavTab.Home -> WelcomeHomeScreen(state = state, isWideScreen = false)
-                                    NavTab.Hub, NavTab.Sync, NavTab.Settings -> FragmentHubScreen(state = state)
+                                    NavTab.Home, NavTab.Hub, NavTab.Sync, NavTab.Settings ->
+                                        WelcomeHomeScreen(state = state, isWideScreen = false)
                                     NavTab.Review -> FsrsReviewScreen(state = state, isCompact = true)
-                                    NavTab.Notes -> NotesWorkspaceScreen(state = state, isWideScreen = false)
+                                    NavTab.Notes -> NotesWorkspaceScreen(state = state, windowTier = windowTier)
                                 }
                             } else {
                                 when (state.selectedTab) {
-                                    NavTab.Home, NavTab.Hub -> WelcomeHomeScreen(state = state, isWideScreen = true)
-                                    NavTab.Notes -> NotesWorkspaceScreen(state = state, isWideScreen = true)
+                                    NavTab.Home -> WelcomeHomeScreen(state = state, isWideScreen = true)
+                                    NavTab.Hub -> FragmentHubScreen(state = state, isWideScreen = true)
+                                    NavTab.Notes -> NotesWorkspaceScreen(
+                                        state = state,
+                                        windowTier = windowTier,
+                                        externalHeaderStartInset = if (isFullBleedCanvas) railHeaderStartInset else 0.dp,
+                                        externalLeftInset = if (isFullBleedCanvas) railFullHeightInset else 0.dp,
+                                    )
                                     NavTab.Review -> FsrsReviewScreen(state = state, isCompact = false)
                                     NavTab.Sync -> SyncScreen(state = state)
                                     NavTab.Settings -> SettingsScreen(state = state)
                                 }
                             }
+                        }
 
-                            if (isCompact &&
-                                !state.isImmersiveEditorMode &&
-                                state.selectedTab != NavTab.Review &&
-                                state.selectedTab != NavTab.Home
+                        AnimatedVisibility(
+                            visible = showExpandedRail,
+                            enter = saltPanelEnter(Alignment.Start),
+                            exit = saltPanelExit(Alignment.Start),
+                            modifier = Modifier.align(Alignment.TopStart),
+                        ) {
+                            val primaryWideTabs = listOf(NavTab.Home, NavTab.Notes, NavTab.Hub, NavTab.Review)
+                            val syncDotColor = when (state.autoSyncStatus.kind) {
+                                AutoSyncStateKind.Synced -> SaltTheme.colors.success
+                                AutoSyncStateKind.Syncing -> MaterialTheme.colorScheme.primary
+                                AutoSyncStateKind.PendingOffline -> SaltTheme.colors.warning
+                                AutoSyncStateKind.Error -> MaterialTheme.colorScheme.error
+                                AutoSyncStateKind.Idle -> MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .requiredWidth(104.dp)
+                                    .fillMaxHeight()
+                                    .padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
                             ) {
-                                FloatingCaptureCapsule(
-                                    onPhoto = { state.showCameraCaptureModal = true },
-                                    onVoice = { state.showVoiceCaptureModal = true },
-                                    onQuickText = { state.showQuickTextCaptureModal = true },
+                                SaltFloatingPill(
+                                    shape = RoundedCornerShape(26.dp),
+                                    shadowElevation = 6.dp,
+                                    modifier = Modifier.fillMaxSize(),
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(horizontal = 8.dp, vertical = 12.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            SaltCompactSurface(
+                                                onClick = { state.selectedTab = NavTab.Home },
+                                                shape = CircleShape,
+                                                color = MaterialTheme.colorScheme.primaryContainer,
+                                                modifier = Modifier.size(38.dp),
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.AutoStories,
+                                                    contentDescription = "SaltNote",
+                                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { state.isNavRailCollapsed = true },
+                                                modifier = Modifier.size(26.dp),
+                                            ) {
+                                                Icon(
+                                                    Icons.AutoMirrored.Rounded.MenuOpen,
+                                                    contentDescription = strings.toggleSidebarDesc,
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        }
+
+                                        if (isDesktopPlatform()) {
+                                            SaltCompactSurface(
+                                                onClick = { state.showCommandPalette = true },
+                                                shape = RoundedCornerShape(50),
+                                                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                                border = BorderStroke(1.dp, SaltTheme.colors.hairlineDivider),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                ) {
+                                                    Icon(
+                                                        Icons.Rounded.Search,
+                                                        contentDescription = strings.searchPlaceholder,
+                                                        modifier = Modifier.size(13.dp),
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                    SaltKeycapHint(keys = "⌘K")
+                                                }
+                                            }
+                                        }
+
+                                        primaryWideTabs.forEach { tab ->
+                                            val label = navTabLabel(tab, strings)
+                                            FloatingRailNavItem(
+                                                selected = state.selectedTab == tab,
+                                                label = label,
+                                                onClick = { state.selectedTab = tab },
+                                                icon = {
+                                                    NavTabIcon(
+                                                        tab = tab,
+                                                        dueCount = state.dueCards.size,
+                                                        inboxUnprocessedCount = unprocessedInboxCount,
+                                                        isCompact = false,
+                                                        description = label,
+                                                    )
+                                                },
+                                            )
+                                        }
+
+                                        Spacer(Modifier.weight(1f))
+
+                                        FloatingRailNavItem(
+                                            selected = state.selectedTab == NavTab.Sync,
+                                            label = strings.navSync,
+                                            onClick = { state.selectedTab = NavTab.Sync },
+                                            icon = {
+                                                Box {
+                                                    Icon(
+                                                        Icons.Rounded.CloudSync,
+                                                        contentDescription = strings.navSync,
+                                                        modifier = Modifier.size(20.dp),
+                                                    )
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .align(Alignment.TopEnd)
+                                                            .size(7.dp)
+                                                            .clip(CircleShape)
+                                                            .background(syncDotColor),
+                                                    )
+                                                }
+                                            },
+                                        )
+
+                                        SaltCompactSurface(
+                                            onClick = { state.darkTheme = !state.darkTheme },
+                                            shape = RoundedCornerShape(50),
+                                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                            border = BorderStroke(1.dp, SaltTheme.colors.hairlineDivider),
+                                            modifier = Modifier.size(34.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = if (state.darkTheme) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                                                contentDescription = strings.cmdToggleDarkTheme,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(17.dp),
+                                            )
+                                        }
+
+                                        FloatingRailNavItem(
+                                            selected = state.selectedTab == NavTab.Settings,
+                                            label = strings.navSettings,
+                                            onClick = { state.selectedTab = NavTab.Settings },
+                                            icon = {
+                                                Icon(
+                                                    Icons.Rounded.Settings,
+                                                    contentDescription = strings.navSettings,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        AnimatedVisibility(
+                            visible = showCollapsedRailStub,
+                            enter = saltPanelEnter(Alignment.Start),
+                            exit = saltPanelExit(Alignment.Start),
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(start = 12.dp, top = 12.dp),
+                        ) {
+                            SaltFloatingPill(
+                                shape = RoundedCornerShape(50),
+                                shadowElevation = 6.dp,
+                            ) {
+                                IconButton(
+                                    onClick = { state.isNavRailCollapsed = false },
                                     modifier = Modifier
-                                        .align(Alignment.BottomCenter)
-                                        .padding(bottom = 14.dp),
-                                )
+                                        .padding(3.dp)
+                                        .size(36.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Menu,
+                                        contentDescription = strings.toggleSidebarDesc,
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
                             }
                         }
                     }
+                }
+
+                if (state.showCommandPalette) {
+                    SaltCommandPaletteDialog(
+                        state = state,
+                        onNewNote = { state.showGlobalNewPageDialog = true },
+                        onDismiss = { state.showCommandPalette = false },
+                    )
+                }
+
+                if (state.showShortcutCheatsheet) {
+                    SaltShortcutCheatsheetDialog(
+                        onDismiss = { state.showShortcutCheatsheet = false },
+                    )
+                }
+
+                if (state.showMobileCaptureSheet) {
+                    QuickCaptureActionSheet(
+                        onPhoto = {
+                            state.showMobileCaptureSheet = false
+                            state.showCameraCaptureModal = true
+                        },
+                        onVoice = {
+                            state.showMobileCaptureSheet = false
+                            state.showVoiceCaptureModal = true
+                        },
+                        onQuickText = {
+                            state.showMobileCaptureSheet = false
+                            state.showQuickTextCaptureModal = true
+                        },
+                        onNewNote = {
+                            state.showMobileCaptureSheet = false
+                            state.showGlobalNewPageDialog = true
+                        },
+                        onDismiss = { state.showMobileCaptureSheet = false },
+                    )
+                }
+
+                if (state.showGlobalNewPageDialog) {
+                    NewPageDialog(
+                        onDismiss = { state.showGlobalNewPageDialog = false },
+                        onCreate = { title, mode, isPrivate, tags ->
+                            state.showGlobalNewPageDialog = false
+                            state.createNewPage(title, mode, isPrivate, tags, switchToNotesTab = true)
+                        },
+                    )
                 }
 
                 if (state.showCompactSyncModal) {
@@ -371,51 +756,6 @@ fun SaltNoteApp(state: SaltAppState) {
     }
 }
 
-@Composable
-private fun FloatingCaptureCapsule(
-    onPhoto: () -> Unit,
-    onVoice: () -> Unit,
-    onQuickText: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val strings = LocalSaltStrings.current
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(32.dp),
-        color = MaterialTheme.colorScheme.primaryContainer,
-        shadowElevation = 6.dp,
-        tonalElevation = 4.dp,
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            IconButton(onClick = onPhoto) {
-                Icon(
-                    imageVector = Icons.Rounded.CameraAlt,
-                    contentDescription = strings.capturePhoto,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
-            }
-            IconButton(onClick = onVoice) {
-                Icon(
-                    imageVector = Icons.Rounded.Mic,
-                    contentDescription = strings.captureVoice,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
-            }
-            IconButton(onClick = onQuickText) {
-                Icon(
-                    imageVector = Icons.Rounded.EditNote,
-                    contentDescription = strings.captureText,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
-            }
-        }
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CompactModalSheetDialog(
@@ -428,9 +768,17 @@ private fun CompactModalSheetDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Surface(modifier = Modifier.fillMaxSize()) {
+        Surface(
+            modifier = Modifier
+                .fillMaxSize()
+                .safeDrawingPadding(),
+            color = MaterialTheme.colorScheme.background,
+        ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background,
+                    ),
                     title = { Text(title, style = MaterialTheme.typography.titleLarge) },
                     navigationIcon = {
                         IconButton(onClick = onDismiss) {
@@ -438,6 +786,7 @@ private fun CompactModalSheetDialog(
                         }
                     },
                 )
+                SaltHairlineDivider()
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     content()
                 }
@@ -477,6 +826,11 @@ private fun NavTabIcon(
                 Icon(icon, contentDescription = description)
             }
         }
+        tab == NavTab.Home && isCompact && inboxUnprocessedCount > 0 -> {
+            BadgedBox(badge = { Badge { Text(inboxUnprocessedCount.toString()) } }) {
+                Icon(icon, contentDescription = description)
+            }
+        }
         tab == NavTab.Review && dueCount > 0 -> {
             BadgedBox(
                 badge = {
@@ -492,6 +846,77 @@ private fun NavTabIcon(
             }
         }
         else -> Icon(icon, contentDescription = description)
+    }
+}
+
+@Composable
+private fun FloatingRailNavItem(
+    selected: Boolean,
+    label: String,
+    onClick: () -> Unit,
+    icon: @Composable () -> Unit,
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        SaltCompactSurface(
+            onClick = onClick,
+            shape = RoundedCornerShape(50),
+            color = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+            contentColor = if (selected) {
+                MaterialTheme.colorScheme.onSecondaryContainer
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.size(width = 52.dp, height = 32.dp),
+        ) {
+            icon()
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun FloatingCompactNavPillItem(
+    selected: Boolean,
+    label: String,
+    onClick: () -> Unit,
+    icon: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    SaltCompactSurface(
+        onClick = onClick,
+        modifier = modifier.height(44.dp),
+        shape = RoundedCornerShape(50),
+        color = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+        contentColor = if (selected) {
+            MaterialTheme.colorScheme.onSecondaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            icon()
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

@@ -5,9 +5,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,31 +25,36 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
+import androidx.compose.material.icons.automirrored.rounded.Subject
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixOff
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Create
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DoNotTouch
 import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FormatBold
 import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.Functions
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Preview
+import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material.icons.rounded.ViewColumn
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconToggleButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -56,6 +64,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,12 +73,16 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -81,11 +94,38 @@ import com.saltnote.bridge.StrokeSample
 import com.saltnote.ui.i18n.LocalSaltStrings
 import com.saltnote.ui.platform.PlatformInkSurface
 import com.saltnote.ui.state.DocumentLayoutMode
-import com.saltnote.ui.theme.SaltHaloAmber
-import com.saltnote.ui.theme.SaltHaloGlacier
+import com.saltnote.ui.theme.SaltTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+internal data class DocumentOutlineHeading(
+    val level: Int,
+    val text: String,
+    val lineIndex: Int,
+)
+
+internal fun parseDocumentOutlineHeadings(markdown: String): List<DocumentOutlineHeading> {
+    val result = mutableListOf<DocumentOutlineHeading>()
+    var inCodeFence = false
+    markdown.lines().forEachIndexed { idx, rawLine ->
+        val trimmed = rawLine.trim()
+        if (trimmed.startsWith("```")) {
+            inCodeFence = !inCodeFence
+            return@forEachIndexed
+        }
+        if (inCodeFence) return@forEachIndexed
+        val match = Regex("^(#{1,3})\\s+(.+)$").find(trimmed)
+        if (match != null) {
+            val level = match.groupValues[1].length
+            val title = match.groupValues[2].trim()
+            if (title.isNotEmpty()) {
+                result.add(DocumentOutlineHeading(level = level, text = title, lineIndex = idx))
+            }
+        }
+    }
+    return result
+}
 
 private sealed interface MarkdownSegment {
     data class TextBlock(val lines: List<String>) : MarkdownSegment
@@ -147,6 +187,8 @@ fun DocumentEditorView(
     onDeleteDoc: (String) -> Unit = {},
     layoutMode: DocumentLayoutMode = DocumentLayoutMode.Split,
     onLayoutModeChange: (DocumentLayoutMode) -> Unit = {},
+    splitRatio: Float = 0.5f,
+    onSplitRatioChange: (Float) -> Unit = {},
     isLargeScreenMode: Boolean = false,
     onToggleLargeScreenMode: () -> Unit = {},
     isCompact: Boolean = false,
@@ -178,12 +220,22 @@ fun DocumentEditorView(
             if (doc.docId == "main") strings.defaultMainDocTitle else doc.docId
         }
 
+    fun appendSnippet(snippet: String) {
+        val next = if (markdown.isBlank() || markdown.endsWith("\n")) {
+            "$markdown$snippet"
+        } else {
+            "$markdown\n$snippet"
+        }
+        onMarkdownChange(next)
+    }
+
     val activeDoc = visibleDocs.firstOrNull { it.docId == activeDocId } ?: visibleDocs.first()
+    val outlineHeadings = remember(markdown) { parseDocumentOutlineHeadings(markdown) }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surface)
+            .background(MaterialTheme.colorScheme.background)
             .focusRequester(escapeFocusRequester)
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
@@ -199,7 +251,6 @@ fun DocumentEditorView(
             },
     ) {
         if (isLargeScreenMode) {
-            // Document Large-Screen Mode: full-bleed centered page or 50/50 split + corner HUD
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -214,32 +265,30 @@ fun DocumentEditorView(
                     isCompact = isCompact,
                     effectiveLayout = effectiveLayout,
                     centeredMaxWidth = effectiveLayout != DocumentLayoutMode.Split,
+                    splitRatio = splitRatio,
+                    onSplitRatioChange = onSplitRatioChange,
                     onMarkdownChange = onMarkdownChange,
                     onInlineStrokePersisted = onInlineStrokePersisted,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
 
-            // Floating Top-Right HUD Pill
-            Surface(
+            // Floating Top-Right Studio HUD Pill
+            SaltFloatingPill(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(12.dp),
                 shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
-                tonalElevation = 4.dp,
-                shadowElevation = 4.dp,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                shadowElevation = 6.dp,
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    // Doc Selector Dropdown inside HUD
                     var docMenuExpanded by remember { mutableStateOf(false) }
                     Box {
-                        Surface(
+                        SaltCompactSurface(
                             onClick = { docMenuExpanded = true },
                             shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -279,7 +328,7 @@ fun DocumentEditorView(
                                     },
                                 )
                             }
-                            HorizontalDivider()
+                            SaltHairlineDivider()
                             DropdownMenuItem(
                                 text = { Text(strings.newDocument) },
                                 leadingIcon = { Icon(Icons.Rounded.Add, null, modifier = Modifier.size(16.dp)) },
@@ -308,6 +357,13 @@ fun DocumentEditorView(
                         }
                     }
 
+                    DocumentOutlineButton(headings = outlineHeadings)
+
+                    DocumentSaltHaloButton(
+                        onAmberExpand = { onTriggerTextHalo("builtin.amber_expand", markdown.takeLast(320)) },
+                        onGlacierCards = { onTriggerTextHalo("builtin.glacier_card", markdown.takeLast(320)) },
+                    )
+
                     DocumentLayoutModePill(
                         effectiveLayout = effectiveLayout,
                         isCompact = isCompact,
@@ -318,13 +374,11 @@ fun DocumentEditorView(
                         stylusOnlyMode = stylusOnlyMode,
                         onToggleStylusOnly = onToggleStylusOnly,
                         onInsertInlineCanvas = onInsertInlineCanvas,
-                        onAmberExpand = { onTriggerTextHalo("builtin.amber_expand", markdown.takeLast(320)) },
-                        onGlacierCards = { onTriggerTextHalo("builtin.glacier_card", markdown.takeLast(320)) },
                     )
 
-                    Surface(
+                    SaltCompactSurface(
                         onClick = onToggleLargeScreenMode,
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(50),
                         color = MaterialTheme.colorScheme.primaryContainer,
                     ) {
                         Row(
@@ -353,50 +407,72 @@ fun DocumentEditorView(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(if (isCompact) 10.dp else 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .padding(horizontal = if (isCompact) 10.dp else 14.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                // Single slim toolbar row: Multi-Doc Tabs + Layout Switcher + Hidden Tools ⋮ + Large Screen
+                // Single unified slim floating capsule document bar (tabs pill + right tools pill)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    DocumentTabStrip(
-                        documents = visibleDocs,
-                        activeDocId = activeDocId,
-                        docTitle = ::docDisplayTitle,
-                        onSwitchDoc = onSwitchDoc,
-                        onCreateDoc = onCreateDoc,
-                        onRequestRename = { renamingDoc = it },
-                        onRequestDelete = { deletingDoc = it },
+                    SaltFloatingPill(
+                        shape = RoundedCornerShape(50),
+                        shadowElevation = 3.dp,
                         modifier = Modifier.weight(1f),
-                    )
-
-                    DocumentLayoutModePill(
-                        effectiveLayout = effectiveLayout,
-                        isCompact = isCompact,
-                        onSelectLayout = onLayoutModeChange,
-                    )
-
-                    DocumentHiddenToolsMenuButton(
-                        stylusOnlyMode = stylusOnlyMode,
-                        onToggleStylusOnly = onToggleStylusOnly,
-                        onInsertInlineCanvas = onInsertInlineCanvas,
-                        onAmberExpand = { onTriggerTextHalo("builtin.amber_expand", markdown.takeLast(320)) },
-                        onGlacierCards = { onTriggerTextHalo("builtin.glacier_card", markdown.takeLast(320)) },
-                    )
-
-                    IconButton(
-                        onClick = onToggleLargeScreenMode,
-                        modifier = Modifier.size(34.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Fullscreen,
-                            contentDescription = strings.largeScreenMode,
-                            modifier = Modifier.size(20.dp),
+                        DocumentTabStrip(
+                            documents = visibleDocs,
+                            activeDocId = activeDocId,
+                            docTitle = ::docDisplayTitle,
+                            onSwitchDoc = onSwitchDoc,
+                            onCreateDoc = onCreateDoc,
+                            onRequestRename = { renamingDoc = it },
+                            onRequestDelete = { deletingDoc = it },
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
                         )
                     }
+
+                    SaltFloatingPill(
+                        shape = RoundedCornerShape(50),
+                        shadowElevation = 3.dp,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            DocumentOutlineButton(headings = outlineHeadings)
+
+                            DocumentSaltHaloButton(
+                                onAmberExpand = { onTriggerTextHalo("builtin.amber_expand", markdown.takeLast(320)) },
+                                onGlacierCards = { onTriggerTextHalo("builtin.glacier_card", markdown.takeLast(320)) },
+                            )
+
+                            DocumentLayoutModePill(
+                                effectiveLayout = effectiveLayout,
+                                isCompact = isCompact,
+                                onSelectLayout = onLayoutModeChange,
+                            )
+
+                            DocumentHiddenToolsMenuButton(
+                                stylusOnlyMode = stylusOnlyMode,
+                                onToggleStylusOnly = onToggleStylusOnly,
+                                onInsertInlineCanvas = onInsertInlineCanvas,
+                            )
+                        }
+                    }
+                }
+
+                if (effectiveLayout != DocumentLayoutMode.PreviewOnly) {
+                    MarkdownQuickFormatStrip(
+                        onHeading = { appendSnippet("## ") },
+                        onBold = { appendSnippet("****") },
+                        onList = { appendSnippet("- ") },
+                        onMath = { appendSnippet("$$\n\n$$") },
+                        onCode = { appendSnippet("```\n\n```") },
+                        onInlineCanvas = onInsertInlineCanvas,
+                    )
                 }
 
                 DocumentContentBody(
@@ -407,7 +483,9 @@ fun DocumentEditorView(
                     stylusOnlyMode = stylusOnlyMode,
                     isCompact = isCompact,
                     effectiveLayout = effectiveLayout,
-                    centeredMaxWidth = false,
+                    centeredMaxWidth = effectiveLayout != DocumentLayoutMode.Split,
+                    splitRatio = splitRatio,
+                    onSplitRatioChange = onSplitRatioChange,
                     onMarkdownChange = onMarkdownChange,
                     onInlineStrokePersisted = onInlineStrokePersisted,
                     modifier = Modifier.fillMaxWidth().weight(1f),
@@ -451,16 +529,18 @@ private fun DocumentContentBody(
     isCompact: Boolean,
     effectiveLayout: DocumentLayoutMode,
     centeredMaxWidth: Boolean,
+    splitRatio: Float,
+    onSplitRatioChange: (Float) -> Unit,
     onMarkdownChange: (String) -> Unit,
     onInlineStrokePersisted: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalSaltStrings.current
-    val editorTextStyle = if (isCompact) {
-        MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace)
-    } else {
-        MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace)
-    }
+    val editorTextStyle = (if (isCompact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge)
+        .copy(
+            fontFamily = FontFamily.Monospace,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
 
     when (effectiveLayout) {
         DocumentLayoutMode.EditOnly -> {
@@ -468,15 +548,14 @@ private fun DocumentContentBody(
                 modifier = modifier,
                 contentAlignment = if (centeredMaxWidth) Alignment.TopCenter else Alignment.TopStart,
             ) {
-                OutlinedTextField(
-                    value = markdown,
-                    onValueChange = onMarkdownChange,
-                    modifier = (if (centeredMaxWidth) Modifier.widthIn(max = 920.dp) else Modifier)
+                FramelessPaperEditorPane(
+                    markdown = markdown,
+                    onMarkdownChange = onMarkdownChange,
+                    placeholder = strings.editorPlaceholder,
+                    textStyle = editorTextStyle,
+                    modifier = (if (centeredMaxWidth) Modifier.widthIn(max = 780.dp) else Modifier)
                         .fillMaxWidth()
                         .fillMaxHeight(),
-                    textStyle = editorTextStyle,
-                    placeholder = { Text(strings.editorPlaceholder) },
-                    shape = MaterialTheme.shapes.medium,
                 )
             }
         }
@@ -493,36 +572,292 @@ private fun DocumentContentBody(
                     stylusOnlyMode = stylusOnlyMode,
                     readOnlyInlineCanvas = isCompact,
                     onInlineStrokePersisted = onInlineStrokePersisted,
-                    modifier = (if (centeredMaxWidth) Modifier.widthIn(max = 920.dp) else Modifier)
+                    modifier = (if (centeredMaxWidth) Modifier.widthIn(max = 780.dp) else Modifier)
                         .fillMaxWidth()
                         .fillMaxHeight(),
                 )
             }
         }
         DocumentLayoutMode.Split -> {
-            Row(
-                modifier = modifier,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                OutlinedTextField(
-                    value = markdown,
-                    onValueChange = onMarkdownChange,
-                    modifier = Modifier.weight(1f).fillMaxHeight(),
-                    textStyle = editorTextStyle,
-                    placeholder = { Text(strings.editorPlaceholder) },
-                    shape = MaterialTheme.shapes.medium,
-                )
-                DocumentPreviewPane(
-                    client = client,
-                    pageId = pageId,
-                    markdown = markdown,
-                    syncVersion = syncVersion,
-                    stylusOnlyMode = stylusOnlyMode,
-                    readOnlyInlineCanvas = false,
-                    onInlineStrokePersisted = onInlineStrokePersisted,
-                    modifier = Modifier.weight(1f).fillMaxHeight(),
+            val clampedRatio = splitRatio.coerceIn(0.28f, 0.72f)
+            val density = LocalDensity.current
+            val latestRatio by rememberUpdatedState(clampedRatio)
+            val latestOnRatioChange by rememberUpdatedState(onSplitRatioChange)
+
+            BoxWithConstraints(modifier = modifier) {
+                val totalWidthPx = with(density) { maxWidth.toPx().coerceAtLeast(320f) }
+                Row(modifier = Modifier.fillMaxSize()) {
+                    FramelessPaperEditorPane(
+                        markdown = markdown,
+                        onMarkdownChange = onMarkdownChange,
+                        placeholder = strings.editorPlaceholder,
+                        textStyle = editorTextStyle,
+                        modifier = Modifier
+                            .weight(clampedRatio)
+                            .fillMaxHeight(),
+                    )
+
+                    // Interactive Split Drag Handle
+                    Box(
+                        modifier = Modifier
+                            .width(12.dp)
+                            .fillMaxHeight()
+                            .pointerInput(totalWidthPx) {
+                                detectHorizontalDragGestures { change, dragAmount ->
+                                    change.consume()
+                                    val deltaRatio = dragAmount / totalWidthPx
+                                    latestOnRatioChange((latestRatio + deltaRatio).coerceIn(0.28f, 0.72f))
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .fillMaxHeight()
+                                .background(SaltTheme.colors.hairlineDivider),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(4.dp)
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)),
+                        )
+                    }
+
+                    DocumentPreviewPane(
+                        client = client,
+                        pageId = pageId,
+                        markdown = markdown,
+                        syncVersion = syncVersion,
+                        stylusOnlyMode = stylusOnlyMode,
+                        readOnlyInlineCanvas = false,
+                        onInlineStrokePersisted = onInlineStrokePersisted,
+                        modifier = Modifier
+                            .weight(1f - clampedRatio)
+                            .fillMaxHeight(),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FramelessPaperEditorPane(
+    markdown: String,
+    onMarkdownChange: (String) -> Unit,
+    placeholder: String,
+    textStyle: androidx.compose.ui.text.TextStyle,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, SaltTheme.colors.hairlineDivider),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 18.dp),
+        ) {
+            if (markdown.isEmpty()) {
+                Text(
+                    text = placeholder,
+                    style = textStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)),
                 )
             }
+            BasicTextField(
+                value = markdown,
+                onValueChange = onMarkdownChange,
+                textStyle = textStyle,
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MarkdownQuickFormatStrip(
+    onHeading: () -> Unit,
+    onBold: () -> Unit,
+    onList: () -> Unit,
+    onMath: () -> Unit,
+    onCode: () -> Unit,
+    onInlineCanvas: () -> Unit,
+) {
+    val strings = LocalSaltStrings.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        QuickFormatChip(icon = Icons.Rounded.Title, label = strings.formatHeading, onClick = onHeading)
+        QuickFormatChip(icon = Icons.Rounded.FormatBold, label = strings.formatBold, onClick = onBold)
+        QuickFormatChip(icon = Icons.AutoMirrored.Rounded.FormatListBulleted, label = strings.formatList, onClick = onList)
+        QuickFormatChip(icon = Icons.Rounded.Functions, label = strings.formatMath, onClick = onMath)
+        QuickFormatChip(icon = Icons.Rounded.Code, label = strings.formatCode, onClick = onCode)
+        QuickFormatChip(icon = Icons.Rounded.Draw, label = strings.insertInlineCanvas, onClick = onInlineCanvas)
+    }
+}
+
+@Composable
+private fun QuickFormatChip(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+) {
+    SaltCompactSurface(
+        onClick = onClick,
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, SaltTheme.colors.hairlineDivider),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DocumentOutlineButton(
+    headings: List<DocumentOutlineHeading>,
+) {
+    val strings = LocalSaltStrings.current
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        IconButton(
+            onClick = { expanded = true },
+            modifier = Modifier.size(32.dp),
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.Subject,
+                contentDescription = strings.outlineTitle,
+                tint = if (headings.isNotEmpty()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(min = 220.dp, max = 300.dp)
+                    .heightIn(max = 320.dp)
+                    .padding(vertical = 4.dp),
+            ) {
+                Text(
+                    text = strings.outlineTitle,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                )
+                SaltHairlineDivider()
+                if (headings.isEmpty()) {
+                    Text(
+                        text = strings.outlineEmpty,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(14.dp),
+                    )
+                } else {
+                    headings.forEach { heading ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = heading.text,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = if (heading.level == 1) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(start = ((heading.level - 1) * 12).dp),
+                                )
+                            },
+                            onClick = { expanded = false },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DocumentSaltHaloButton(
+    onAmberExpand: () -> Unit,
+    onGlacierCards: () -> Unit,
+) {
+    val strings = LocalSaltStrings.current
+    val extColors = SaltTheme.colors
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        SaltCompactSurface(
+            onClick = { expanded = true },
+            shape = RoundedCornerShape(50),
+            color = extColors.haloAmberSoft,
+            border = BorderStroke(1.dp, extColors.haloAmber.copy(alpha = 0.65f)),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = strings.saltHaloToolsLabel,
+                    tint = extColors.haloAmber,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = strings.saltHaloToolsLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                )
+            }
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+        ) {
+            DropdownMenuItem(
+                text = { Text(strings.amberExpandChip) },
+                leadingIcon = { Box(Modifier.size(10.dp).clip(CircleShape).background(extColors.haloAmber)) },
+                onClick = {
+                    expanded = false
+                    onAmberExpand()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(strings.glacierCardChip) },
+                leadingIcon = { Box(Modifier.size(10.dp).clip(CircleShape).background(extColors.haloGlacier)) },
+                onClick = {
+                    expanded = false
+                    onGlacierCards()
+                },
+            )
         }
     }
 }
@@ -548,7 +883,7 @@ private fun DocumentTabStrip(
             val selected = doc.docId == activeDocId
             var menuOpen by remember(doc.docId) { mutableStateOf(false) }
             Box {
-                Surface(
+                SaltCompactSurface(
                     onClick = {
                         if (selected) {
                             menuOpen = true
@@ -556,15 +891,15 @@ private fun DocumentTabStrip(
                             onSwitchDoc(doc.docId)
                         }
                     },
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(50),
                     color = if (selected) {
-                        MaterialTheme.colorScheme.primaryContainer
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
                     } else {
                         MaterialTheme.colorScheme.surfaceContainerLow
                     },
                     border = BorderStroke(
                         width = 1.dp,
-                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else SaltTheme.colors.hairlineDivider,
                     ),
                 ) {
                     Row(
@@ -652,9 +987,9 @@ private fun DocumentLayoutModePill(
         )
     }
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, SaltTheme.colors.hairlineDivider),
     ) {
         Row(
             modifier = Modifier.padding(2.dp),
@@ -663,10 +998,11 @@ private fun DocumentLayoutModePill(
         ) {
             options.forEach { (mode, iconAndDesc) ->
                 val selected = effectiveLayout == mode
-                Surface(
+                SaltCompactSurface(
                     onClick = { onSelectLayout(mode) },
-                    shape = RoundedCornerShape(11.dp),
-                    color = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                    shape = RoundedCornerShape(50),
+                    color = if (selected) MaterialTheme.colorScheme.surfaceContainerLowest else Color.Transparent,
+                    shadowElevation = if (selected) 1.dp else 0.dp,
                 ) {
                     Box(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
@@ -676,11 +1012,11 @@ private fun DocumentLayoutModePill(
                             imageVector = iconAndDesc.first,
                             contentDescription = iconAndDesc.second,
                             tint = if (selected) {
-                                MaterialTheme.colorScheme.onSecondaryContainer
+                                MaterialTheme.colorScheme.primary
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             },
-                            modifier = Modifier.size(16.dp),
+                            modifier = Modifier.size(15.dp),
                         )
                     }
                 }
@@ -694,17 +1030,15 @@ private fun DocumentHiddenToolsMenuButton(
     stylusOnlyMode: Boolean,
     onToggleStylusOnly: () -> Unit,
     onInsertInlineCanvas: () -> Unit,
-    onAmberExpand: () -> Unit,
-    onGlacierCards: () -> Unit,
 ) {
     val strings = LocalSaltStrings.current
     var expanded by remember { mutableStateOf(false) }
     Box {
         IconButton(
             onClick = { expanded = true },
-            modifier = Modifier.size(34.dp),
+            modifier = Modifier.size(32.dp),
         ) {
-            Icon(Icons.Rounded.MoreVert, contentDescription = strings.moreActionsDesc, modifier = Modifier.size(19.dp))
+            Icon(Icons.Rounded.MoreVert, contentDescription = strings.moreActionsDesc, modifier = Modifier.size(18.dp))
         }
         DropdownMenu(
             expanded = expanded,
@@ -718,23 +1052,7 @@ private fun DocumentHiddenToolsMenuButton(
                     onInsertInlineCanvas()
                 },
             )
-            DropdownMenuItem(
-                text = { Text(strings.amberExpandChip) },
-                leadingIcon = { Box(Modifier.size(12.dp).clip(CircleShape).background(SaltHaloAmber)) },
-                onClick = {
-                    expanded = false
-                    onAmberExpand()
-                },
-            )
-            DropdownMenuItem(
-                text = { Text(strings.glacierCardChip) },
-                leadingIcon = { Box(Modifier.size(12.dp).clip(CircleShape).background(SaltHaloGlacier)) },
-                onClick = {
-                    expanded = false
-                    onGlacierCards()
-                },
-            )
-            HorizontalDivider()
+            SaltHairlineDivider()
             DropdownMenuItem(
                 text = { Text(strings.palmRejection) },
                 leadingIcon = { Icon(Icons.Rounded.DoNotTouch, null, modifier = Modifier.size(18.dp)) },
@@ -767,14 +1085,14 @@ private fun DocumentPreviewPane(
         modifier = modifier,
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
         shape = MaterialTheme.shapes.medium,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(1.dp, SaltTheme.colors.hairlineDivider),
     ) {
         val segments = remember(markdown) { parseDocumentSegments(markdown) }
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
+                .padding(horizontal = 22.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             segments.forEach { seg ->
@@ -830,9 +1148,9 @@ private fun InlineEmbeddedCanvasBlock(
     OutlinedCard(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, SaltTheme.colors.hairlineDivider),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Clean header: ONLY block label + identifier + Pen / Eraser toggle buttons
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -903,7 +1221,6 @@ private fun InlineEmbeddedCanvasBlock(
                         allowTouchScrollPassThrough = true,
                         onPanZoom = { _, _, _, _, _ -> },
                         onStrokeCompleted = { pts ->
-                            // Synchronously append optimistic dry stroke BEFORE wet ink clears -> zero blink!
                             val tempId = "pending-inline-${++pendingSeq}"
                             val argb = inkColor.toArgb().toLong() and 0xFFFFFFFFL
                             val optimistic = StrokeGeometry.buildOptimisticRenderStroke(

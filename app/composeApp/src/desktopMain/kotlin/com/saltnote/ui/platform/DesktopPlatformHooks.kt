@@ -106,6 +106,8 @@ private fun vaultConfigFile(): File = File(saltNoteDesktopConfigDir(), "vault_pa
 
 actual fun systemLanguageTag(): String = Locale.getDefault().toLanguageTag()
 
+actual fun isDesktopPlatform(): Boolean = true
+
 actual fun saveLastVaultDirectory(path: String) {
     runCatching {
         vaultConfigFile().writeText(path.trim())
@@ -613,6 +615,7 @@ actual fun PlatformInkSurface(
     onPanZoom: (dx: Float, dy: Float, zoomFactor: Float, pivotX: Float, pivotY: Float) -> Unit,
     onStrokeCompleted: (worldPoints: List<StrokeSample>) -> Unit,
     onEraserMove: (worldX: Float, worldY: Float) -> Unit,
+    onInkingStateChanged: (Boolean) -> Unit,
 ) {
     val currentTool by rememberUpdatedState(toolKind)
     val currentPanX by rememberUpdatedState(panX)
@@ -623,6 +626,7 @@ actual fun PlatformInkSurface(
     val currentOnPanZoom by rememberUpdatedState(onPanZoom)
     val currentOnStrokeCompleted by rememberUpdatedState(onStrokeCompleted)
     val currentOnEraserMove by rememberUpdatedState(onEraserMove)
+    val currentOnInkingChanged by rememberUpdatedState(onInkingStateChanged)
 
     val activeWetPoints = remember { mutableStateListOf<DesktopWetPoint>() }
 
@@ -680,18 +684,23 @@ actual fun PlatformInkSurface(
 
                     if (tool == "eraser") {
                         down.consume()
-                        fun emitErase(pos: Offset) {
-                            val wx = (pos.x - currentPanX) / currentZoom
-                            val wy = (pos.y - currentPanY) / currentZoom
-                            currentOnEraserMove(wx, wy)
-                        }
-                        emitErase(down.position)
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull() ?: break
-                            if (!change.pressed) break
-                            emitErase(change.position)
-                            change.consume()
+                        currentOnInkingChanged(true)
+                        try {
+                            fun emitErase(pos: Offset) {
+                                val wx = (pos.x - currentPanX) / currentZoom
+                                val wy = (pos.y - currentPanY) / currentZoom
+                                currentOnEraserMove(wx, wy)
+                            }
+                            emitErase(down.position)
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull() ?: break
+                                if (!change.pressed) break
+                                emitErase(change.position)
+                                change.consume()
+                            }
+                        } finally {
+                            currentOnInkingChanged(false)
                         }
                         return@awaitEachGesture
                     }
@@ -702,56 +711,61 @@ actual fun PlatformInkSurface(
 
                     // Consume down immediately so vertical strokes inside inline canvases never fight parent scroll
                     down.consume()
-                    val collected = mutableListOf<StrokeSample>()
-                    activeWetPoints.clear()
-                    var prevScreen = down.position
-                    var prevTime = down.uptimeMillis
-                    var smoothedP: Float? = null
+                    currentOnInkingChanged(true)
+                    try {
+                        val collected = mutableListOf<StrokeSample>()
+                        activeWetPoints.clear()
+                        var prevScreen = down.position
+                        var prevTime = down.uptimeMillis
+                        var smoothedP: Float? = null
 
-                    fun appendSample(screenPos: Offset, uptimeMs: Long, rawPressure: Float, forceAccept: Boolean = false) {
-                        val dt = (uptimeMs - prevTime).coerceAtLeast(1L)
-                        val dist = hypot(
-                            (screenPos.x - prevScreen.x).toDouble(),
-                            (screenPos.y - prevScreen.y).toDouble(),
-                        ).toFloat()
-                        if (!forceAccept && collected.isNotEmpty() && dist < 0.75f) return
+                        fun appendSample(screenPos: Offset, uptimeMs: Long, rawPressure: Float, forceAccept: Boolean = false) {
+                            val dt = (uptimeMs - prevTime).coerceAtLeast(1L)
+                            val dist = hypot(
+                                (screenPos.x - prevScreen.x).toDouble(),
+                                (screenPos.y - prevScreen.y).toDouble(),
+                            ).toFloat()
+                            if (!forceAccept && collected.isNotEmpty() && dist < 0.75f) return
 
-                        val targetP = if (rawPressure > 0.01f && rawPressure != 1f) {
-                            rawPressure.coerceIn(StrokeGeometry.PRESSURE_MIN, StrokeGeometry.PRESSURE_MAX)
-                        } else if (collected.isEmpty()) {
-                            0.62f
-                        } else {
-                            StrokeGeometry.simulateDesktopMousePressure(dist, dt)
+                            val targetP = if (rawPressure > 0.01f && rawPressure != 1f) {
+                                rawPressure.coerceIn(StrokeGeometry.PRESSURE_MIN, StrokeGeometry.PRESSURE_MAX)
+                            } else if (collected.isEmpty()) {
+                                0.62f
+                            } else {
+                                StrokeGeometry.simulateDesktopMousePressure(dist, dt)
+                            }
+                            val finalP = StrokeGeometry.smoothPressure(smoothedP, targetP)
+                            smoothedP = finalP
+
+                            val wx = (screenPos.x - currentPanX) / currentZoom
+                            val wy = (screenPos.y - currentPanY) / currentZoom
+                            collected.add(StrokeSample(wx, wy, finalP, dt.toInt()))
+                            activeWetPoints.add(DesktopWetPoint(screenPos.x, screenPos.y, finalP))
+                            prevScreen = screenPos
+                            prevTime = uptimeMs
                         }
-                        val finalP = StrokeGeometry.smoothPressure(smoothedP, targetP)
-                        smoothedP = finalP
 
-                        val wx = (screenPos.x - currentPanX) / currentZoom
-                        val wy = (screenPos.y - currentPanY) / currentZoom
-                        collected.add(StrokeSample(wx, wy, finalP, dt.toInt()))
-                        activeWetPoints.add(DesktopWetPoint(screenPos.x, screenPos.y, finalP))
-                        prevScreen = screenPos
-                        prevTime = uptimeMs
-                    }
+                        appendSample(down.position, down.uptimeMillis, down.pressure, forceAccept = true)
 
-                    appendSample(down.position, down.uptimeMillis, down.pressure, forceAccept = true)
-
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull() ?: break
-                        if (!change.pressed) {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull() ?: break
+                            if (!change.pressed) {
+                                appendSample(change.position, change.uptimeMillis, change.pressure, forceAccept = false)
+                                break
+                            }
                             appendSample(change.position, change.uptimeMillis, change.pressure, forceAccept = false)
-                            break
+                            change.consume()
                         }
-                        appendSample(change.position, change.uptimeMillis, change.pressure, forceAccept = false)
-                        change.consume()
-                    }
 
-                    // Synchronously publish optimistic dry-ink BEFORE clearing wet ink -> 0-frame blink!
-                    if (collected.isNotEmpty()) {
-                        currentOnStrokeCompleted(collected)
+                        // Synchronously publish optimistic dry-ink BEFORE clearing wet ink -> 0-frame blink!
+                        if (collected.isNotEmpty()) {
+                            currentOnStrokeCompleted(collected)
+                        }
+                        activeWetPoints.clear()
+                    } finally {
+                        currentOnInkingChanged(false)
                     }
-                    activeWetPoints.clear()
                 }
             },
     ) {

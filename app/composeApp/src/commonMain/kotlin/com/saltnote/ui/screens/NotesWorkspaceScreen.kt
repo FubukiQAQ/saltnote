@@ -1,12 +1,23 @@
 package com.saltnote.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -16,7 +27,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -35,6 +48,7 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.LocalOffer
 import androidx.compose.material.icons.rounded.Lock
@@ -47,11 +61,9 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -59,13 +71,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -75,36 +83,54 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.saltnote.bridge.PageSummaryDto
 import com.saltnote.ui.components.CompactCanvasPreview
 import com.saltnote.ui.components.DocumentEditorView
 import com.saltnote.ui.components.DualCanvasView
 import com.saltnote.ui.components.SaltAssistChip
+import com.saltnote.ui.components.SaltCompactSurface
 import com.saltnote.ui.components.SaltFilterChip
+import com.saltnote.ui.components.SaltFloatingPill
+import com.saltnote.ui.components.SaltHairlineDivider
 import com.saltnote.ui.components.SaltHaloCrystalOverlay
+import com.saltnote.ui.components.SaltPanelDurationMs
+import com.saltnote.ui.components.SaltSegmentedPill
 import com.saltnote.ui.components.SaltTrayDrawer
+import com.saltnote.ui.components.saltPanelEnter
+import com.saltnote.ui.components.saltPanelExit
 import com.saltnote.ui.i18n.LocalSaltStrings
 import com.saltnote.ui.platform.formatUtcTimestamp
 import com.saltnote.ui.state.EditorViewMode
 import com.saltnote.ui.state.SaltAppState
+import com.saltnote.ui.state.WindowTier
+import com.saltnote.ui.theme.SaltTheme
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NotesWorkspaceScreen(
     state: SaltAppState,
-    isWideScreen: Boolean,
+    windowTier: WindowTier,
+    externalHeaderStartInset: Dp = 0.dp,
+    externalLeftInset: Dp = 0.dp,
 ) {
     val strings = LocalSaltStrings.current
+    val isCompact = windowTier == WindowTier.Compact
+    val isMedium = windowTier == WindowTier.Medium
+    val isWideScreen = !isCompact
+
     var showNewPageDialog by remember { mutableStateOf(false) }
     var showSidebarOnCompact by remember { mutableStateOf(false) }
     var showTagManagerDialog by remember { mutableStateOf(false) }
     var showHeaderOverflow by remember { mutableStateOf(false) }
-    var pendingDeletePage by remember { mutableStateOf<Pair<String, String>?>(null) } // (pageId, title)
+    var pendingDeletePage by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     val allVaultTags = remember(state.pages.toList()) {
         state.pages.flatMap { it.meta.tags }.distinct().sorted()
@@ -113,382 +139,649 @@ fun NotesWorkspaceScreen(
         state.inboxItems.count { it.state == "unprocessed" }
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        LaunchedEffect(isWideScreen, maxWidth) {
-            if (isWideScreen && !state.sidebarAutoResolved) {
-                state.showVaultSidebar = maxWidth >= 1080.dp
-                state.sidebarAutoResolved = true
-            }
+    LaunchedEffect(windowTier) {
+        if (isWideScreen && !state.sidebarAutoResolved) {
+            state.showVaultSidebar = windowTier == WindowTier.Expanded
+            state.sidebarAutoResolved = true
         }
+        if (isMedium && state.showVaultSidebar && state.showSaltTray) {
+            state.showSaltTray = false
+        }
+    }
 
-        val showSidebar = !state.isImmersiveEditorMode &&
-            if (isWideScreen) state.showVaultSidebar else showSidebarOnCompact
+    val showWideSidebar = isWideScreen && !state.isImmersiveEditorMode && state.showVaultSidebar
+    val showWideTray = isWideScreen && !state.isImmersiveEditorMode && state.showSaltTray
 
-        Row(modifier = Modifier.fillMaxSize()) {
-            if (showSidebar) {
-                VaultSidebar(
-                    state = state,
-                    allTags = allVaultTags,
-                    onRequestNewPage = { showNewPageDialog = true },
-                    onRequestDeletePage = { summary ->
-                        pendingDeletePage = summary.meta.pageId to summary.meta.title
-                    },
-                    onPageSelected = { pid ->
-                        state.openPage(pid)
-                        if (!isWideScreen) showSidebarOnCompact = false
-                    },
-                    onChildNavigated = {
-                        if (!isWideScreen) showSidebarOnCompact = false
-                    },
-                    modifier = Modifier
-                        .width(if (isWideScreen) 292.dp else 276.dp)
-                        .fillMaxHeight(),
-                )
-                VerticalDivider()
-            }
+    val sidebarWidth = if (isMedium) 264.dp else 284.dp
+    val active = state.activePage
+    val isCanvasOverlayMode = active != null && state.editorMode == EditorViewMode.Canvas
 
-            Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                val active = state.activePage
-                if (!state.isImmersiveEditorMode) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        tonalElevation = 1.dp,
-                        modifier = Modifier.fillMaxWidth(),
+    val canvasTopChromeInset by animateDpAsState(
+        targetValue = when {
+            state.isImmersiveEditorMode -> 0.dp
+            isCompact -> 54.dp
+            else -> 56.dp
+        },
+        animationSpec = tween(SaltPanelDurationMs, easing = FastOutSlowInEasing),
+    )
+    val canvasLeftChromeInset by animateDpAsState(
+        targetValue = when {
+            state.isImmersiveEditorMode || !isWideScreen -> 0.dp
+            showWideSidebar -> externalLeftInset + sidebarWidth + 12.dp
+            else -> externalLeftInset
+        },
+        animationSpec = tween(SaltPanelDurationMs, easing = FastOutSlowInEasing),
+    )
+    val canvasRightChromeInset by animateDpAsState(
+        targetValue = when {
+            state.isImmersiveEditorMode || !isWideScreen -> 0.dp
+            showWideTray -> 312.dp
+            else -> 0.dp
+        },
+        animationSpec = tween(SaltPanelDurationMs, easing = FastOutSlowInEasing),
+    )
+
+    val workspaceHeaderOverlay: @Composable (Modifier, Dp, Dp, Dp) -> Unit = { headerModifier, startPadding, endPadding, topPadding ->
+        AnimatedVisibility(
+            visible = !state.isImmersiveEditorMode,
+            enter = expandVertically(
+                animationSpec = tween(240, easing = FastOutSlowInEasing),
+                expandFrom = Alignment.Top,
+            ) + fadeIn(tween(190, easing = FastOutSlowInEasing)),
+            exit = shrinkVertically(
+                animationSpec = tween(240, easing = FastOutSlowInEasing),
+                shrinkTowards = Alignment.Top,
+            ) + fadeOut(tween(180, easing = FastOutSlowInEasing)),
+            modifier = headerModifier,
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        start = startPadding,
+                        end = endPadding,
+                        top = topPadding,
+                        bottom = if (isCanvasOverlayMode) 4.dp else if (isCompact) 8.dp else 10.dp,
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(if (isCompact) 6.dp else 10.dp),
+            ) {
+                SaltFloatingPill(
+                    shape = RoundedCornerShape(50),
+                    shadowElevation = 3.dp,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(42.dp)
+                            .padding(horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        IconButton(
+                            onClick = {
+                                if (isWideScreen) {
+                                    val next = !state.showVaultSidebar
+                                    state.showVaultSidebar = next
+                                    if (isMedium && next) {
+                                        state.showSaltTray = false
+                                    }
+                                } else {
+                                    showSidebarOnCompact = !showSidebarOnCompact
+                                }
+                            },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            val sidebarVisible = if (isWideScreen) state.showVaultSidebar else showSidebarOnCompact
+                            Icon(
+                                imageVector = if (sidebarVisible) Icons.AutoMirrored.Rounded.MenuOpen else Icons.Rounded.Menu,
+                                contentDescription = strings.toggleSidebarDesc,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+
+                        if (active != null) {
+                            var titleDraft by remember(active.meta.pageId, active.meta.title) {
+                                mutableStateOf(active.meta.title)
+                            }
+                            BasicTextField(
+                                value = titleDraft,
+                                onValueChange = {
+                                    titleDraft = it
+                                    state.updatePageTitle(it)
+                                },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                ),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 6.dp),
+                            )
+
+                            if (active.meta.isPrivate) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Lock,
+                                    contentDescription = strings.privateLabel,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier
+                                        .padding(end = 6.dp)
+                                        .size(15.dp),
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = strings.selectOrCreateNote,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp),
+                            )
+                        }
+                    }
+                }
+
+                if (active != null) {
+                    SaltSegmentedPill(
+                        options = listOf(
+                            EditorViewMode.Canvas to strings.modeCanvas,
+                            EditorViewMode.Document to strings.modeDocument,
+                        ),
+                        selected = state.editorMode,
+                        onSelect = { state.editorMode = it },
+                    )
+
+                    SaltFloatingPill(
+                        shape = RoundedCornerShape(50),
+                        shadowElevation = 3.dp,
                     ) {
                         Row(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                .height(42.dp)
+                                .padding(horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             IconButton(
                                 onClick = {
-                                    if (isWideScreen) {
-                                        state.showVaultSidebar = !state.showVaultSidebar
+                                    if (state.editorMode == EditorViewMode.Canvas) {
+                                        state.isCanvasFocusMode = !state.isCanvasFocusMode
                                     } else {
-                                        showSidebarOnCompact = !showSidebarOnCompact
+                                        state.isDocumentLargeScreenMode = !state.isDocumentLargeScreenMode
                                     }
                                 },
-                                modifier = Modifier.size(36.dp),
+                                modifier = Modifier.size(32.dp),
                             ) {
-                                val sidebarVisible = if (isWideScreen) state.showVaultSidebar else showSidebarOnCompact
                                 Icon(
-                                    imageVector = if (sidebarVisible) Icons.AutoMirrored.Rounded.MenuOpen else Icons.Rounded.Menu,
-                                    contentDescription = strings.toggleSidebarDesc,
-                                    modifier = Modifier.size(20.dp),
+                                    imageVector = if (state.isImmersiveEditorMode) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                                    contentDescription = if (state.editorMode == EditorViewMode.Canvas) {
+                                        strings.focusMode
+                                    } else {
+                                        strings.largeScreenMode
+                                    },
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
 
-                            if (active != null) {
-                                var titleDraft by remember(active.meta.pageId, active.meta.title) {
-                                    mutableStateOf(active.meta.title)
-                                }
-                                BasicTextField(
-                                    value = titleDraft,
-                                    onValueChange = {
-                                        titleDraft = it
-                                        state.updatePageTitle(it)
+                            if (isWideScreen) {
+                                val trayIconTint by animateColorAsState(
+                                    targetValue = if (state.showSaltTray) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
                                     },
-                                    singleLine = true,
-                                    textStyle = MaterialTheme.typography.titleMedium.copy(
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    ),
-                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                    modifier = Modifier.weight(1f),
+                                    animationSpec = tween(200),
                                 )
-
-                                if (active.meta.isPrivate) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Lock,
-                                        contentDescription = strings.privateLabel,
-                                        tint = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-
-                                SingleChoiceSegmentedButtonRow {
-                                    EditorViewMode.entries.forEachIndexed { idx, mode ->
-                                        SegmentedButton(
-                                            selected = state.editorMode == mode,
-                                            onClick = { state.editorMode = mode },
-                                            shape = SegmentedButtonDefaults.itemShape(
-                                                index = idx,
-                                                count = EditorViewMode.entries.size,
-                                            ),
-                                            icon = {
-                                                Icon(
-                                                    imageVector = if (mode == EditorViewMode.Canvas) Icons.Rounded.Draw else Icons.Rounded.Description,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(15.dp),
-                                                )
-                                            },
-                                        ) {
-                                            Text(
-                                                text = if (mode == EditorViewMode.Canvas) strings.modeCanvas else strings.modeDocument,
-                                                maxLines = 1,
-                                            )
-                                        }
-                                    }
-                                }
-
                                 IconButton(
                                     onClick = {
-                                        if (state.editorMode == EditorViewMode.Canvas) {
-                                            state.isCanvasFocusMode = !state.isCanvasFocusMode
-                                        } else {
-                                            state.isDocumentLargeScreenMode = !state.isDocumentLargeScreenMode
+                                        val next = !state.showSaltTray
+                                        state.showSaltTray = next
+                                        if (isMedium && next) {
+                                            state.showVaultSidebar = false
                                         }
                                     },
-                                    modifier = Modifier.size(36.dp),
+                                    modifier = Modifier.size(32.dp),
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Fullscreen,
-                                        contentDescription = if (state.editorMode == EditorViewMode.Canvas) {
-                                            strings.focusMode
-                                        } else {
-                                            strings.largeScreenMode
-                                        },
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-
-                                if (isWideScreen) {
-                                    IconButton(
-                                        onClick = { state.showSaltTray = !state.showSaltTray },
-                                        modifier = Modifier.size(36.dp),
-                                    ) {
-                                        if (unprocessedInboxCount > 0) {
-                                            BadgedBox(
-                                                badge = {
-                                                    Badge { Text(unprocessedInboxCount.toString()) }
-                                                },
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Inbox,
-                                                    contentDescription = strings.saltTrayTitle,
-                                                    tint = if (state.showSaltTray) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.size(20.dp),
-                                                )
-                                            }
-                                        } else {
+                                    if (unprocessedInboxCount > 0) {
+                                        BadgedBox(
+                                            badge = {
+                                                Badge { Text(unprocessedInboxCount.toString()) }
+                                            },
+                                        ) {
                                             Icon(
                                                 imageVector = Icons.Rounded.Inbox,
                                                 contentDescription = strings.saltTrayTitle,
-                                                tint = if (state.showSaltTray) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(20.dp),
+                                                tint = trayIconTint,
+                                                modifier = Modifier.size(18.dp),
                                             )
                                         }
-                                    }
-                                }
-
-                                Box {
-                                    IconButton(
-                                        onClick = { showHeaderOverflow = true },
-                                        modifier = Modifier.size(36.dp),
-                                    ) {
+                                    } else {
                                         Icon(
-                                            imageVector = Icons.Rounded.MoreVert,
-                                            contentDescription = strings.moreActionsDesc,
-                                            modifier = Modifier.size(20.dp),
-                                        )
-                                    }
-                                    DropdownMenu(
-                                        expanded = showHeaderOverflow,
-                                        onDismissRequest = { showHeaderOverflow = false },
-                                    ) {
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(if (active.meta.isPrivate) strings.privateLabel else strings.publicLabel)
-                                            },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = if (active.meta.isPrivate) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(18.dp),
-                                                )
-                                            },
-                                            trailingIcon = if (active.meta.isPrivate) {
-                                                { Icon(Icons.Rounded.Check, null, modifier = Modifier.size(16.dp)) }
-                                            } else {
-                                                null
-                                            },
-                                            onClick = {
-                                                showHeaderOverflow = false
-                                                state.togglePagePrivate()
-                                            },
-                                        )
-                                        DropdownMenuItem(
-                                            text = {
-                                                val tagSuffix = if (active.meta.tags.isNotEmpty()) " (${active.meta.tags.size})" else ""
-                                                Text("${strings.tagsLabel}$tagSuffix")
-                                            },
-                                            leadingIcon = {
-                                                Icon(Icons.Rounded.LocalOffer, null, modifier = Modifier.size(18.dp))
-                                            },
-                                            onClick = {
-                                                showHeaderOverflow = false
-                                                showTagManagerDialog = true
-                                            },
-                                        )
-                                        HorizontalDivider()
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(strings.deleteNote, color = MaterialTheme.colorScheme.error)
-                                            },
-                                            leadingIcon = {
-                                                Icon(
-                                                    Icons.Rounded.DeleteOutline,
-                                                    null,
-                                                    tint = MaterialTheme.colorScheme.error,
-                                                    modifier = Modifier.size(18.dp),
-                                                )
-                                            },
-                                            onClick = {
-                                                showHeaderOverflow = false
-                                                pendingDeletePage = active.meta.pageId to active.meta.title
-                                            },
+                                            imageVector = Icons.Rounded.Inbox,
+                                            contentDescription = strings.saltTrayTitle,
+                                            tint = trayIconTint,
+                                            modifier = Modifier.size(18.dp),
                                         )
                                     }
                                 }
-                            } else {
-                                Text(
-                                    text = strings.selectOrCreateNote,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    modifier = Modifier.weight(1f),
-                                )
                             }
-                        }
-                    }
-                    HorizontalDivider()
-                }
 
-                Box(modifier = Modifier.fillMaxSize()) {
-                    if (active != null) {
-                        when (state.editorMode) {
-                            EditorViewMode.Canvas -> {
-                                val canvasSnap = active.canvases.firstOrNull { it.canvasId == state.activeCanvasId }
-                                if (!isWideScreen) {
-                                    CompactCanvasPreview(
-                                        vaultPath = state.client.vaultPath,
-                                        strokes = state.canvasStrokes,
-                                        images = canvasSnap?.images.orEmpty(),
-                                        halos = active.halos,
-                                        panX = state.panX,
-                                        panY = state.panY,
-                                        zoom = state.zoom,
-                                        onPanZoom = { dx, dy, f, px, py -> state.updatePanZoom(dx, dy, f, px, py) },
-                                        onResetViewport = { state.resetViewport() },
-                                        onOpenHalo = { halo -> state.openPersistedHaloBubble(halo) },
-                                        activeCanvasId = state.activeCanvasId,
-                                        canvases = active.canvases,
-                                        onSwitchCanvas = { state.switchCanvas(it) },
-                                        activeHaloId = state.activeCrystal?.persistedHalo?.haloId,
+                            Box {
+                                IconButton(
+                                    onClick = { showHeaderOverflow = true },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MoreVert,
+                                        contentDescription = strings.moreActionsDesc,
+                                        modifier = Modifier.size(18.dp),
                                     )
-                                } else {
-                                    DualCanvasView(
-                                        vaultPath = state.client.vaultPath,
-                                        strokes = state.canvasStrokes,
-                                        images = canvasSnap?.images.orEmpty(),
-                                        halos = active.halos,
-                                        selectedTool = state.selectedTool,
-                                        inkColor = state.inkColor,
-                                        strokeWidth = state.strokeWidth,
-                                        stylusOnlyMode = state.stylusOnlyMode,
-                                        panX = state.panX,
-                                        panY = state.panY,
-                                        zoom = state.zoom,
-                                        onSelectTool = { state.selectTool(it) },
-                                        onStrokeWidthChange = { state.strokeWidth = it },
-                                        onToggleStylusOnly = { state.stylusOnlyMode = !state.stylusOnlyMode },
-                                        onPanZoom = { dx, dy, f, px, py -> state.updatePanZoom(dx, dy, f, px, py) },
-                                        onResetViewport = { state.resetViewport() },
-                                        onStrokeCompleted = { pts -> state.onCanvasStrokeCompleted(state.activeCanvasId, pts) },
-                                        onEraserMove = { wx, wy -> state.onEraserMove(state.activeCanvasId, wx, wy) },
-                                        onInsertImageBytes = { bytes -> state.insertImageToActiveCanvas(bytes) },
-                                        onOpenHalo = { halo -> state.openPersistedHaloBubble(halo) },
-                                        penPalette = state.penPalette.toList(),
-                                        selectedColorSlotIndex = state.selectedColorSlotIndex,
-                                        recentCustomColors = state.recentCustomColors.toList(),
-                                        onSelectColorSlot = { state.selectPenColorSlot(it) },
-                                        onUpdateColorSlot = { idx, c -> state.updatePenColorSlot(idx, c) },
-                                        onResetPaletteDefaults = { state.resetPenPaletteDefaults() },
-                                        activeCanvasId = state.activeCanvasId,
-                                        canvases = active.canvases,
-                                        onSwitchCanvas = { state.switchCanvas(it) },
-                                        onCreateCanvas = { state.createCanvas() },
-                                        onRenameCanvas = { cid, title -> state.renameCanvas(cid, title) },
-                                        onDeleteCanvas = { cid -> state.deleteCanvas(cid) },
-                                        isDockCollapsed = state.isCanvasDockCollapsed,
-                                        onToggleDockCollapsed = { state.isCanvasDockCollapsed = !state.isCanvasDockCollapsed },
-                                        isFocusMode = state.isCanvasFocusMode,
-                                        onToggleFocusMode = { state.isCanvasFocusMode = !state.isCanvasFocusMode },
-                                        activeHaloId = state.activeCrystal?.persistedHalo?.haloId,
-                                        selectedImageId = state.selectedImageId,
-                                        onSelectImage = { state.selectedImageId = it },
-                                        onMoveHaloPin = { haloId, px, py -> state.moveHaloPin(haloId, px, py) },
-                                        onUpdateImageTransform = { imageId, x, y, w, h, deleted ->
-                                            state.updateCanvasImageTransform(imageId, x, y, w, h, deleted)
+                                }
+                                DropdownMenu(
+                                    expanded = showHeaderOverflow,
+                                    onDismissRequest = { showHeaderOverflow = false },
+                                ) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(if (active.meta.isPrivate) strings.privateLabel else strings.publicLabel)
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = if (active.meta.isPrivate) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        },
+                                        trailingIcon = if (active.meta.isPrivate) {
+                                            { Icon(Icons.Rounded.Check, null, modifier = Modifier.size(16.dp)) }
+                                        } else {
+                                            null
+                                        },
+                                        onClick = {
+                                            showHeaderOverflow = false
+                                            state.togglePagePrivate()
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            val tagSuffix = if (active.meta.tags.isNotEmpty()) " (${active.meta.tags.size})" else ""
+                                            Text("${strings.tagsLabel}$tagSuffix")
+                                        },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.LocalOffer, null, modifier = Modifier.size(18.dp))
+                                        },
+                                        onClick = {
+                                            showHeaderOverflow = false
+                                            showTagManagerDialog = true
+                                        },
+                                    )
+                                    SaltHairlineDivider()
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(strings.deleteNote, color = MaterialTheme.colorScheme.error)
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Rounded.DeleteOutline,
+                                                null,
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        },
+                                        onClick = {
+                                            showHeaderOverflow = false
+                                            pendingDeletePage = active.meta.pageId to active.meta.title
                                         },
                                     )
                                 }
                             }
-
-                            EditorViewMode.Document -> {
-                                DocumentEditorView(
-                                    client = state.client,
-                                    pageId = active.meta.pageId,
-                                    markdown = state.editableBody,
-                                    syncVersion = state.syncUiVersion,
-                                    stylusOnlyMode = state.stylusOnlyMode,
-                                    onToggleStylusOnly = { state.stylusOnlyMode = !state.stylusOnlyMode },
-                                    onMarkdownChange = { state.onBodyMarkdownEdited(it) },
-                                    onInsertInlineCanvas = { state.insertInlineCanvasBlock() },
-                                    onTriggerTextHalo = { presetId, excerpt -> state.triggerTextHalo(presetId, excerpt) },
-                                    onInlineStrokePersisted = { state.notifyInlineStrokePersisted() },
-                                    documents = active.documents,
-                                    activeDocId = state.activeDocId,
-                                    onSwitchDoc = { state.switchDocument(it) },
-                                    onCreateDoc = { state.createDocument() },
-                                    onRenameDoc = { did, title -> state.renameDocument(did, title) },
-                                    onDeleteDoc = { did -> state.deleteDocument(did) },
-                                    layoutMode = state.documentLayoutMode,
-                                    onLayoutModeChange = { state.documentLayoutMode = it },
-                                    isLargeScreenMode = state.isDocumentLargeScreenMode,
-                                    onToggleLargeScreenMode = { state.isDocumentLargeScreenMode = !state.isDocumentLargeScreenMode },
-                                    isCompact = !isWideScreen,
-                                )
-                            }
                         }
                     }
+                }
+            }
+        }
+    }
 
-                    state.activeCrystal?.let { crystal ->
-                        SaltHaloCrystalOverlay(
-                            bubble = crystal,
-                            onToggleCollapse = { state.toggleCrystalCollapsed() },
-                            onDeleteHalo = { state.deleteActiveCrystalHalo() },
-                            onCloseAndCancel = { state.closeCrystalBubble() },
-                            onFuseIntoBody = { state.fuseActiveCrystalIntoBody() },
-                            onImportCards = { state.importCrystalDraftCardsToFsrs() },
-                            onRemoveDraftCard = { idx -> state.removeCrystalDraftCard(idx) },
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(top = 72.dp, end = 16.dp),
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (active != null && state.editorMode == EditorViewMode.Canvas) {
+            val canvasSnap = active.canvases.firstOrNull { it.canvasId == state.activeCanvasId }
+            if (isCompact) {
+                CompactCanvasPreview(
+                    vaultPath = state.client.vaultPath,
+                    strokes = state.canvasStrokes,
+                    images = canvasSnap?.images.orEmpty(),
+                    halos = active.halos,
+                    panX = state.panX,
+                    panY = state.panY,
+                    zoom = state.zoom,
+                    onPanZoom = { dx, dy, f, px, py -> state.updatePanZoom(dx, dy, f, px, py) },
+                    onResetViewport = { state.resetViewport() },
+                    onOpenHalo = { halo -> state.openPersistedHaloBubble(halo) },
+                    activeCanvasId = state.activeCanvasId,
+                    canvases = active.canvases,
+                    onSwitchCanvas = { state.switchCanvas(it) },
+                    activeHaloId = state.activeCrystal?.persistedHalo?.haloId,
+                    paperPattern = state.canvasPaperPattern,
+                    paperTone = state.canvasPaperTone,
+                    topChromeInset = canvasTopChromeInset,
+                )
+            } else {
+                DualCanvasView(
+                    vaultPath = state.client.vaultPath,
+                    strokes = state.canvasStrokes,
+                    images = canvasSnap?.images.orEmpty(),
+                    halos = active.halos,
+                    selectedTool = state.selectedTool,
+                    inkColor = state.inkColor,
+                    strokeWidth = state.strokeWidth,
+                    stylusOnlyMode = state.stylusOnlyMode,
+                    panX = state.panX,
+                    panY = state.panY,
+                    zoom = state.zoom,
+                    onSelectTool = { state.selectTool(it) },
+                    onStrokeWidthChange = { state.strokeWidth = it },
+                    onToggleStylusOnly = { state.stylusOnlyMode = !state.stylusOnlyMode },
+                    onPanZoom = { dx, dy, f, px, py -> state.updatePanZoom(dx, dy, f, px, py) },
+                    onResetViewport = { state.resetViewport() },
+                    onStrokeCompleted = { pts -> state.onCanvasStrokeCompleted(state.activeCanvasId, pts) },
+                    onEraserMove = { wx, wy -> state.onEraserMove(state.activeCanvasId, wx, wy) },
+                    onInsertImageBytes = { bytes -> state.insertImageToActiveCanvas(bytes) },
+                    onOpenHalo = { halo -> state.openPersistedHaloBubble(halo) },
+                    penPalette = state.penPalette.toList(),
+                    selectedColorSlotIndex = state.selectedColorSlotIndex,
+                    recentCustomColors = state.recentCustomColors.toList(),
+                    onSelectColorSlot = { state.selectPenColorSlot(it) },
+                    onUpdateColorSlot = { idx, c -> state.updatePenColorSlot(idx, c) },
+                    onResetPaletteDefaults = { state.resetPenPaletteDefaults() },
+                    activeCanvasId = state.activeCanvasId,
+                    canvases = active.canvases,
+                    onSwitchCanvas = { state.switchCanvas(it) },
+                    onCreateCanvas = { state.createCanvas() },
+                    onRenameCanvas = { cid, title -> state.renameCanvas(cid, title) },
+                    onDeleteCanvas = { cid -> state.deleteCanvas(cid) },
+                    isDockCollapsed = state.isCanvasDockCollapsed,
+                    onToggleDockCollapsed = { state.isCanvasDockCollapsed = !state.isCanvasDockCollapsed },
+                    isFocusMode = state.isCanvasFocusMode,
+                    onToggleFocusMode = { state.isCanvasFocusMode = !state.isCanvasFocusMode },
+                    activeHaloId = state.activeCrystal?.persistedHalo?.haloId,
+                    selectedImageId = state.selectedImageId,
+                    onSelectImage = { state.selectedImageId = it },
+                    onMoveHaloPin = { haloId, px, py -> state.moveHaloPin(haloId, px, py) },
+                    onUpdateImageTransform = { imageId, x, y, w, h, deleted ->
+                        state.updateCanvasImageTransform(imageId, x, y, w, h, deleted)
+                    },
+                    paperPattern = state.canvasPaperPattern,
+                    paperTone = state.canvasPaperTone,
+                    dockEdge = state.canvasDockEdge,
+                    onPaperPatternChange = { state.canvasPaperPattern = it },
+                    onPaperToneChange = { state.canvasPaperTone = it },
+                    onDockEdgeChange = { state.canvasDockEdge = it },
+                    topChromeInset = canvasTopChromeInset,
+                    leftChromeInset = canvasLeftChromeInset,
+                    rightChromeInset = canvasRightChromeInset,
+                )
+            }
+
+            workspaceHeaderOverlay(
+                Modifier.align(Alignment.TopCenter),
+                if (isWideScreen) externalHeaderStartInset + 10.dp else 10.dp,
+                if (isCompact) 10.dp else 14.dp,
+                if (isCompact) 8.dp else 12.dp,
+            )
+
+            AnimatedVisibility(
+                visible = showWideSidebar,
+                enter = saltPanelEnter(Alignment.Start),
+                exit = saltPanelExit(Alignment.Start),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = externalLeftInset + 12.dp, top = 66.dp, bottom = 12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .requiredWidth(sidebarWidth)
+                        .fillMaxHeight(),
+                ) {
+                    SaltFloatingPill(
+                        shape = RoundedCornerShape(22.dp),
+                        shadowElevation = 6.dp,
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        VaultSidebar(
+                            state = state,
+                            allTags = allVaultTags,
+                            onRequestNewPage = { showNewPageDialog = true },
+                            onRequestDeletePage = { summary ->
+                                pendingDeletePage = summary.meta.pageId to summary.meta.title
+                            },
+                            onPageSelected = { pid -> state.openPage(pid) },
+                            onChildNavigated = {},
+                            onCollapseSidebar = { state.showVaultSidebar = false },
+                            modifier = Modifier.fillMaxSize(),
                         )
                     }
                 }
             }
 
-            if (!state.isImmersiveEditorMode && isWideScreen && state.showSaltTray) {
-                VerticalDivider()
-                SaltTrayDrawer(
-                    state = state,
-                    onClose = { state.showSaltTray = false },
+            AnimatedVisibility(
+                visible = showWideTray,
+                enter = saltPanelEnter(Alignment.End),
+                exit = saltPanelExit(Alignment.End),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(end = 12.dp, top = 66.dp, bottom = 12.dp),
+            ) {
+                Box(
                     modifier = Modifier
-                        .width(304.dp)
+                        .requiredWidth(300.dp)
                         .fillMaxHeight(),
+                ) {
+                    SaltFloatingPill(
+                        shape = RoundedCornerShape(22.dp),
+                        shadowElevation = 6.dp,
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        SaltTrayDrawer(
+                            state = state,
+                            onClose = { state.showSaltTray = false },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+            }
+
+            state.activeCrystal?.let { crystal ->
+                SaltHaloCrystalOverlay(
+                    bubble = crystal,
+                    onToggleCollapse = { state.toggleCrystalCollapsed() },
+                    onDeleteHalo = { state.deleteActiveCrystalHalo() },
+                    onCloseAndCancel = { state.closeCrystalBubble() },
+                    onFuseIntoBody = { state.fuseActiveCrystalIntoBody() },
+                    onImportCards = { state.importCrystalDraftCardsToFsrs() },
+                    onRemoveDraftCard = { idx -> state.removeCrystalDraftCard(idx) },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(
+                            top = canvasTopChromeInset + 72.dp,
+                            end = canvasRightChromeInset + 16.dp,
+                        ),
                 )
+            }
+        } else {
+            Row(modifier = Modifier.fillMaxSize()) {
+                AnimatedVisibility(
+                    visible = showWideSidebar,
+                    enter = saltPanelEnter(Alignment.Start),
+                    exit = saltPanelExit(Alignment.Start),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .requiredWidth(sidebarWidth + 24.dp)
+                            .fillMaxHeight()
+                            .padding(12.dp),
+                    ) {
+                        SaltFloatingPill(
+                            shape = RoundedCornerShape(22.dp),
+                            shadowElevation = 6.dp,
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            VaultSidebar(
+                                state = state,
+                                allTags = allVaultTags,
+                                onRequestNewPage = { showNewPageDialog = true },
+                                onRequestDeletePage = { summary ->
+                                    pendingDeletePage = summary.meta.pageId to summary.meta.title
+                                },
+                                onPageSelected = { pid -> state.openPage(pid) },
+                                onChildNavigated = {},
+                                onCollapseSidebar = { state.showVaultSidebar = false },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                }
+
+                Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    workspaceHeaderOverlay(
+                        Modifier.fillMaxWidth(),
+                        if (isCompact) 10.dp else 14.dp,
+                        if (isCompact) 10.dp else 14.dp,
+                        if (isCompact) 8.dp else 10.dp,
+                    )
+
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        if (active != null) {
+                            DocumentEditorView(
+                                client = state.client,
+                                pageId = active.meta.pageId,
+                                markdown = state.editableBody,
+                                syncVersion = state.syncUiVersion,
+                                stylusOnlyMode = state.stylusOnlyMode,
+                                onToggleStylusOnly = { state.stylusOnlyMode = !state.stylusOnlyMode },
+                                onMarkdownChange = { state.onBodyMarkdownEdited(it) },
+                                onInsertInlineCanvas = { state.insertInlineCanvasBlock() },
+                                onTriggerTextHalo = { presetId, excerpt -> state.triggerTextHalo(presetId, excerpt) },
+                                onInlineStrokePersisted = { state.notifyInlineStrokePersisted() },
+                                documents = active.documents,
+                                activeDocId = state.activeDocId,
+                                onSwitchDoc = { state.switchDocument(it) },
+                                onCreateDoc = { state.createDocument() },
+                                onRenameDoc = { did, title -> state.renameDocument(did, title) },
+                                onDeleteDoc = { did -> state.deleteDocument(did) },
+                                layoutMode = state.documentLayoutMode,
+                                onLayoutModeChange = { state.documentLayoutMode = it },
+                                splitRatio = state.documentSplitRatio,
+                                onSplitRatioChange = { state.documentSplitRatio = it },
+                                isLargeScreenMode = state.isDocumentLargeScreenMode,
+                                onToggleLargeScreenMode = { state.isDocumentLargeScreenMode = !state.isDocumentLargeScreenMode },
+                                isCompact = isCompact,
+                            )
+                        }
+
+                        state.activeCrystal?.let { crystal ->
+                            SaltHaloCrystalOverlay(
+                                bubble = crystal,
+                                onToggleCollapse = { state.toggleCrystalCollapsed() },
+                                onDeleteHalo = { state.deleteActiveCrystalHalo() },
+                                onCloseAndCancel = { state.closeCrystalBubble() },
+                                onFuseIntoBody = { state.fuseActiveCrystalIntoBody() },
+                                onImportCards = { state.importCrystalDraftCardsToFsrs() },
+                                onRemoveDraftCard = { idx -> state.removeCrystalDraftCard(idx) },
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 72.dp, end = 16.dp),
+                            )
+                        }
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = showWideTray,
+                    enter = saltPanelEnter(Alignment.End),
+                    exit = saltPanelExit(Alignment.End),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .requiredWidth(324.dp)
+                            .fillMaxHeight()
+                            .padding(12.dp),
+                    ) {
+                        SaltFloatingPill(
+                            shape = RoundedCornerShape(22.dp),
+                            shadowElevation = 6.dp,
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            SaltTrayDrawer(
+                                state = state,
+                                onClose = { state.showSaltTray = false },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Compact Overlay Drawer for VaultSidebar (never crushes the main canvas/editor!)
+        if (isCompact) {
+            AnimatedVisibility(
+                visible = showSidebarOnCompact && !state.isImmersiveEditorMode,
+                enter = fadeIn(tween(200)),
+                exit = fadeOut(tween(180)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.36f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) { showSidebarOnCompact = false },
+                )
+            }
+
+            AnimatedVisibility(
+                visible = showSidebarOnCompact && !state.isImmersiveEditorMode,
+                enter = slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { -it } + fadeIn(tween(190)),
+                exit = slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { -it } + fadeOut(tween(180)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(308.dp)
+                        .fillMaxHeight()
+                        .padding(12.dp),
+                ) {
+                    SaltFloatingPill(
+                        shape = RoundedCornerShape(22.dp),
+                        shadowElevation = 10.dp,
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        VaultSidebar(
+                            state = state,
+                            allTags = allVaultTags,
+                            onRequestNewPage = {
+                                showSidebarOnCompact = false
+                                showNewPageDialog = true
+                            },
+                            onRequestDeletePage = { summary ->
+                                pendingDeletePage = summary.meta.pageId to summary.meta.title
+                            },
+                            onPageSelected = { pid ->
+                                state.openPage(pid)
+                                showSidebarOnCompact = false
+                            },
+                            onChildNavigated = { showSidebarOnCompact = false },
+                            onCollapseSidebar = { showSidebarOnCompact = false },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
             }
         }
     }
@@ -547,15 +840,17 @@ private fun VaultSidebar(
     onRequestDeletePage: (PageSummaryDto) -> Unit,
     onPageSelected: (String) -> Unit,
     onChildNavigated: () -> Unit,
+    onCollapseSidebar: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalSaltStrings.current
+    val extColors = SaltTheme.colors
     val expandedPageIds = remember { mutableStateMapOf<String, Boolean>() }
 
     Column(
         modifier = modifier
-            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-            .padding(12.dp),
+            .background(Color.Transparent)
+            .padding(horizontal = 12.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(
@@ -563,7 +858,7 @@ private fun VaultSidebar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(strings.allNotes, style = MaterialTheme.typography.titleMedium)
                 Text(
                     text = "${state.pages.size} ${strings.notesCountSuffix}",
@@ -571,50 +866,94 @@ private fun VaultSidebar(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            FilledTonalButton(
-                onClick = onRequestNewPage,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(strings.newNote)
+                FilledTonalButton(
+                    onClick = onRequestNewPage,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Icon(Icons.Rounded.Add, null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(strings.newNote)
+                }
+                if (onCollapseSidebar != null) {
+                    IconButton(
+                        onClick = onCollapseSidebar,
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.MenuOpen,
+                            contentDescription = strings.toggleSidebarDesc,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
             }
         }
 
-        OutlinedTextField(
-            value = state.searchQuery,
-            onValueChange = { state.updateSearchQuery(it) },
-            placeholder = { Text(strings.searchPlaceholder) },
-            leadingIcon = { Icon(Icons.Rounded.Search, null, modifier = Modifier.size(18.dp)) },
-            trailingIcon = {
+        // Compact editorial full-capsule search field
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+            border = BorderStroke(1.dp, extColors.hairlineDivider),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(40.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    Icons.Rounded.Search,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(17.dp),
+                )
+                Box(modifier = Modifier.weight(1f)) {
+                    if (state.searchQuery.isEmpty()) {
+                        Text(
+                            text = strings.searchPlaceholder,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    BasicTextField(
+                        value = state.searchQuery,
+                        onValueChange = { state.updateSearchQuery(it) },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(
+                            color = MaterialTheme.colorScheme.onSurface,
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 if (state.searchQuery.isNotEmpty()) {
-                    IconButton(onClick = { state.updateSearchQuery("") }) {
-                        Icon(Icons.Rounded.Close, strings.clearSearch, modifier = Modifier.size(16.dp))
+                    IconButton(
+                        onClick = { state.updateSearchQuery("") },
+                        modifier = Modifier.size(22.dp),
+                    ) {
+                        Icon(Icons.Rounded.Close, strings.clearSearch, modifier = Modifier.size(14.dp))
                     }
                 }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(24.dp),
-            modifier = Modifier.fillMaxWidth(),
-        )
-
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            SaltFilterChip(
-                selected = state.modeFilter == null,
-                onClick = { state.modeFilter = null },
-                label = { Text(strings.filterAll) },
-            )
-            SaltFilterChip(
-                selected = state.modeFilter == "study",
-                onClick = { state.modeFilter = "study" },
-                label = { Text(strings.filterStudy) },
-            )
-            SaltFilterChip(
-                selected = state.modeFilter == "journal",
-                onClick = { state.modeFilter = "journal" },
-                label = { Text(strings.filterJournal) },
-            )
+            }
         }
+
+        SaltSegmentedPill(
+            options = listOf(
+                null to strings.filterAll,
+                "study" to strings.filterStudy,
+                "journal" to strings.filterJournal,
+            ),
+            selected = state.modeFilter,
+            onSelect = { state.modeFilter = it },
+        )
 
         if (allTags.isNotEmpty()) {
             Row(
@@ -649,17 +988,21 @@ private fun VaultSidebar(
                 color = MaterialTheme.colorScheme.primary,
             )
             LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier.weight(1f),
             ) {
                 items(state.searchHits, key = { it.pageId }) { hit ->
-                    ElevatedCard(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onPageSelected(hit.pageId) },
-                        shape = MaterialTheme.shapes.medium,
+                    Surface(
+                        onClick = { onPageSelected(hit.pageId) },
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        border = BorderStroke(1.dp, extColors.hairlineDivider),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     text = hit.title,
@@ -690,7 +1033,7 @@ private fun VaultSidebar(
                 matchMode && matchTag
             }
             LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
                 modifier = Modifier.weight(1f),
             ) {
                 items(filtered, key = { it.meta.pageId }) { item ->
@@ -698,164 +1041,175 @@ private fun VaultSidebar(
                     val defaultExpanded = isSelected && (item.canvases.size > 1 || item.documents.size > 1)
                     val isExpanded = expandedPageIds[item.meta.pageId] ?: defaultExpanded
 
-                    ElevatedCard(
+                    Surface(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
                             .clickable { onPageSelected(item.meta.pageId) },
-                        shape = MaterialTheme.shapes.medium,
-                        colors = CardDefaults.elevatedCardColors(
-                            containerColor = if (isSelected) {
-                                MaterialTheme.colorScheme.secondaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerLowest
-                            },
-                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+                        } else {
+                            Color.Transparent
+                        },
                     ) {
-                        Column(
-                            modifier = Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                IconButton(
-                                    onClick = { expandedPageIds[item.meta.pageId] = !isExpanded },
-                                    modifier = Modifier.size(24.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = if (isExpanded) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-                                Text(
-                                    text = item.meta.title.ifBlank { strings.studyNote },
-                                    style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                if (item.meta.isPrivate) {
-                                    Icon(
-                                        Icons.Rounded.Lock,
-                                        contentDescription = strings.privateLabel,
-                                        modifier = Modifier.size(14.dp),
-                                        tint = MaterialTheme.colorScheme.error,
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { onRequestDeletePage(item) },
-                                    modifier = Modifier.size(24.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.DeleteOutline,
-                                        contentDescription = strings.deleteNote,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                }
-                            }
-
-                            if (!isExpanded && item.snippet.isNotBlank()) {
-                                Text(
-                                    text = item.snippet,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(start = 28.dp),
-                                )
-                            }
-
-                            Row(
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 28.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                val tagsPreview = item.meta.tags.take(2).joinToString(" ") { "#$it" }
-                                Text(
-                                    text = buildString {
-                                        append(if (item.meta.mode == "journal") strings.filterJournal else strings.filterStudy)
-                                        if (tagsPreview.isNotBlank()) {
-                                            append(" · ")
-                                            append(tagsPreview)
-                                        }
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text(
-                                    text = formatUtcTimestamp(item.meta.updatedAtUtc).takeLast(5),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+                                    .width(3.dp)
+                                    .padding(vertical = 8.dp)
+                                    .height(if (isSelected) 24.dp else 0.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(
+                                        if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                    ),
+                            )
 
-                            if (isExpanded) {
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(top = 4.dp, bottom = 2.dp),
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                                )
-                                // Canvases child group
-                                SidebarChildGroupHeader(
-                                    title = strings.canvasesSection,
-                                    showAdd = isSelected,
-                                    addDesc = strings.newCanvas,
-                                    onAdd = { state.createCanvas() },
-                                )
-                                item.canvases.forEach { c ->
-                                    val isChildActive = isSelected &&
-                                        state.editorMode == EditorViewMode.Canvas &&
-                                        state.activeCanvasId == c.canvasId
-                                    SidebarChildItemRow(
-                                        icon = Icons.Rounded.Draw,
-                                        label = c.title.ifBlank {
-                                            if (c.canvasId == "main") strings.defaultMainCanvasTitle else c.canvasId
-                                        },
-                                        selected = isChildActive,
-                                        onClick = {
-                                            state.openPage(
-                                                pageId = item.meta.pageId,
-                                                initialMode = EditorViewMode.Canvas,
-                                                targetCanvasId = c.canvasId,
-                                            )
-                                            onChildNavigated()
-                                        },
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    IconButton(
+                                        onClick = { expandedPageIds[item.meta.pageId] = !isExpanded },
+                                        modifier = Modifier.size(22.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isExpanded) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Text(
+                                        text = item.meta.title.ifBlank { strings.studyNote },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (item.meta.isPrivate) {
+                                        Icon(
+                                            Icons.Rounded.Lock,
+                                            contentDescription = strings.privateLabel,
+                                            modifier = Modifier.size(13.dp),
+                                            tint = MaterialTheme.colorScheme.error,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onRequestDeletePage(item) },
+                                        modifier = Modifier.size(22.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = strings.deleteNote,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                }
+
+                                if (!isExpanded && item.snippet.isNotBlank()) {
+                                    Text(
+                                        text = item.snippet,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(start = 26.dp),
                                     )
                                 }
 
-                                // Documents child group
-                                SidebarChildGroupHeader(
-                                    title = strings.documentsSection,
-                                    showAdd = isSelected,
-                                    addDesc = strings.newDocument,
-                                    onAdd = { state.createDocument() },
-                                )
-                                item.documents.forEach { d ->
-                                    val isChildActive = isSelected &&
-                                        state.editorMode == EditorViewMode.Document &&
-                                        state.activeDocId == d.docId
-                                    SidebarChildItemRow(
-                                        icon = Icons.Rounded.Description,
-                                        label = d.title.ifBlank {
-                                            if (d.docId == "main") strings.defaultMainDocTitle else d.docId
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 26.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    val tagsPreview = item.meta.tags.take(2).joinToString(" ") { "#$it" }
+                                    Text(
+                                        text = buildString {
+                                            append(if (item.meta.mode == "journal") strings.filterJournal else strings.filterStudy)
+                                            if (tagsPreview.isNotBlank()) {
+                                                append(" · ")
+                                                append(tagsPreview)
+                                            }
                                         },
-                                        selected = isChildActive,
-                                        onClick = {
-                                            state.openPage(
-                                                pageId = item.meta.pageId,
-                                                initialMode = EditorViewMode.Document,
-                                                targetDocId = d.docId,
-                                            )
-                                            onChildNavigated()
-                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
                                     )
+                                    Text(
+                                        text = formatUtcTimestamp(item.meta.updatedAtUtc).takeLast(5),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+
+                                if (isExpanded) {
+                                    SaltHairlineDivider(modifier = Modifier.padding(vertical = 2.dp))
+                                    SidebarChildGroupHeader(
+                                        title = strings.canvasesSection,
+                                        showAdd = isSelected,
+                                        addDesc = strings.newCanvas,
+                                        onAdd = { state.createCanvas() },
+                                    )
+                                    item.canvases.forEach { c ->
+                                        val isChildActive = isSelected &&
+                                            state.editorMode == EditorViewMode.Canvas &&
+                                            state.activeCanvasId == c.canvasId
+                                        SidebarChildItemRow(
+                                            icon = Icons.Rounded.Draw,
+                                            label = c.title.ifBlank {
+                                                if (c.canvasId == "main") strings.defaultMainCanvasTitle else c.canvasId
+                                            },
+                                            selected = isChildActive,
+                                            onClick = {
+                                                state.openPage(
+                                                    pageId = item.meta.pageId,
+                                                    initialMode = EditorViewMode.Canvas,
+                                                    targetCanvasId = c.canvasId,
+                                                )
+                                                onChildNavigated()
+                                            },
+                                        )
+                                    }
+
+                                    SidebarChildGroupHeader(
+                                        title = strings.documentsSection,
+                                        showAdd = isSelected,
+                                        addDesc = strings.newDocument,
+                                        onAdd = { state.createDocument() },
+                                    )
+                                    item.documents.forEach { d ->
+                                        val isChildActive = isSelected &&
+                                            state.editorMode == EditorViewMode.Document &&
+                                            state.activeDocId == d.docId
+                                        SidebarChildItemRow(
+                                            icon = Icons.Rounded.Description,
+                                            label = d.title.ifBlank {
+                                                if (d.docId == "main") strings.defaultMainDocTitle else d.docId
+                                            },
+                                            selected = isChildActive,
+                                            onClick = {
+                                                state.openPage(
+                                                    pageId = item.meta.pageId,
+                                                    initialMode = EditorViewMode.Document,
+                                                    targetDocId = d.docId,
+                                                )
+                                                onChildNavigated()
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -899,12 +1253,12 @@ private fun SidebarChildGroupHeader(
 
 @Composable
 private fun SidebarChildItemRow(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    Surface(
+    SaltCompactSurface(
         onClick = onClick,
         modifier = Modifier
             .fillMaxWidth()
@@ -912,10 +1266,11 @@ private fun SidebarChildItemRow(
         shape = RoundedCornerShape(8.dp),
         color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
         border = if (selected) {
-            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
         } else {
             null
         },
+        contentAlignment = Alignment.CenterStart,
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),

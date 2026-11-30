@@ -89,6 +89,38 @@ enum class DocumentLayoutMode {
     PreviewOnly,
 }
 
+enum class WindowTier {
+    Compact,
+    Medium,
+    Expanded,
+}
+
+fun resolveWindowTier(widthDp: Float): WindowTier = when {
+    widthDp < 600f -> WindowTier.Compact
+    widthDp < 960f -> WindowTier.Medium
+    else -> WindowTier.Expanded
+}
+
+enum class CanvasPaperPattern {
+    DotGrid,
+    Grid,
+    Lined,
+    Blank,
+}
+
+enum class CanvasPaperTone {
+    Auto,
+    SaltWhite,
+    WarmIvory,
+    KraftPaper,
+}
+
+enum class CanvasDockEdge {
+    Top,
+    Start,
+    End,
+}
+
 fun argbLongToColor(argb: Long): Color = Color(argb and 0xFFFFFFFFL)
 
 fun colorToArgbLong(color: Color): Long {
@@ -170,6 +202,17 @@ class SaltAppState(
     var showCompactSettingsModal by mutableStateOf(false)
     var pendingLaunchRoute by mutableStateOf(LaunchRoute.None)
     var lightboxImageRequest by mutableStateOf<Pair<String, String?>?>(null)
+
+    // UI Remaster state (Paper Studio + PC Command Palette + Mobile Capture Sheet)
+    var canvasPaperPattern by mutableStateOf(CanvasPaperPattern.DotGrid)
+    var canvasPaperTone by mutableStateOf(CanvasPaperTone.Auto)
+    var canvasDockEdge by mutableStateOf(CanvasDockEdge.Top)
+    var documentSplitRatio by mutableStateOf(0.5f)
+    var showCommandPalette by mutableStateOf(false)
+    var showShortcutCheatsheet by mutableStateOf(false)
+    var showMobileCaptureSheet by mutableStateOf(false)
+    var showGlobalNewPageDialog by mutableStateOf(false)
+    var isNavRailCollapsed by mutableStateOf(false)
 
     var snackbarMessage by mutableStateOf<String?>(null)
     var deviceState by mutableStateOf(DeviceStateDto())

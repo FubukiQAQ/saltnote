@@ -1,5 +1,6 @@
 package com.saltnote.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -25,16 +26,15 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -55,12 +55,10 @@ import com.saltnote.ui.i18n.LocalSaltStrings
 import com.saltnote.ui.platform.formatUtcTimestamp
 import com.saltnote.ui.platform.loadImageBitmapFromVault
 import com.saltnote.ui.state.SaltAppState
-import com.saltnote.ui.theme.SaltHaloAmber
-import com.saltnote.ui.theme.SaltHaloGlacier
-import com.saltnote.ui.theme.SaltHaloMineral
+import com.saltnote.ui.theme.SaltTheme
 
 /**
- * Collapsible right-side Salt Tray (盐池抽屉) for Tablet & Desktop workspaces (v0.2-alpha Section 2.4).
+ * Collapsible right-side Salt Tray (盐池抽屉) for Tablet & Desktop workspaces.
  * Supports one-click insertion into the active Canvas/Markdown note AND long-press direct Salt Halo extraction.
  */
 @OptIn(ExperimentalFoundationApi::class)
@@ -71,6 +69,7 @@ fun SaltTrayDrawer(
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalSaltStrings.current
+    val extColors = SaltTheme.colors
     val unprocessed = remember(state.inboxItems.toList()) {
         state.inboxItems.filter { it.state == "unprocessed" }
     }
@@ -79,7 +78,6 @@ fun SaltTrayDrawer(
     Column(
         modifier = modifier
             .fillMaxHeight()
-            .background(MaterialTheme.colorScheme.surfaceContainerLow)
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -109,7 +107,7 @@ fun SaltTrayDrawer(
                 Icon(Icons.Rounded.Close, contentDescription = strings.close, modifier = Modifier.size(18.dp))
             }
         }
-        HorizontalDivider()
+        SaltHairlineDivider()
 
         if (unprocessed.isEmpty()) {
             Box(
@@ -118,10 +116,9 @@ fun SaltTrayDrawer(
                     .fillMaxWidth(),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = strings.inboxEmptyHint,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                SaltEmptyState(
+                    icon = Icons.Rounded.Inbox,
+                    message = strings.inboxEmptyHint,
                 )
             }
         } else {
@@ -135,9 +132,10 @@ fun SaltTrayDrawer(
                     val bmp = remember(state.client.vaultPath, thumbRel) {
                         thumbRel?.let { loadImageBitmapFromVault(state.client.vaultPath, it) }
                     }
-                    OutlinedCard(
+                    Surface(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.medium)
                             .combinedClickable(
                                 onClick = { state.consumeInboxIntoActivePage(item) },
                                 onLongClick = {
@@ -147,6 +145,8 @@ fun SaltTrayDrawer(
                                 },
                             ),
                         shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        border = BorderStroke(1.dp, extColors.hairlineDivider),
                     ) {
                         Column(
                             modifier = Modifier.padding(10.dp),
@@ -157,12 +157,12 @@ fun SaltTrayDrawer(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                val icon = when (item.kind) {
-                                    InboxKindDto.PhotoNote -> Icons.Rounded.CameraAlt
-                                    InboxKindDto.VoiceMemo -> Icons.Rounded.GraphicEq
-                                    else -> Icons.Rounded.EditNote
+                                val (icon, badgeTint) = when (item.kind) {
+                                    InboxKindDto.PhotoNote -> Icons.Rounded.CameraAlt to MaterialTheme.colorScheme.primary
+                                    InboxKindDto.VoiceMemo -> Icons.Rounded.GraphicEq to extColors.haloGlacier
+                                    else -> Icons.Rounded.EditNote to extColors.haloAmber
                                 }
-                                Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
+                                Icon(icon, null, tint = badgeTint, modifier = Modifier.size(15.dp))
                                 Text(
                                     text = formatUtcTimestamp(item.createdAtUtc).takeLast(5),
                                     style = MaterialTheme.typography.labelSmall,
@@ -249,7 +249,7 @@ fun SaltTrayDrawer(
                                         Icon(
                                             Icons.Rounded.AutoAwesome,
                                             contentDescription = strings.haloExtractPromptTitle,
-                                            tint = SaltHaloMineral,
+                                            tint = extColors.haloMineral,
                                             modifier = Modifier.size(18.dp),
                                         )
                                     }
@@ -275,7 +275,7 @@ fun SaltTrayDrawer(
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Box(Modifier.size(10.dp).clip(RoundedCornerShape(5.dp)).background(SaltHaloMineral))
+                        Box(Modifier.size(10.dp).clip(RoundedCornerShape(5.dp)).background(extColors.haloMineral))
                         Spacer(Modifier.width(8.dp))
                         Text(strings.calloutMineralTitle)
                     }
@@ -286,7 +286,7 @@ fun SaltTrayDrawer(
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Box(Modifier.size(10.dp).clip(RoundedCornerShape(5.dp)).background(SaltHaloGlacier))
+                        Box(Modifier.size(10.dp).clip(RoundedCornerShape(5.dp)).background(extColors.haloGlacier))
                         Spacer(Modifier.width(8.dp))
                         Text(strings.calloutGlacierTitle)
                     }
@@ -297,7 +297,7 @@ fun SaltTrayDrawer(
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Box(Modifier.size(10.dp).clip(RoundedCornerShape(5.dp)).background(SaltHaloAmber))
+                        Box(Modifier.size(10.dp).clip(RoundedCornerShape(5.dp)).background(extColors.haloAmber))
                         Spacer(Modifier.width(8.dp))
                         Text(strings.calloutAmberTitle)
                     }
