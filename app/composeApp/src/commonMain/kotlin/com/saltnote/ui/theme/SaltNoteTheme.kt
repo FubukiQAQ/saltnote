@@ -16,7 +16,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-// Exact Salt Halo 3-color semantic accents from MVP Section 3.3
+// Salt Halo semantic accents
 val SaltHaloAmber = Color(0xFFF5C242)   // 琥珀黄 · 概念扩充
 val SaltHaloGlacier = Color(0xFF4EA8DE) // 冰川蓝 · 提炼闪卡
 val SaltHaloMineral = Color(0xFF8D99AE) // 矿石灰 · OCR 笔迹清洗
@@ -38,6 +38,8 @@ data class SaltExtendedColors(
     val haloGlacierSoft: Color,
     val haloMineral: Color,
     val haloMineralSoft: Color,
+    val haloEmerald: Color,
+    val haloEmeraldSoft: Color,
     val floatingChromeBg: Color,
     val floatingChromeBorder: Color,
     val hairlineDivider: Color,
@@ -68,6 +70,8 @@ private val SaltLightExtendedColors = SaltExtendedColors(
     haloGlacierSoft = Color(0x264EA8DE),
     haloMineral = SaltHaloMineral,
     haloMineralSoft = Color(0x288D99AE),
+    haloEmerald = Color(0xFF2A9D8F),
+    haloEmeraldSoft = Color(0x262A9D8F),
     floatingChromeBg = Color(0xFFFFFFFF),
     floatingChromeBorder = Color(0xFFD5D7D9),
     hairlineDivider = Color(0xFFE3E4E6),
@@ -98,6 +102,8 @@ private val SaltDarkExtendedColors = SaltExtendedColors(
     haloGlacierSoft = Color(0x334EA8DE),
     haloMineral = SaltHaloMineral,
     haloMineralSoft = Color(0x338D99AE),
+    haloEmerald = Color(0xFF4ECDC4),
+    haloEmeraldSoft = Color(0x334ECDC4),
     floatingChromeBg = Color(0xFF1B2024),
     floatingChromeBorder = Color(0xFF313940),
     hairlineDivider = Color(0xFF282F35),

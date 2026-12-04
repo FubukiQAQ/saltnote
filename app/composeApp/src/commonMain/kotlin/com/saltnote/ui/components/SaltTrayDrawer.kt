@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -48,6 +49,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.saltnote.bridge.InboxItemViewDto
 import com.saltnote.bridge.InboxKindDto
@@ -231,6 +234,26 @@ fun SaltTrayDrawer(
                                 )
                             }
 
+                            state.inboxSuggestions[item.inboxId]?.let { suggestion ->
+                                val consume = { state.consumeInboxIntoSuggestedPage(item, suggestion) }
+                                SaltAssistChip(
+                                    onClick = consume,
+                                    label = {
+                                        Text(
+                                            text = strings.inboxSuggestedPagePrefix + suggestion.title,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth().semantics {
+                                        onClick(label = strings.inboxConsumeSuggested) {
+                                            consume()
+                                            true
+                                        }
+                                    },
+                                    trailingIcon = { Icon(Icons.AutoMirrored.Rounded.ArrowForward, null, Modifier.size(14.dp)) },
+                                )
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -300,6 +323,17 @@ fun SaltTrayDrawer(
                         Box(Modifier.size(10.dp).clip(RoundedCornerShape(5.dp)).background(extColors.haloAmber))
                         Spacer(Modifier.width(8.dp))
                         Text(strings.calloutAmberTitle)
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            state.triggerInboxDirectHalo(target, "builtin.emerald_tutor")
+                            haloTargetItem = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Box(Modifier.size(10.dp).clip(RoundedCornerShape(5.dp)).background(extColors.haloEmerald))
+                        Spacer(Modifier.width(8.dp))
+                        Text(strings.socraticTutorChip)
                     }
                 }
             },

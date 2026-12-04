@@ -9,6 +9,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -31,6 +33,8 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Style
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -40,10 +44,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,6 +65,7 @@ import com.saltnote.ui.i18n.LocalSaltStrings
 import com.saltnote.ui.state.ActiveCrystalBubble
 import com.saltnote.ui.theme.SaltTheme
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SaltHaloCrystalOverlay(
     bubble: ActiveCrystalBubble,
@@ -69,26 +76,37 @@ fun SaltHaloCrystalOverlay(
     onImportCards: () -> Unit,
     onRemoveDraftCard: (Int) -> Unit = {},
     modifier: Modifier = Modifier,
+    onSendFollowUp: (String) -> Unit = {},
+    onQuickAction: (String) -> Unit = {},
+    onCrystallizeCards: () -> Unit = {},
+    onOpenCitation: (String) -> Unit = {},
 ) {
     val strings = LocalSaltStrings.current
     val extColors = SaltTheme.colors
     val isGlacierCard = bubble.presetId == "builtin.glacier_card"
+    val isEmeraldTutor = bubble.presetId == "builtin.emerald_tutor"
+    val canContinue = !bubble.isStreaming && bubble.errorMessage == null && bubble.persistedHalo != null
+    val controlsEnabled = !bubble.isExtractingMisconception && !bubble.isImportingCards
+    var followUp by remember(bubble.persistedHalo?.haloId) { mutableStateOf("") }
     val presetDisplayName = when (bubble.presetId) {
         "builtin.amber_expand" -> strings.haloAmberShort
         "builtin.glacier_card" -> strings.haloGlacierShort
         "builtin.mineral_ocr" -> strings.haloMineralShort
+        "builtin.emerald_tutor" -> strings.haloEmeraldShort
         else -> bubble.presetName
     }
     val accent = when (bubble.presetId) {
         "builtin.amber_expand" -> extColors.haloAmber
         "builtin.glacier_card" -> extColors.haloGlacier
         "builtin.mineral_ocr" -> extColors.haloMineral
+        "builtin.emerald_tutor" -> extColors.haloEmerald
         else -> MaterialTheme.colorScheme.primary
     }
     val softAccent = when (bubble.presetId) {
         "builtin.amber_expand" -> extColors.haloAmberSoft
         "builtin.glacier_card" -> extColors.haloGlacierSoft
         "builtin.mineral_ocr" -> extColors.haloMineralSoft
+        "builtin.emerald_tutor" -> extColors.haloEmeraldSoft
         else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
     }
     var showRawFallback by remember(bubble.presetId, bubble.persistedHalo?.haloId) { mutableStateOf(false) }
@@ -134,7 +152,11 @@ fun SaltHaloCrystalOverlay(
                     )
                     Spacer(Modifier.width(10.dp))
                     Icon(
-                        imageVector = if (isGlacierCard) Icons.Rounded.Style else Icons.Rounded.AutoAwesome,
+                        imageVector = when {
+                            isEmeraldTutor -> Icons.Rounded.Psychology
+                            isGlacierCard -> Icons.Rounded.Style
+                            else -> Icons.Rounded.AutoAwesome
+                        },
                         contentDescription = null,
                         tint = accent,
                         modifier = Modifier.size(17.dp),
@@ -189,6 +211,7 @@ fun SaltHaloCrystalOverlay(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -215,112 +238,127 @@ fun SaltHaloCrystalOverlay(
                                 )
                             }
                         }
-                    } else if (isGlacierCard) {
+                    } else {
+                        val scroll = rememberScrollState()
+                        val showHistory = bubble.thread.size > 1
+                        LaunchedEffect(bubble.markdown, bubble.thread.size) {
+                            if (showHistory) scroll.scrollTo(scroll.maxValue)
+                        }
                         Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 56.dp, max = 340.dp)
-                                .verticalScroll(rememberScrollState()),
+                            Modifier.fillMaxWidth().heightIn(max = 300.dp).verticalScroll(scroll),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            if (bubble.isStreaming && bubble.cardDrafts.isEmpty()) {
-                                Text(
-                                    text = strings.extractingCardsEllipsis,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            } else if (bubble.cardDrafts.isNotEmpty()) {
-                                Text(
-                                    text = "${strings.extractedCardsPrefix}${bubble.cardDrafts.size}${strings.extractedCardsSuffix}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = extColors.haloGlacier,
-                                )
-                                bubble.cardDrafts.forEachIndexed { idx, draft ->
-                                    OutlinedCard(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        shape = MaterialTheme.shapes.small,
-                                        border = BorderStroke(1.dp, extColors.hairlineDivider),
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.padding(10.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                verticalAlignment = Alignment.CenterVertically,
+                            if (showHistory) {
+                                bubble.thread.forEachIndexed { index, turn ->
+                                    if (!(isGlacierCard && index == 1 && turn.role == "assistant")) {
+                                        if (turn.role == "user") {
+                                            Surface(
+                                                modifier = Modifier.align(Alignment.End),
+                                                shape = MaterialTheme.shapes.medium,
+                                                color = softAccent,
                                             ) {
-                                                Text(
-                                                    text = "${strings.cardPrefix}${idx + 1}",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = extColors.haloGlacier,
-                                                    modifier = Modifier.weight(1f),
-                                                )
-                                                if (!bubble.cardsImported && bubble.cardDrafts.size > 1) {
-                                                    IconButton(
-                                                        onClick = { onRemoveDraftCard(idx) },
-                                                        modifier = Modifier.size(24.dp),
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = Icons.Rounded.DeleteOutline,
-                                                            contentDescription = strings.removeDraftCardDesc,
-                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                            modifier = Modifier.size(16.dp),
-                                                        )
-                                                    }
+                                                Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                                                    Text(strings.haloUserTurnLabel, style = MaterialTheme.typography.labelSmall)
+                                                    Text(turn.content, style = MaterialTheme.typography.bodySmall)
                                                 }
                                             }
-                                            MarkdownContent(markdown = draft.front, compact = true)
-                                            SaltHairlineDivider()
-                                            MarkdownContent(markdown = draft.back, compact = true)
-                                        }
-                                    }
-                                }
-                            } else {
-                                Text(
-                                    text = strings.noValidCardsMessage,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                if (bubble.markdown.isNotBlank()) {
-                                    TextButton(onClick = { showRawFallback = !showRawFallback }) {
-                                        Text(if (showRawFallback) strings.hideRawOutput else strings.viewRawOutput)
-                                    }
-                                    if (showRawFallback) {
-                                        Surface(
-                                            color = MaterialTheme.colorScheme.surfaceContainer,
-                                            shape = MaterialTheme.shapes.small,
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) {
-                                            Text(
-                                                text = bubble.markdown,
-                                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                                modifier = Modifier.padding(8.dp),
-                                            )
+                                        } else {
+                                            MarkdownContent(turn.content, compact = true)
                                         }
                                     }
                                 }
                             }
+                            if ((showHistory && bubble.isStreaming) || (!showHistory && !isGlacierCard)) {
+                                if (bubble.markdown.isBlank() && bubble.isStreaming) {
+                                    Text(strings.generatingEllipsis, style = MaterialTheme.typography.bodySmall)
+                                } else if (bubble.markdown.isNotBlank()) {
+                                    MarkdownContent(bubble.markdown, compact = true)
+                                }
+                            }
+
+                            if ((isGlacierCard && !bubble.isStreaming) ||
+                                (isEmeraldTutor && bubble.cardDrafts.isNotEmpty())
+                            ) {
+                                CrystalDraftCards(
+                                    bubble = bubble,
+                                    onRemoveDraftCard = onRemoveDraftCard,
+                                    accent = accent,
+                                )
+                                if (isGlacierCard && bubble.cardDrafts.isEmpty() && bubble.markdown.isNotBlank()) {
+                                    TextButton(onClick = { showRawFallback = !showRawFallback }) {
+                                        Text(if (showRawFallback) strings.hideRawOutput else strings.viewRawOutput)
+                                    }
+                                    if (showRawFallback) {
+                                        Text(
+                                            bubble.markdown,
+                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                        )
+                                    }
+                                }
+                            } else if (isGlacierCard && !showHistory) {
+                                Text(strings.extractingCardsEllipsis, style = MaterialTheme.typography.bodySmall)
+                            }
+                            LearningCitationChips(
+                                bubble.citations + bubble.thread.flatMap { it.citations },
+                                onOpenCitation,
+                            )
                         }
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 52.dp, max = 340.dp)
-                                .verticalScroll(rememberScrollState()),
+                    }
+
+                    if (canContinue) {
+                        if (!isGlacierCard) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (isEmeraldTutor) {
+                                    SaltAssistChip(
+                                        onClick = { onQuickAction("next_hint") },
+                                        enabled = controlsEnabled,
+                                        label = { Text(strings.haloQuickNextHint) },
+                                    )
+                                    SaltAssistChip(
+                                        onClick = { onQuickAction("reveal_solution") },
+                                        enabled = controlsEnabled,
+                                        label = { Text(strings.haloQuickRevealSolution) },
+                                    )
+                                    SaltAssistChip(
+                                        onClick = onCrystallizeCards,
+                                        enabled = controlsEnabled,
+                                        label = {
+                                            Text(if (bubble.isExtractingMisconception) strings.crystallizingCards
+                                                else strings.crystallizeMisconceptionCards)
+                                        },
+                                    )
+                                } else {
+                                    listOf(
+                                        "example" to strings.haloQuickExample,
+                                        "simplify" to strings.haloQuickSimplify,
+                                        "quiz" to strings.haloQuickQuiz,
+                                    ).forEach { (action, label) ->
+                                        SaltAssistChip(onClick = { onQuickAction(action) }, label = { Text(label) })
+                                    }
+                                }
+                            }
+                        }
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            if (bubble.markdown.isBlank()) {
-                                Text(
-                                    text = strings.generatingEllipsis,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            } else {
-                                MarkdownContent(
-                                    markdown = bubble.markdown,
-                                    compact = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
+                            OutlinedTextField(
+                                value = followUp,
+                                onValueChange = { followUp = it },
+                                placeholder = { Text(strings.haloFollowUpPlaceholder) },
+                                maxLines = 3,
+                                enabled = controlsEnabled,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(
+                                enabled = controlsEnabled && followUp.isNotBlank(),
+                                onClick = {
+                                    onSendFollowUp(followUp.trim())
+                                    followUp = ""
+                                },
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.Send, strings.haloSendDesc, tint = accent)
                             }
                         }
                     }
@@ -330,12 +368,12 @@ fun SaltHaloCrystalOverlay(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            if (isGlacierCard && bubble.cardDrafts.isNotEmpty()) {
+                            if ((isGlacierCard || isEmeraldTutor) && bubble.cardDrafts.isNotEmpty()) {
                                 Button(
                                     onClick = onImportCards,
-                                    enabled = !bubble.cardsImported,
+                                    enabled = !bubble.cardsImported && controlsEnabled,
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = extColors.haloGlacier,
+                                        containerColor = accent,
                                     ),
                                     modifier = Modifier.weight(1f),
                                 ) {
@@ -345,7 +383,7 @@ fun SaltHaloCrystalOverlay(
                                 }
                                 FilledTonalButton(
                                     onClick = onFuseIntoBody,
-                                    enabled = !bubble.fused && bubble.persistedHalo != null,
+                                    enabled = controlsEnabled && !bubble.fused && bubble.persistedHalo != null,
                                     modifier = Modifier.weight(1f),
                                 ) {
                                     Icon(Icons.AutoMirrored.Rounded.MergeType, null, modifier = Modifier.size(18.dp))
@@ -355,7 +393,7 @@ fun SaltHaloCrystalOverlay(
                             } else {
                                 FilledTonalButton(
                                     onClick = onFuseIntoBody,
-                                    enabled = !bubble.fused && bubble.persistedHalo != null,
+                                    enabled = controlsEnabled && !bubble.fused && bubble.persistedHalo != null,
                                     modifier = Modifier.weight(1f),
                                 ) {
                                     Icon(Icons.AutoMirrored.Rounded.MergeType, null, modifier = Modifier.size(18.dp))
@@ -366,6 +404,48 @@ fun SaltHaloCrystalOverlay(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CrystalDraftCards(
+    bubble: ActiveCrystalBubble,
+    onRemoveDraftCard: (Int) -> Unit,
+    accent: androidx.compose.ui.graphics.Color,
+) {
+    val strings = LocalSaltStrings.current
+    if (bubble.cardDrafts.isEmpty()) {
+        Text(strings.noValidCardsMessage, style = MaterialTheme.typography.bodySmall)
+        return
+    }
+    Text(
+        "${strings.extractedCardsPrefix}${bubble.cardDrafts.size}${strings.extractedCardsSuffix}",
+        style = MaterialTheme.typography.labelMedium,
+        color = accent,
+    )
+    bubble.cardDrafts.forEachIndexed { index, draft ->
+        OutlinedCard(
+            modifier = Modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.small,
+            border = BorderStroke(1.dp, SaltTheme.colors.hairlineDivider),
+        ) {
+            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("${strings.cardPrefix}${index + 1}", Modifier.weight(1f),
+                        style = MaterialTheme.typography.labelMedium, color = accent)
+                    if (!bubble.cardsImported && !bubble.isImportingCards && !bubble.isStreaming &&
+                        !bubble.isExtractingMisconception && bubble.cardDrafts.size > 1
+                    ) {
+                        IconButton(onClick = { onRemoveDraftCard(index) }, modifier = Modifier.size(24.dp)) {
+                            Icon(Icons.Rounded.DeleteOutline, strings.removeDraftCardDesc, Modifier.size(16.dp))
+                        }
+                    }
+                }
+                MarkdownContent(draft.front, compact = true)
+                SaltHairlineDivider()
+                MarkdownContent(draft.back, compact = true)
             }
         }
     }

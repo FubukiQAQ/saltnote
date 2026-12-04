@@ -5,11 +5,12 @@ use salt_types::{
     content_addressed_asset_rel_path, default_halo_presets, default_pen_palette_argb, new_ulid,
     now_utc_ms, parse_flashcard_drafts, sha256_hex, validate_router_config_no_plaintext_keys,
     CanvasImageNode, CanvasSnapshot, DeltaEntry, DeltaStroke, DeviceManifest, DeviceState,
-    FlashCard, HaloAnnotation, HaloPreset, InboxAiEnrichment, InboxConsumption, InboxItem,
-    InboxKind, InboxPayload, InboxState, LocalSyncPrefs, LocalUiPrefs, PageCanvasSummary,
-    PageDocumentSnapshot, PageDocumentSummary, PageMeta, PageMode, PageSnapshot, PageSummary,
-    PairedPeer, RecentCardVisit, RecentPageVisit, ReviewLog, RouterConfig, SaltError, SaltResult,
-    StrokeTransform, TranscriptStatus, WebDavConfig,
+    FlashCard, FlashcardDraft, HaloAnnotation, HaloPreset, HaloTurn, HaloTurnRole,
+    InboxAiEnrichment, InboxConsumption, InboxItem, InboxKind, InboxPayload, InboxState,
+    LocalSyncPrefs, LocalUiPrefs, PageCanvasSummary, PageDocumentSnapshot, PageDocumentSummary,
+    PageMeta, PageMode, PageSnapshot, PageSummary, PairedPeer, RecentCardVisit, RecentPageVisit,
+    ReviewLog, RouterConfig, SaltError, SaltResult, StrokeTransform, TranscriptStatus,
+    WebDavConfig,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -181,6 +182,7 @@ pub struct VaultStore {
     sync_revision: AtomicU64,
     inbox_sync_revision: AtomicU64,
     flush_lock: Mutex<()>,
+    wal_lock: Mutex<()>,
     paired_peers_lock: Mutex<()>,
     ui_prefs_lock: Mutex<()>,
 }
@@ -257,6 +259,7 @@ impl VaultStore {
             sync_revision: AtomicU64::new(0),
             inbox_sync_revision: AtomicU64::new(0),
             flush_lock: Mutex::new(()),
+            wal_lock: Mutex::new(()),
             paired_peers_lock: Mutex::new(()),
             ui_prefs_lock: Mutex::new(()),
         };
@@ -337,10 +340,19 @@ impl VaultStore {
                 }
             }
         }
-        if migrated {
-            if let Ok(json) = serde_json::to_string_pretty(&presets) {
-                let _ = atomic_write(&self.paths.halo_presets_path(), json.as_bytes());
+        for latest in latest_defaults {
+            if !presets
+                .iter()
+                .any(|preset| preset.preset_id == latest.preset_id)
+            {
+                presets.push(latest);
+                migrated = true;
             }
+        }
+        if migrated {
+            let json =
+                serde_json::to_vec_pretty(&presets).map_err(|e| SaltError::Io(e.to_string()))?;
+            atomic_replace(&self.paths.halo_presets_path(), &json)?;
         }
         Ok(presets)
     }
@@ -1505,13 +1517,12 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         let entry = pages
             .get_mut(&halo.page_id)
             .ok_or_else(|| SaltError::PageNotFound(halo.page_id.clone()))?;
-        let pre_vv = entry.doc.oplog_vv();
+        self.write_halo_update(entry, halo)
+    }
 
-        let halos = entry.doc.get_map("halos");
-        let encoded = serde_json::to_string(halo).map_err(|e| SaltError::Crdt(e.to_string()))?;
-        halos
-            .insert(&halo.halo_id, encoded)
-            .map_err(|e| SaltError::Crdt(e.to_string()))?;
+    fn write_halo_update(&self, entry: &mut PageEntry, halo: &HaloAnnotation) -> SaltResult<()> {
+        let pre_vv = entry.doc.oplog_vv();
+        write_halo(&entry.doc, halo)?;
         touch_updated_at(&entry.doc)?;
         entry.doc.commit();
 
@@ -1524,6 +1535,59 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         Ok(())
     }
 
+    pub fn append_halo_turns(
+        &self,
+        page_id: &str,
+        halo_id: &str,
+        user_turn: Option<HaloTurn>,
+        assistant_turn: HaloTurn,
+    ) -> SaltResult<HaloAnnotation> {
+        let mut pages = self.pages.write();
+        let entry = pages
+            .get_mut(page_id)
+            .ok_or_else(|| SaltError::PageNotFound(page_id.into()))?;
+        let mut halo = find_halo(&entry.doc, halo_id)?;
+        if assistant_turn.role != HaloTurnRole::Assistant
+            || user_turn.as_ref().is_some_and(|turn| {
+                turn.role != HaloTurnRole::User || turn.turn_id == assistant_turn.turn_id
+            })
+        {
+            return Err(SaltError::InvalidInput(
+                "Expected distinct user and assistant turns".into(),
+            ));
+        }
+        if halo
+            .thread
+            .iter()
+            .any(|turn| turn.turn_id == assistant_turn.turn_id)
+        {
+            return Ok(halo);
+        }
+        if let Some(turn) = user_turn {
+            if !halo
+                .thread
+                .iter()
+                .any(|existing| existing.turn_id == turn.turn_id)
+            {
+                halo.thread.push(turn);
+            }
+        }
+        halo.response_markdown.clone_from(&assistant_turn.content);
+        for citation in &assistant_turn.citations {
+            if !halo
+                .citations
+                .iter()
+                .any(|existing| existing.page_id == citation.page_id)
+            {
+                halo.citations.push(citation.clone());
+            }
+        }
+        halo.thread.push(assistant_turn);
+
+        self.commit_learning_edit(page_id, entry, |doc| write_halo(doc, &halo))?;
+        Ok(halo)
+    }
+
     /// Updates a Salt Halo pin's movable world-space coordinates in CRDT.
     pub fn update_halo_pin(
         &self,
@@ -1532,15 +1596,14 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         pin_x: f32,
         pin_y: f32,
     ) -> SaltResult<HaloAnnotation> {
-        let snap = self.get_page_snapshot(page_id)?;
-        let mut halo = snap
-            .halos
-            .into_iter()
-            .find(|h| h.halo_id == halo_id)
-            .ok_or_else(|| SaltError::InvalidInput(format!("Halo {halo_id} not found")))?;
+        let mut pages = self.pages.write();
+        let entry = pages
+            .get_mut(page_id)
+            .ok_or_else(|| SaltError::PageNotFound(page_id.into()))?;
+        let mut halo = find_halo(&entry.doc, halo_id)?;
         halo.pin_x = Some(pin_x);
         halo.pin_y = Some(pin_y);
-        self.upsert_halo(&halo)?;
+        self.write_halo_update(entry, &halo)?;
         Ok(halo)
     }
 
@@ -1582,7 +1645,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         target_doc_id: Option<&str>,
     ) -> SaltResult<String> {
         let snap = self.get_page_snapshot(page_id)?;
-        let mut halo = snap
+        let halo = snap
             .halos
             .into_iter()
             .find(|h| h.halo_id == halo_id)
@@ -1605,10 +1668,23 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
             "builtin.amber_expand" => "[!salt-amber] 琥珀黄 · 概念扩充".to_string(),
             "builtin.glacier_card" => "[!salt-glacier] 冰川蓝 · 提炼闪卡".to_string(),
             "builtin.mineral_ocr" => "[!salt-mineral] 矿石灰 · 笔迹清洗 OCR".to_string(),
+            "builtin.emerald_tutor" => "[!salt-emerald] 翡翠绿 · 苏格拉底诊断".to_string(),
             other => format!("[!salt-amber] Salt Halo ({other})"),
         };
 
-        let formatted_content = if halo.preset_id == "builtin.glacier_card" {
+        let mut formatted_content = if halo.thread.len() > 1 {
+            halo.thread
+                .iter()
+                .map(|turn| {
+                    let label = match turn.role {
+                        HaloTurnRole::User => "**追问**",
+                        HaloTurnRole::Assistant => "**诊断**",
+                    };
+                    format!("{label}\n\n{}", turn.content.trim())
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        } else if halo.preset_id == "builtin.glacier_card" {
             let drafts = parse_flashcard_drafts(&halo.response_markdown);
             if !drafts.is_empty() {
                 drafts
@@ -1631,6 +1707,13 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         } else {
             halo.response_markdown.trim().to_string()
         };
+        if !halo.citations.is_empty() {
+            formatted_content.push_str("\n\n**参考笔记**\n");
+            for citation in &halo.citations {
+                formatted_content
+                    .push_str(&format!("- [[{}|{}]]\n", citation.page_id, citation.title));
+            }
+        }
 
         let quoted_body = formatted_content
             .lines()
@@ -1649,9 +1732,16 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         let doc_id_owned = resolved_doc.doc_id.clone();
         self.update_page_document_body(page_id, &doc_id_owned, &updated_body)?;
 
-        halo.fused = true;
-        halo.collapsed = true;
-        self.upsert_halo(&halo)?;
+        let mut pages = self.pages.write();
+        let entry = pages
+            .get_mut(page_id)
+            .ok_or_else(|| SaltError::PageNotFound(page_id.into()))?;
+        let mut latest = find_halo(&entry.doc, halo_id)?;
+        if latest.thread == halo.thread && latest.response_markdown == halo.response_markdown {
+            latest.fused = true;
+            latest.collapsed = true;
+            self.write_halo_update(entry, &latest)?;
+        }
         Ok(updated_body)
     }
 
@@ -1721,6 +1811,122 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
             .ok_or_else(|| SaltError::InvalidInput(format!("Flashcard {card_id} not found")))?;
         card.archived = true;
         self.upsert_card(&card)?;
+        Ok(())
+    }
+
+    pub fn update_card_hint(
+        &self,
+        page_id: &str,
+        card_id: &str,
+        hint_text: String,
+    ) -> SaltResult<FlashCard> {
+        let mut pages = self.pages.write();
+        let entry = pages
+            .get_mut(page_id)
+            .ok_or_else(|| SaltError::PageNotFound(page_id.into()))?;
+        let mut card = read_cards_from_doc(&entry.doc)
+            .into_iter()
+            .find(|card| card.card_id == card_id)
+            .ok_or_else(|| SaltError::InvalidInput(format!("Flashcard {card_id} not found")))?;
+        card.hint_text = Some(hint_text);
+        self.commit_learning_cards(page_id, entry, std::slice::from_ref(&card))?;
+        Ok(card)
+    }
+
+    pub fn replace_leech_card_with_splits(
+        &self,
+        page_id: &str,
+        original_card_id: &str,
+        drafts: &[FlashcardDraft],
+        misconception_note: Option<String>,
+    ) -> SaltResult<Vec<FlashCard>> {
+        if !(1..=3).contains(&drafts.len())
+            || drafts
+                .iter()
+                .any(|d| d.front.trim().is_empty() || d.back.trim().is_empty())
+        {
+            return Err(SaltError::InvalidInput(
+                "Expected one to three non-empty flashcard drafts".into(),
+            ));
+        }
+        let mut pages = self.pages.write();
+        let entry = pages
+            .get_mut(page_id)
+            .ok_or_else(|| SaltError::PageNotFound(page_id.into()))?;
+        let mut original = read_cards_from_doc(&entry.doc)
+            .into_iter()
+            .find(|card| card.card_id == original_card_id && !card.archived)
+            .ok_or_else(|| {
+                SaltError::InvalidInput(format!("Active flashcard {original_card_id} not found"))
+            })?;
+        let created_at_utc = now_utc_ms();
+        let mut updates: Vec<_> = drafts
+            .iter()
+            .map(|draft| FlashCard {
+                card_id: new_ulid(),
+                page_id: page_id.into(),
+                anchor_halo_id: original.anchor_halo_id.clone(),
+                front: draft.front.clone(),
+                back: draft.back.clone(),
+                created_at_utc,
+                archived: false,
+                card_kind: "atomic_split".into(),
+                hint_text: None,
+                misconception_note: misconception_note.clone(),
+            })
+            .collect();
+        original.archived = true;
+        updates.push(original);
+        self.commit_learning_cards(page_id, entry, &updates)?;
+        updates.pop();
+        Ok(updates)
+    }
+
+    fn commit_learning_cards(
+        &self,
+        page_id: &str,
+        entry: &mut PageEntry,
+        updates: &[FlashCard],
+    ) -> SaltResult<()> {
+        self.commit_learning_edit(page_id, entry, |doc| {
+            let cards = doc.get_map("cards");
+            for card in updates {
+                let encoded =
+                    serde_json::to_string(card).map_err(|e| SaltError::Crdt(e.to_string()))?;
+                cards
+                    .insert(&card.card_id, encoded)
+                    .map_err(|e| SaltError::Crdt(e.to_string()))?;
+            }
+            Ok(())
+        })?;
+        let _ = self.events_tx.send(DocChangeEvent::CardsUpdated {
+            page_id: page_id.into(),
+            cards: read_cards_from_doc(&entry.doc),
+            review_logs: read_review_logs_from_doc(&entry.doc),
+        });
+        Ok(())
+    }
+
+    fn commit_learning_edit(
+        &self,
+        page_id: &str,
+        entry: &mut PageEntry,
+        edit: impl FnOnce(&LoroDoc) -> SaltResult<()>,
+    ) -> SaltResult<()> {
+        // Stage the operations so a failed WAL append leaves the live document untouched.
+        let staged = entry.doc.fork();
+        staged
+            .set_peer_id(entry.doc.peer_id())
+            .map_err(|e| SaltError::Crdt(e.to_string()))?;
+        edit(&staged)?;
+        touch_updated_at(&staged)?;
+        staged.commit();
+        let bytes = staged
+            .export(ExportMode::updates(&entry.doc.oplog_vv()))
+            .map_err(|e| SaltError::Crdt(e.to_string()))?;
+        self.append_wal(page_id, &bytes)?;
+        entry.doc = staged;
+        entry.dirty_since_export = true;
         Ok(())
     }
 
@@ -2267,6 +2473,14 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         })
     }
 
+    pub fn get_page_meta(&self, page_id: &str) -> SaltResult<PageMeta> {
+        let pages = self.pages.read();
+        let entry = pages
+            .get(page_id)
+            .ok_or_else(|| SaltError::PageNotFound(page_id.into()))?;
+        read_meta_from_doc(&entry.doc, page_id)
+    }
+
     pub fn get_all_cards_and_logs(&self) -> (Vec<FlashCard>, Vec<ReviewLog>) {
         let pages = self.pages.read();
         let mut all_cards = Vec::new();
@@ -2769,21 +2983,40 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
     }
 
     fn append_wal(&self, page_id: &str, loro_update: &[u8]) -> SaltResult<()> {
+        let _guard = self.wal_lock.lock();
+        let path = self.paths.wal_path();
         let mut file = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(self.paths.wal_path())
+            .open(&path)
             .map_err(|e| SaltError::Io(format!("WAL open failed: {e}")))?;
 
         let pid_bytes = page_id.as_bytes();
         let pid_len = pid_bytes.len() as u16;
         let data_len = loro_update.len() as u32;
-        file.write_all(&pid_len.to_le_bytes())
+        let original_len = file
+            .metadata()
+            .map_err(|e| SaltError::Io(e.to_string()))?
+            .len();
+        if let Err(error) = file
+            .write_all(&pid_len.to_le_bytes())
             .and_then(|_| file.write_all(pid_bytes))
             .and_then(|_| file.write_all(&data_len.to_le_bytes()))
             .and_then(|_| file.write_all(loro_update))
             .and_then(|_| file.flush())
-            .map_err(|e| SaltError::Io(format!("WAL write failed: {e}")))?;
+        {
+            drop(file);
+            OpenOptions::new()
+                .write(true)
+                .open(path)
+                .and_then(|file| file.set_len(original_len))
+                .map_err(|rollback| {
+                    SaltError::Io(format!(
+                        "WAL write failed: {error}; truncation failed: {rollback}"
+                    ))
+                })?;
+            return Err(SaltError::Io(format!("WAL write failed: {error}")));
+        }
         Ok(())
     }
 
@@ -2842,6 +3075,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         }
         let bytes = fs::read(&wal_path).map_err(|e| SaltError::Io(e.to_string()))?;
         let mut pos = 0usize;
+        let mut complete_len = 0usize;
         let mut pages = self.pages.write();
         let mut root = self.root_doc.write();
         while pos + 2 <= bytes.len() {
@@ -2866,6 +3100,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
             }
             let chunk = &bytes[pos..pos + data_len];
             pos += data_len;
+            complete_len = pos;
 
             if page_id == VAULT_ROOT_DOC_ID {
                 let _ = root.doc.import(chunk);
@@ -2886,6 +3121,15 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
                     entry.dirty_since_export = true;
                 }
             }
+        }
+
+        // Discard an interrupted final frame so subsequent appends remain recoverable.
+        if complete_len < bytes.len() {
+            OpenOptions::new()
+                .write(true)
+                .open(&wal_path)
+                .and_then(|file| file.set_len(complete_len as u64))
+                .map_err(|e| SaltError::Io(format!("WAL recovery failed: {e}")))?;
         }
 
         // Refresh projected markdown filenames for recovered docs (skip deleted tombstones)
@@ -3305,6 +3549,21 @@ fn normalize_ui_prefs(mut prefs: LocalUiPrefs) -> LocalUiPrefs {
         prefs.recent_cards.truncate(20);
     }
     prefs
+}
+
+fn write_halo(doc: &LoroDoc, halo: &HaloAnnotation) -> SaltResult<()> {
+    let encoded = serde_json::to_string(halo).map_err(|e| SaltError::Crdt(e.to_string()))?;
+    doc.get_map("halos")
+        .insert(&halo.halo_id, encoded)
+        .map_err(|e| SaltError::Crdt(e.to_string()))?;
+    Ok(())
+}
+
+fn find_halo(doc: &LoroDoc, halo_id: &str) -> SaltResult<HaloAnnotation> {
+    read_halos_from_doc(doc)
+        .into_iter()
+        .find(|halo| halo.halo_id == halo_id)
+        .ok_or_else(|| SaltError::InvalidInput(format!("Halo {halo_id} not found")))
 }
 
 fn read_halos_from_doc(doc: &LoroDoc) -> Vec<HaloAnnotation> {
@@ -3754,13 +4013,27 @@ fn sanitize_router_config(cfg: &RouterConfig) -> RouterConfig {
     sanitized
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) -> SaltResult<()> {
+fn write_atomic_temp(path: &Path, bytes: &[u8]) -> SaltResult<PathBuf> {
     let unique_tmp = path.with_file_name(format!(
         ".{}.{}.tmp",
         path.file_name().and_then(|s| s.to_str()).unwrap_or("file"),
         new_ulid()
     ));
     fs::write(&unique_tmp, bytes).map_err(|e| SaltError::Io(e.to_string()))?;
+    Ok(unique_tmp)
+}
+
+fn atomic_replace(path: &Path, bytes: &[u8]) -> SaltResult<()> {
+    let unique_tmp = write_atomic_temp(path, bytes)?;
+    if let Err(e) = fs::rename(&unique_tmp, path) {
+        let _ = fs::remove_file(&unique_tmp);
+        return Err(SaltError::Io(e.to_string()));
+    }
+    Ok(())
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> SaltResult<()> {
+    let unique_tmp = write_atomic_temp(path, bytes)?;
     if fs::rename(&unique_tmp, path).is_err() {
         // Windows fallback when destination is briefly scanned or already exists
         let _ = fs::remove_file(&unique_tmp);
@@ -3873,7 +4146,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "known issue: WAL appends after a truncated record are skipped on the next restart"]
     fn review_regression_wal_recovers_edits_made_after_an_interrupted_write() {
         let dir = std::env::temp_dir().join(format!("saltnote_wal_restart_{}", new_ulid()));
         let (page_id, wal) = {
@@ -4090,9 +4362,12 @@ mod tests {
             slice_asset_rel_path: None,
             context_excerpt: String::new(),
             response_markdown: "```json\n[{\"front\":\"$\\\\frac{d}{dx} e^x = ?$\",\"back\":\"$e^x$\"}]\n```".into(),
+            source_is_private: false,
             collapsed: false,
             fused: false,
             created_at_utc: now_utc_ms(),
+            thread: Vec::new(),
+            citations: Vec::new(),
         };
         store.upsert_halo(&glacier).unwrap();
         let body = store.fuse_halo_into_body(&meta.page_id, "h-glacier").unwrap();
@@ -4119,6 +4394,9 @@ mod tests {
             back: "Old A".into(),
             created_at_utc: now_utc_ms(),
             archived: false,
+            card_kind: String::new(),
+            hint_text: None,
+            misconception_note: None,
         };
         store.upsert_card(&card).unwrap();
         let updated = store
@@ -4133,6 +4411,197 @@ mod tests {
         assert!(snap.cards[0].archived);
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn emerald_halo_persists_turns_and_fuses_with_verified_references() {
+        let base = std::env::temp_dir().join(format!("saltnote_emerald_{}", new_ulid()));
+        let vault = VaultStore::open(&base, None).unwrap();
+        let page = vault
+            .create_page("Proof", PageMode::Study, false, vec![], "Base text")
+            .unwrap();
+        let halo: HaloAnnotation = serde_json::from_value(serde_json::json!({
+            "halo_id": "h1", "page_id": page.page_id, "preset_id": "builtin.emerald_tutor",
+            "context_excerpt": "proof", "response_markdown": "", "collapsed": false,
+            "fused": false, "created_at_utc": 1,
+        }))
+        .unwrap();
+        vault.upsert_halo(&halo).unwrap();
+        let citation = salt_types::HaloCitation {
+            page_id: "reference".into(),
+            title: "Limits".into(),
+            heading: "Continuity".into(),
+            excerpt: "Use the definition".into(),
+        };
+        let user = HaloTurn {
+            turn_id: "t1".into(),
+            role: HaloTurnRole::User,
+            content: "Where did I go wrong?".into(),
+            hint_level: 0,
+            citations: vec![],
+            created_at_utc: 1,
+        };
+        let assistant = HaloTurn {
+            turn_id: "t2".into(),
+            role: HaloTurnRole::Assistant,
+            content: "Which limit exists?".into(),
+            hint_level: 1,
+            citations: vec![citation.clone()],
+            created_at_utc: 2,
+        };
+        let first = vault
+            .append_halo_turns(&page.page_id, "h1", Some(user.clone()), assistant.clone())
+            .unwrap();
+        assert_eq!(first.thread, vec![user.clone(), assistant.clone()]);
+        assert_eq!(first.response_markdown, assistant.content);
+        assert_eq!(
+            vault
+                .append_halo_turns(&page.page_id, "h1", Some(user), assistant.clone())
+                .unwrap(),
+            first
+        );
+
+        let next = HaloTurn {
+            turn_id: "t3".into(),
+            content: "Try a one-sided limit.".into(),
+            ..assistant
+        };
+        let updated = vault
+            .append_halo_turns(&page.page_id, "h1", None, next.clone())
+            .unwrap();
+        assert_eq!(updated.thread.len(), 3);
+        assert_eq!(updated.response_markdown, next.content);
+        assert_eq!(updated.citations, vec![citation]);
+        let fused = vault
+            .fuse_halo_into_document(&page.page_id, "h1", None)
+            .unwrap();
+        assert!(fused.starts_with("Base text"));
+        for expected in [
+            "> [!salt-emerald]",
+            "> **追问**",
+            "> **诊断**",
+            "> Where did I go wrong?",
+            "> Which limit exists?",
+            "> Try a one-sided limit.",
+            "> - [[reference|Limits]]",
+        ] {
+            assert!(fused.contains(expected), "{expected} missing in {fused}");
+        }
+        drop(vault);
+        let vault = VaultStore::open(&base, None).unwrap();
+        let reopened = vault.get_page_snapshot(&page.page_id).unwrap();
+        assert!(reopened.halos[0].fused && reopened.halos[0].collapsed);
+        assert_eq!(reopened.halos[0].thread, updated.thread);
+        assert_eq!(reopened.body_markdown, fused);
+        drop(vault);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn split_archives_original_and_preserves_logs_in_one_wal_edit() {
+        let base = std::env::temp_dir().join(format!("saltnote_split_{}", new_ulid()));
+        let vault = VaultStore::open(&base, None).unwrap();
+        let page = vault
+            .create_page("Study", PageMode::Study, false, vec![], "")
+            .unwrap();
+        let original = FlashCard {
+            card_id: "original".into(),
+            page_id: page.page_id.clone(),
+            anchor_halo_id: Some("h1".into()),
+            front: "Compound question".into(),
+            back: "Answer".into(),
+            created_at_utc: 1,
+            archived: false,
+            card_kind: String::new(),
+            hint_text: None,
+            misconception_note: None,
+        };
+        vault.upsert_card(&original).unwrap();
+        let log = ReviewLog {
+            log_id: "l1".into(),
+            card_id: original.card_id.clone(),
+            rating: salt_types::ReviewRating::Again,
+            reviewed_at_utc: 2,
+            duration_ms: 16000,
+            device_id: vault.device_state().device_id,
+        };
+        vault.append_review_log(&page.page_id, &log).unwrap();
+        let hinted = vault
+            .update_card_hint(&page.page_id, &original.card_id, "One concept".into())
+            .unwrap();
+        assert_eq!(
+            hinted,
+            FlashCard {
+                hint_text: Some("One concept".into()),
+                ..original.clone()
+            }
+        );
+        assert!(vault
+            .replace_leech_card_with_splits(&page.page_id, &original.card_id, &[], None)
+            .is_err());
+
+        let drafts = [
+            FlashcardDraft {
+                front: "One".into(),
+                back: "First".into(),
+            },
+            FlashcardDraft {
+                front: "Two".into(),
+                back: "Second".into(),
+            },
+        ];
+        let wal = vault.paths().wal_path();
+        let backup = wal.with_extension("backed-up");
+        fs::rename(&wal, &backup).unwrap();
+        fs::create_dir(&wal).unwrap();
+        assert!(vault
+            .replace_leech_card_with_splits(&page.page_id, &original.card_id, &drafts, None)
+            .is_err());
+        assert_eq!(
+            vault.get_page_snapshot(&page.page_id).unwrap().cards,
+            vec![hinted]
+        );
+        fs::remove_dir(&wal).unwrap();
+        fs::rename(backup, wal).unwrap();
+
+        let mut events = vault.subscribe();
+        let split = vault
+            .replace_leech_card_with_splits(
+                &page.page_id,
+                &original.card_id,
+                &drafts,
+                Some("Confused the two concepts".into()),
+            )
+            .unwrap();
+        assert_eq!(split.len(), 2);
+        assert!(split
+            .iter()
+            .all(|card| card.anchor_halo_id == original.anchor_halo_id
+                && card.card_kind == "atomic_split"
+                && card.misconception_note.is_some()
+                && !card.archived));
+        let DocChangeEvent::CardsUpdated {
+            cards, review_logs, ..
+        } = events.try_recv().unwrap()
+        else {
+            panic!("expected cards update");
+        };
+        assert_eq!(cards.len(), 3);
+        assert_eq!(review_logs, vec![log.clone()]);
+        assert!(cards
+            .iter()
+            .any(|card| card.card_id == original.card_id && card.archived));
+        assert!(vault
+            .replace_leech_card_with_splits(&page.page_id, &original.card_id, &drafts, None)
+            .is_err());
+        drop(vault);
+
+        let vault = VaultStore::open(&base, None).unwrap();
+        let (recovered, logs) = vault.get_all_cards_and_logs();
+        assert_eq!(recovered, cards);
+        assert_eq!(logs, vec![log]);
+        drop(vault);
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
@@ -4154,6 +4623,24 @@ mod tests {
             .find(|p| p.preset_id == "builtin.mineral_ocr")
             .unwrap();
         assert!(ocr.system_prompt.contains("verbatim OCR transcriber"));
+        assert_eq!(
+            migrated
+                .iter()
+                .find(|p| p.preset_id == "builtin.amber_expand")
+                .unwrap()
+                .name,
+            "Amber"
+        );
+        assert!(migrated
+            .iter()
+            .any(|p| p.preset_id == "builtin.emerald_tutor"));
+        assert!(migrated
+            .iter()
+            .any(|p| p.preset_id == "builtin.glacier_card"));
+        let persisted: Vec<HaloPreset> =
+            serde_json::from_slice(&fs::read(store.paths().halo_presets_path()).unwrap()).unwrap();
+        assert_eq!(persisted, migrated);
+        assert_eq!(store.load_halo_presets().unwrap(), migrated);
 
         let meta = store
             .create_page("Canvas Page", PageMode::Journal, false, vec![], "")
@@ -4177,9 +4664,12 @@ mod tests {
             slice_asset_rel_path: None,
             context_excerpt: String::new(),
             response_markdown: "Done".into(),
+            source_is_private: false,
             collapsed: false,
             fused: false,
             created_at_utc: now_utc_ms(),
+            thread: Vec::new(),
+            citations: Vec::new(),
         };
         store.upsert_halo(&halo).unwrap();
         let moved = store.update_halo_pin(&meta.page_id, "h1", 240.5, 165.0).unwrap();
@@ -4612,9 +5102,12 @@ mod tests {
             slice_asset_rel_path: None,
             context_excerpt: "解法修正".into(),
             response_markdown: "补充分步解析".into(),
+            source_is_private: false,
             collapsed: false,
             fused: false,
             created_at_utc: now_utc_ms(),
+            thread: Vec::new(),
+            citations: Vec::new(),
         };
         store.upsert_halo(&halo).unwrap();
         let fused_d2 = store

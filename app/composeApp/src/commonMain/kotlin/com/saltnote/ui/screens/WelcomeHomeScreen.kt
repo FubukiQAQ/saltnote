@@ -82,6 +82,7 @@ import com.saltnote.ui.components.SaltKeycapHint
 import com.saltnote.ui.components.SaltRichInlineText
 import com.saltnote.ui.components.SaltSectionHeader
 import com.saltnote.ui.components.SaltTonalSection
+import com.saltnote.ui.components.MasteryRadarSection
 import com.saltnote.ui.i18n.LocalSaltStrings
 import com.saltnote.ui.platform.currentHourOfDay
 import com.saltnote.ui.platform.formatUtcTimestamp
@@ -256,6 +257,12 @@ fun WelcomeHomeScreen(
                                 onStartReview = startMicroReview,
                                 onViewAll = { state.selectedTab = NavTab.Review },
                             )
+                            MasteryRadarSection(
+                                state = state,
+                                compactMode = false,
+                                onStartFocusedReview = state::startFocusedMicroReview,
+                                onOpenBriefing = state::startWeaknessBriefing,
+                            )
                         }
                     }
                 } else {
@@ -269,6 +276,12 @@ fun WelcomeHomeScreen(
                         maxItems = 5,
                         onStartReview = startMicroReview,
                         onViewAll = { state.selectedTab = NavTab.Review },
+                    )
+                    MasteryRadarSection(
+                        state = state,
+                        compactMode = false,
+                        onStartFocusedReview = state::startFocusedMicroReview,
+                        onOpenBriefing = state::startWeaknessBriefing,
                     )
                     NewInboxDashboardSection(
                         state = state,
@@ -353,6 +366,15 @@ fun WelcomeHomeScreen(
                 MicroReviewEntryCard(
                     state = state,
                     onStartReview = startMicroReview,
+                )
+            }
+
+            item(key = "mobile-mastery-radar") {
+                MasteryRadarSection(
+                    state = state,
+                    compactMode = true,
+                    onStartFocusedReview = state::startFocusedMicroReview,
+                    onOpenBriefing = state::startWeaknessBriefing,
                 )
             }
 

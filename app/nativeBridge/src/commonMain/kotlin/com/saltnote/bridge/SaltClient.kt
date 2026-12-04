@@ -169,6 +169,23 @@ interface SaltNoteClient {
         listener: HaloStreamListener,
     ): CancelHandle
 
+    fun replyHaloThread(
+        pageId: String,
+        haloId: String,
+        userMessage: String,
+        quickAction: String? = null,
+        providerId: String? = null,
+        outputLanguageHint: String? = null,
+        listener: HaloStreamListener,
+    ): CancelHandle
+
+    fun crystallizeHaloMisconceptionCards(
+        pageId: String,
+        haloId: String,
+        providerId: String? = null,
+        outputLanguageHint: String? = null,
+    ): List<FlashcardDraftDto>
+
     fun updateHaloPin(pageId: String, haloId: String, pinX: Float, pinY: Float): HaloAnnotationDto
 
     fun fuseHaloIntoBody(pageId: String, haloId: String): String
@@ -182,12 +199,72 @@ interface SaltNoteClient {
     fun testProviderConnection(providerId: String): ConnectivityTestResultDto
 
     fun searchNotes(query: String, limit: Int = 30): List<SearchHitDto>
+    fun getRelatedNotes(pageId: String, limit: Int = 3): List<RelatedNoteSparkDto>
+    fun getLearningInsights(): LearningInsightsSummaryDto
+
+    fun streamWeaknessBriefing(
+        scopeType: String,
+        scopeKey: String,
+        providerId: String? = null,
+        outputLanguageHint: String? = null,
+        listener: HaloStreamListener,
+    ): CancelHandle
+
+    fun syncVaultEmbeddings(providerId: String? = null): EmbeddingSyncReportDto
+
     fun createFlashcard(
         pageId: String,
         anchorHaloId: String?,
         front: String,
         back: String,
     ): FlashCardDto
+
+    fun createEnrichedFlashcard(
+        pageId: String,
+        anchorHaloId: String?,
+        front: String,
+        back: String,
+        cardKind: String = "standard",
+        hintText: String? = null,
+        misconceptionNote: String? = null,
+    ): FlashCardDto
+
+    fun requestCardHint(
+        pageId: String,
+        cardId: String,
+        forceRefresh: Boolean = false,
+        providerId: String? = null,
+        outputLanguageHint: String? = null,
+    ): CardHintResultDto
+
+    fun evaluateFeynmanAnswer(
+        pageId: String,
+        cardId: String,
+        userExplanation: String,
+        providerId: String? = null,
+        outputLanguageHint: String? = null,
+    ): FeynmanEvaluationDto
+
+    fun generateTransferQuiz(
+        pageId: String,
+        cardId: String,
+        providerId: String? = null,
+        outputLanguageHint: String? = null,
+    ): TransferQuizItemDto
+
+    fun proposeLeechRemediation(
+        pageId: String,
+        cardId: String,
+        providerId: String? = null,
+        outputLanguageHint: String? = null,
+    ): LeechSplitProposalDto
+
+    fun applyLeechSplit(
+        pageId: String,
+        originalCardId: String,
+        drafts: List<FlashcardDraftDto>,
+        misconceptionNote: String? = null,
+    ): List<FlashCardDto>
 
     fun updateFlashcard(
         pageId: String,
@@ -239,10 +316,20 @@ interface SaltNoteClient {
     fun consumeInboxIntoPage(inboxId: String, targetPageId: String, targetBlockId: String)
     fun setInboxItemPrivate(inboxId: String, isPrivate: Boolean): InboxItemViewDto
     fun deleteInboxItem(inboxId: String)
+    fun suggestInboxTargetPage(inboxId: String): InboxPageSuggestionDto?
+
     suspend fun buildMicroReviewSession(
         budgetSeconds: Int = 300,
         energyLevel: Int = 2,
         rescueMode: Boolean = true,
+    ): MicroSessionPlanDto
+
+    suspend fun buildFocusedMicroReviewSession(
+        budgetSeconds: Int = 300,
+        energyLevel: Int = 2,
+        rescueMode: Boolean = true,
+        focusPageId: String? = null,
+        focusTag: String? = null,
     ): MicroSessionPlanDto
 
     fun redactLogText(raw: String): String

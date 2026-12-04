@@ -2,14 +2,16 @@ use fsrs::{MemoryState, DEFAULT_PARAMETERS, FSRS};
 use parking_lot::Mutex;
 use rusqlite::{params, Connection};
 use salt_canvas::extract_markdown_context;
-use salt_crdt::{DocChangeEvent, VaultStore};
+use salt_crdt::{combine_documents_for_search, DocChangeEvent, VaultStore, MAIN_DOC_ID};
 use salt_types::{
-    new_ulid, now_utc_ms, FlashCard, FsrsCardState, MicroSessionPlan, PageMeta, PageSnapshot,
-    ReviewCardView, ReviewLog, ReviewRating, SaltError, SaltResult, SearchHit,
+    decode_page_tags, encode_page_tags, new_ulid, now_utc_ms, sha256_hex, FlashCard, FsrsCardState,
+    GroundingChunk, InboxPageSuggestion, LearningInsightsSummary, MicroSessionPlan, PageMeta,
+    PageSnapshot, RelatedNoteSpark, ReviewCardView, ReviewLog, ReviewRating, SaltError, SaltResult,
+    SearchHit, TopicMasteryStat,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 /// Deduplication window for concurrent cross-device reviews of the same card (15 minutes).
 pub const CROSS_DEVICE_DEDUP_WINDOW_MS: i64 = 15 * 60 * 1000;
@@ -20,6 +22,7 @@ const DESIRED_RETENTION: f32 = 0.9;
 /// Completely rebuildable from CRDT truth; hardcoded ignored by sync.
 pub struct IntelEngine {
     conn: Mutex<Connection>,
+    vault: Mutex<Option<Weak<VaultStore>>>,
 }
 
 impl IntelEngine {
@@ -27,19 +30,22 @@ impl IntelEngine {
         if let Some(parent) = sqlite_path.as_ref().parent() {
             std::fs::create_dir_all(parent).map_err(|e| SaltError::Io(e.to_string()))?;
         }
-        let conn = Connection::open(sqlite_path)
+        let mut conn = Connection::open(sqlite_path)
             .map_err(|e| SaltError::Database(format!("Failed to open index.sqlite: {e}")))?;
 
-        conn.execute_batch(
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
+            .map_err(db_error)?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        tx.execute_batch(
             r#"
-            PRAGMA journal_mode = WAL;
-            PRAGMA synchronous = NORMAL;
-
             CREATE TABLE IF NOT EXISTS pages_meta (
                 page_id TEXT PRIMARY KEY,
                 title TEXT NOT NULL,
                 is_private INTEGER NOT NULL DEFAULT 0,
-                updated_at_utc INTEGER NOT NULL
+                updated_at_utc INTEGER NOT NULL,
+                tags_json TEXT NOT NULL DEFAULT '[]'
             );
 
             CREATE VIRTUAL TABLE IF NOT EXISTS pages_fts USING fts5(
@@ -66,33 +72,83 @@ impl IntelEngine {
                 archived INTEGER NOT NULL DEFAULT 0
             );
             CREATE INDEX IF NOT EXISTS idx_fsrs_due ON fsrs_card_state(due_at_utc);
+
+            CREATE TABLE IF NOT EXISTS page_chunks (
+                chunk_id TEXT PRIMARY KEY,
+                page_id TEXT NOT NULL,
+                doc_id TEXT NOT NULL,
+                heading TEXT NOT NULL,
+                body_raw TEXT NOT NULL,
+                char_offset INTEGER NOT NULL,
+                content_hash TEXT NOT NULL,
+                updated_at_utc INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_chunks_page ON page_chunks(page_id);
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
+                chunk_id UNINDEXED,
+                page_id UNINDEXED,
+                heading_tokens,
+                body_tokens,
+                tokenize = 'unicode61'
+            );
+
+            CREATE TABLE IF NOT EXISTS chunk_embeddings (
+                chunk_id TEXT NOT NULL,
+                model_id TEXT NOT NULL,
+                dims INTEGER NOT NULL,
+                vector_blob BLOB NOT NULL,
+                content_hash TEXT NOT NULL,
+                PRIMARY KEY (chunk_id, model_id)
+            );
             "#,
         )
         .map_err(|e| SaltError::Database(format!("Schema init failed: {e}")))?;
+        let column_names = {
+            let mut stmt = tx
+                .prepare("PRAGMA table_info(pages_meta)")
+                .map_err(db_error)?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .map_err(db_error)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(db_error)?
+        };
+        if !column_names.iter().any(|column| column == "tags_json") {
+            tx.execute_batch(
+                "ALTER TABLE pages_meta ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'",
+            )
+            .map_err(db_error)?;
+        }
+        tx.commit().map_err(db_error)?;
 
         Ok(Self {
             conn: Mutex::new(conn),
+            vault: Mutex::new(None),
         })
     }
 
     /// Rebuilds the entire local FTS5 index and FSRS derived state from `VaultStore`.
     pub fn rebuild_from_vault(&self, vault: &VaultStore) -> SaltResult<()> {
         {
-            let conn = self.conn.lock();
-            conn.execute_batch(
-                "DELETE FROM pages_meta; DELETE FROM pages_fts; DELETE FROM fsrs_card_state;",
+            let mut conn = self.conn.lock();
+            let tx = conn.transaction().map_err(db_error)?;
+            tx.execute_batch(
+                "DELETE FROM pages_meta; DELETE FROM pages_fts;
+                DELETE FROM page_chunks; DELETE FROM chunks_fts; DELETE FROM fsrs_card_state;",
             )
-            .map_err(|e| SaltError::Database(e.to_string()))?;
-        }
-        for summary in vault.list_pages() {
-            if let Ok(snap) = vault.get_page_snapshot(&summary.meta.page_id) {
-                let search_body = if snap.documents.is_empty() {
-                    snap.body_markdown.clone()
-                } else {
-                    salt_crdt::combine_documents_for_search(&snap.documents)
-                };
-                self.index_page(&snap.meta, &search_body)?;
+            .map_err(db_error)?;
+            for snap in vault
+                .list_pages()
+                .into_iter()
+                .filter_map(|page| vault.get_page_snapshot(&page.meta.page_id).ok())
+                .filter(|snap| !snap.meta.is_deleted)
+            {
+                let (body, chunks) = snapshot_index_content(&snap);
+                write_page_index(&tx, &snap.meta, &body, &chunks)?;
             }
+            prune_embeddings(&tx)?;
+            tx.commit().map_err(db_error)?;
         }
         let (cards, logs) = vault.get_all_cards_and_logs();
         self.replay_and_store_fsrs(&cards, &logs)?;
@@ -101,32 +157,33 @@ impl IntelEngine {
 
     /// Removes a deleted page from FTS5 search index and removes its flashcards from FSRS state.
     pub fn remove_page(&self, page_id: &str) -> SaltResult<()> {
-        let conn = self.conn.lock();
-        conn.execute("DELETE FROM pages_meta WHERE page_id = ?1", params![page_id])
-            .map_err(|e| SaltError::Database(e.to_string()))?;
-        conn.execute("DELETE FROM pages_fts WHERE page_id = ?1", params![page_id])
-            .map_err(|e| SaltError::Database(e.to_string()))?;
-        conn.execute(
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction().map_err(db_error)?;
+        for sql in [
+            "DELETE FROM pages_meta WHERE page_id = ?1",
+            "DELETE FROM pages_fts WHERE page_id = ?1",
             "DELETE FROM fsrs_card_state WHERE page_id = ?1",
-            params![page_id],
-        )
-        .map_err(|e| SaltError::Database(e.to_string()))?;
-        Ok(())
+            "DELETE FROM page_chunks WHERE page_id = ?1",
+            "DELETE FROM chunks_fts WHERE page_id = ?1",
+        ] {
+            tx.execute(sql, [page_id]).map_err(db_error)?;
+        }
+        prune_embeddings(&tx)?;
+        tx.commit().map_err(db_error)
     }
 
     /// Subscribes to `salt-crdt` `DocChangeEvent` broadcast in a background Tokio task.
     pub fn spawn_background_listener(self: &Arc<Self>, vault: Arc<VaultStore>) {
+        *self.vault.lock() = Some(Arc::downgrade(&vault));
         let engine = Arc::clone(self);
         let mut rx = vault.subscribe();
         tokio::spawn(async move {
             loop {
                 match rx.recv().await {
-                    Ok(DocChangeEvent::PageUpdated {
-                        meta,
-                        body_markdown,
-                        ..
-                    }) => {
-                        let _ = engine.index_page(&meta, &body_markdown);
+                    Ok(DocChangeEvent::PageUpdated { page_id, .. }) => {
+                        if let Ok(snap) = vault.get_page_snapshot(&page_id) {
+                            let _ = engine.index_page_snapshot(&snap);
+                        }
                     }
                     Ok(DocChangeEvent::PageDeleted { page_id }) => {
                         let _ = engine.remove_page(&page_id);
@@ -153,35 +210,38 @@ impl IntelEngine {
     // ------------------------------------------------------------------------
 
     pub fn index_page(&self, meta: &PageMeta, body_markdown: &str) -> SaltResult<()> {
-        let tags_joined = meta.tags.join(" ");
-        let tokenized_title = tokenize_cjk_and_latin(&format!("{} {}", meta.title, tags_joined));
-        let tokenized_body = tokenize_cjk_and_latin(body_markdown);
+        let chunks = split_markdown_into_chunks(MAIN_DOC_ID, &meta.title, body_markdown);
+        self.replace_page_index(meta, body_markdown, &chunks)
+    }
 
-        let conn = self.conn.lock();
-        conn.execute(
-            "INSERT INTO pages_meta (page_id, title, is_private, updated_at_utc)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(page_id) DO UPDATE SET
-               title = excluded.title,
-               is_private = excluded.is_private,
-               updated_at_utc = excluded.updated_at_utc",
-            params![
-                meta.page_id,
-                meta.title,
-                if meta.is_private { 1 } else { 0 },
-                meta.updated_at_utc
-            ],
-        )
-        .map_err(|e| SaltError::Database(e.to_string()))?;
+    pub fn index_page_snapshot(&self, snap: &PageSnapshot) -> SaltResult<()> {
+        let (body, chunks) = snapshot_index_content(snap);
+        self.replace_page_index(&snap.meta, &body, &chunks)
+    }
 
-        conn.execute("DELETE FROM pages_fts WHERE page_id = ?1", params![meta.page_id])
-            .map_err(|e| SaltError::Database(e.to_string()))?;
-        conn.execute(
-            "INSERT INTO pages_fts (page_id, title, body_raw, body_tokens) VALUES (?1, ?2, ?3, ?4)",
-            params![meta.page_id, tokenized_title, body_markdown, tokenized_body],
+    fn replace_page_index(
+        &self,
+        meta: &PageMeta,
+        body: &str,
+        chunks: &[ChunkRecord],
+    ) -> SaltResult<()> {
+        if meta.is_deleted {
+            return self.remove_page(&meta.page_id);
+        }
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction().map_err(db_error)?;
+        tx.execute("DELETE FROM pages_fts WHERE page_id = ?1", [&meta.page_id])
+            .map_err(db_error)?;
+        tx.execute("DELETE FROM chunks_fts WHERE page_id = ?1", [&meta.page_id])
+            .map_err(db_error)?;
+        tx.execute(
+            "DELETE FROM page_chunks WHERE page_id = ?1",
+            [&meta.page_id],
         )
-        .map_err(|e| SaltError::Database(e.to_string()))?;
-        Ok(())
+        .map_err(db_error)?;
+        write_page_index(&tx, meta, body, chunks)?;
+        prune_embeddings(&tx)?;
+        tx.commit().map_err(db_error)
     }
 
     pub fn search(&self, query: &str, limit: usize) -> SaltResult<Vec<SearchHit>> {
@@ -272,6 +332,355 @@ impl IntelEngine {
         }
 
         Ok(hits)
+    }
+
+    pub fn upsert_chunk_embedding(
+        &self,
+        chunk_id: &str,
+        model_id: &str,
+        content_hash: &str,
+        vector: &[f32],
+    ) -> SaltResult<()> {
+        if model_id.trim().is_empty() || vector.is_empty() || vector.iter().any(|v| !v.is_finite())
+        {
+            return Err(SaltError::InvalidInput(
+                "Embedding requires a model and finite vector".into(),
+            ));
+        }
+        let inserted = self
+            .conn
+            .lock()
+            .execute(
+                "INSERT INTO chunk_embeddings (chunk_id, model_id, dims, vector_blob, content_hash)
+             SELECT chunk_id, ?2, ?3, ?4, content_hash FROM page_chunks
+             WHERE chunk_id = ?1 AND content_hash = ?5
+             ON CONFLICT(chunk_id, model_id) DO UPDATE SET dims = excluded.dims,
+               vector_blob = excluded.vector_blob, content_hash = excluded.content_hash",
+                params![
+                    chunk_id,
+                    model_id,
+                    vector.len() as i64,
+                    encode_embedding(vector),
+                    content_hash
+                ],
+            )
+            .map_err(db_error)?;
+        if inserted == 0 {
+            return Err(SaltError::InvalidInput(format!(
+                "Chunk {chunk_id} changed or was removed"
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn list_chunks_needing_embedding(
+        &self,
+        model_id: &str,
+        allow_private: bool,
+        limit: usize,
+    ) -> SaltResult<Vec<(String, String, String)>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT c.chunk_id, c.heading, c.body_raw, c.content_hash, c.page_id
+             FROM page_chunks c JOIN pages_meta ON pages_meta.page_id = c.page_id
+             LEFT JOIN chunk_embeddings e ON e.chunk_id = c.chunk_id AND e.model_id = ?1
+             WHERE (e.chunk_id IS NULL OR e.content_hash <> c.content_hash) {}
+             ORDER BY c.updated_at_utc DESC, c.chunk_id LIMIT ?2",
+                private_page_filter(allow_private),
+            ))
+            .map_err(db_error)?;
+        let rows = stmt
+            .query_map(params![model_id, sql_limit(limit)], |row| {
+                let heading: String = row.get(1)?;
+                let body: String = row.get(2)?;
+                let text = if heading.is_empty() || heading == body {
+                    body
+                } else {
+                    format!("{heading}\n\n{body}")
+                };
+                Ok((row.get(0)?, text, row.get(3)?, row.get::<_, String>(4)?))
+            })
+            .map_err(db_error)?;
+        let candidates = rows
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(db_error)?;
+        drop(stmt);
+        drop(conn);
+        let vault = self.vault.lock().as_ref().and_then(Weak::upgrade);
+        Ok(candidates
+            .into_iter()
+            .filter_map(|(id, text, hash, page_id)| {
+                (allow_private || still_public(vault.as_deref(), &page_id))
+                    .then_some((id, text, hash))
+            })
+            .collect())
+    }
+
+    pub fn query_grounding_chunks(
+        &self,
+        query_text: &str,
+        exclude_page_id: Option<&str>,
+        allow_private: bool,
+        query_embedding: Option<(&str, &[f32])>,
+        top_k: usize,
+        max_total_chars: usize,
+    ) -> SaltResult<Vec<GroundingChunk>> {
+        if top_k == 0 || max_total_chars == 0 {
+            return Ok(Vec::new());
+        }
+        let terms = learning_query_terms(query_text);
+        let conn = self.conn.lock();
+        let pool_size = top_k.saturating_mul(4);
+        let mut ranked = HashMap::new();
+        if !terms.is_empty() {
+            let quoted: Vec<_> = terms.iter().map(|term| fts_term(term)).collect();
+            let mut lexical = grounding_fts(
+                &conn,
+                &quoted.join(" AND "),
+                exclude_page_id,
+                allow_private,
+                pool_size,
+            )?;
+            if lexical.len() < top_k && quoted.len() > 1 {
+                let mut seen: HashSet<_> =
+                    lexical.iter().map(|chunk| chunk.chunk_id.clone()).collect();
+                let fallback = grounding_fts(
+                    &conn,
+                    &quoted[..quoted.len().min(8)].join(" OR "),
+                    exclude_page_id,
+                    allow_private,
+                    pool_size,
+                )?;
+                lexical.extend(
+                    fallback
+                        .into_iter()
+                        .filter(|chunk| seen.insert(chunk.chunk_id.clone())),
+                );
+            }
+            add_grounding_ranks(&mut ranked, lexical.into_iter().take(pool_size));
+        }
+        if let Some((model_id, query)) = query_embedding
+            .filter(|(_, vector)| !vector.is_empty() && vector.iter().all(|v| v.is_finite()))
+        {
+            let semantic =
+                grounding_vectors(&conn, model_id, query, exclude_page_id, allow_private)?;
+            add_grounding_ranks(&mut ranked, semantic.into_iter().take(pool_size));
+        }
+        drop(conn);
+
+        let vault = self.vault.lock().as_ref().and_then(Weak::upgrade);
+        let mut page_privacy = HashMap::new();
+        let mut ranked: Vec<_> = ranked
+            .into_values()
+            .filter_map(|mut chunk| {
+                if let Some(vault) = &vault {
+                    let privacy = page_privacy
+                        .entry(chunk.page_id.clone())
+                        .or_insert_with(|| {
+                            vault
+                                .get_page_meta(&chunk.page_id)
+                                .ok()
+                                .filter(|meta| !meta.is_deleted)
+                                .map(|meta| meta.is_private)
+                        });
+                    chunk.is_private |= (*privacy)?;
+                }
+                (allow_private || !chunk.is_private).then_some(chunk)
+            })
+            .collect();
+        ranked.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| a.chunk_id.cmp(&b.chunk_id))
+        });
+        let mut remaining = max_total_chars;
+        let mut result = Vec::new();
+        for mut chunk in ranked.into_iter().take(top_k) {
+            if remaining == 0 {
+                break;
+            }
+            chunk.excerpt = chunk.excerpt.chars().take(remaining).collect();
+            remaining -= chunk.excerpt.chars().count();
+            result.push(chunk);
+        }
+        Ok(result)
+    }
+
+    pub fn find_related_notes(
+        &self,
+        vault: &VaultStore,
+        page_id: &str,
+        limit: usize,
+    ) -> SaltResult<Vec<RelatedNoteSpark>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let snap = vault.get_page_snapshot(page_id)?;
+        if snap.meta.is_deleted {
+            return Err(SaltError::PageNotFound(page_id.into()));
+        }
+        let (_, chunks) = snapshot_index_content(&snap);
+        let mut keywords = format!("{} {}", snap.meta.title, snap.meta.tags.join(" "));
+        for chunk in chunks.iter().take(12) {
+            keywords.push(' ');
+            keywords.push_str(&chunk.heading);
+            keywords.push(' ');
+            keywords.extend(chunk.body_raw.chars().take(140));
+        }
+        let pool_size = limit.saturating_mul(12).max(48);
+        let matches = self.query_grounding_chunks(
+            &keywords,
+            Some(page_id),
+            true,
+            None,
+            pool_size,
+            pool_size.saturating_mul(350),
+        )?;
+        let mut best_chunks = HashMap::new();
+        for chunk in matches {
+            best_chunks.entry(chunk.page_id.clone()).or_insert(chunk);
+        }
+        let source_tags = tag_keys(&snap.meta.tags);
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT p.page_id, p.title, p.tags_json, COALESCE(d.due_count, 0)
+             FROM pages_meta p LEFT JOIN (
+                 SELECT page_id, COUNT(*) AS due_count FROM fsrs_card_state
+                 WHERE archived = 0 AND due_at_utc <= ?2 GROUP BY page_id
+             ) d ON d.page_id = p.page_id
+             WHERE p.page_id <> ?1",
+            )
+            .map_err(db_error)?;
+        let rows = stmt
+            .query_map(params![page_id, now_utc_ms()], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, u32>(3)?,
+                ))
+            })
+            .map_err(db_error)?;
+        let mut sparks = Vec::new();
+        for row in rows {
+            let (page_id, title, tags_json, due_card_count) = row.map_err(db_error)?;
+            let tags = decode_page_tags(&tags_json)?;
+            let target_tags = tag_keys(&tags);
+            let mut shared_tags: Vec<_> = source_tags.intersection(&target_tags).cloned().collect();
+            shared_tags.sort();
+            let lexical_match = best_chunks.get(&page_id);
+            if shared_tags.is_empty() && lexical_match.is_none() {
+                continue;
+            }
+            let jaccard =
+                shared_tags.len() as f64 / source_tags.union(&target_tags).count().max(1) as f64;
+            let score = jaccard + lexical_match.map_or(0.0, |chunk| 30.0 * chunk.score);
+            let reason = if !shared_tags.is_empty() {
+                format!("Shared tags: {}", shared_tags.join(", "))
+            } else if let Some(chunk) = lexical_match.filter(|chunk| !chunk.heading.is_empty()) {
+                format!("Matching concepts in {}", chunk.heading)
+            } else {
+                "Matching concepts".into()
+            };
+            sparks.push(RelatedNoteSpark {
+                page_id,
+                title,
+                reason,
+                shared_tags,
+                due_card_count,
+                score,
+            });
+        }
+        sparks.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| a.page_id.cmp(&b.page_id))
+        });
+        sparks.truncate(limit);
+        Ok(sparks)
+    }
+
+    pub fn suggest_target_page_for_text(
+        &self,
+        text: &str,
+        include_private: bool,
+    ) -> SaltResult<Option<InboxPageSuggestion>> {
+        let terms = learning_query_terms(text);
+        if terms.is_empty() {
+            return Ok(None);
+        }
+        let fts_query = terms
+            .iter()
+            .map(|t| format!("\"{t}\""))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare(&format!(
+            "SELECT pages_meta.page_id, pages_meta.title, pages_fts.title, pages_fts.body_tokens
+             FROM pages_fts JOIN pages_meta ON pages_meta.page_id = pages_fts.page_id
+             WHERE pages_fts MATCH ?1 {}
+             ORDER BY bm25(pages_fts, 0.0, 2.0, 0.0, 1.0), pages_meta.page_id LIMIT 24",
+             private_page_filter(include_private),
+        ))
+            .map_err(db_error)?;
+        let rows = stmt
+            .query_map([fts_query], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })
+            .map_err(db_error)?;
+        let candidates = rows
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(db_error)?;
+        drop(stmt);
+        drop(conn);
+        let vault = self.vault.lock().as_ref().and_then(Weak::upgrade);
+        let mut best: Option<InboxPageSuggestion> = None;
+        for (page_id, title, title_tokens, body_tokens) in candidates {
+            if !include_private && !still_public(vault.as_deref(), &page_id) {
+                continue;
+            }
+            let in_title: HashSet<_> = title_tokens.split_whitespace().collect();
+            let in_body: HashSet<_> = body_tokens.split_whitespace().collect();
+            let mut matched = Vec::new();
+            let mut weight = 0;
+            for term in &terms {
+                if in_title.contains(term.as_str()) {
+                    weight += 2;
+                } else if in_body.contains(term.as_str()) {
+                    weight += 1;
+                } else {
+                    continue;
+                }
+                matched.push(term.as_str());
+            }
+            // Require a title/tag hit, two body hits, or one uncommon-looking body term.
+            if weight < 2
+                && !matched
+                    .iter()
+                    .any(|term| term.chars().count() >= 5 || term.chars().all(is_cjk))
+            {
+                continue;
+            }
+            let score = weight as f64 / (2 * terms.len()) as f64;
+            if best.as_ref().is_none_or(|prev| score > prev.score) {
+                matched.truncate(3);
+                best = Some(InboxPageSuggestion {
+                    page_id,
+                    title,
+                    score,
+                    reason: format!("Matches {}", matched.join(", ")),
+                });
+            }
+        }
+        Ok(best)
     }
 
     // ------------------------------------------------------------------------
@@ -378,6 +787,102 @@ impl IntelEngine {
         Self::collect_cards(stmt.query_map([], Self::map_card_row))
     }
 
+    pub fn compute_learning_insights(
+        &self,
+        vault: &VaultStore,
+        as_of_utc_ms: Option<i64>,
+    ) -> SaltResult<LearningInsightsSummary> {
+        let now = as_of_utc_ms.unwrap_or_else(now_utc_ms);
+        let cards = self.list_all_cards()?;
+        let pages: HashMap<_, _> = vault
+            .list_pages()
+            .into_iter()
+            .map(|page| (page.meta.page_id.clone(), page.meta))
+            .collect();
+        let (_, logs) = vault.get_all_cards_and_logs();
+        let mut logs_by_card: HashMap<_, Vec<_>> = HashMap::new();
+        for log in logs.iter().filter(|log| log.reviewed_at_utc <= now) {
+            logs_by_card
+                .entry(log.card_id.as_str())
+                .or_default()
+                .push(log);
+        }
+        let week_ago = now.saturating_sub(7 * MS_PER_DAY as i64);
+        let recent_reviews: usize = logs_by_card
+            .into_values()
+            .map(|logs| {
+                effective_review_logs(&logs)
+                    .iter()
+                    .filter(|log| log.reviewed_at_utc >= week_ago)
+                    .count()
+            })
+            .sum();
+        let mut summary = LearningInsightsSummary {
+            total_cards: cards.len() as u32,
+            due_count: 0,
+            leech_count: 0,
+            critical_rescue_count: 0,
+            reviewed_last_7d: recent_reviews as u32,
+            avg_retrievability: 0.0,
+            weakest_pages: Vec::new(),
+            weakest_tags: Vec::new(),
+            leech_cards: Vec::new(),
+        };
+        let mut page_stats = HashMap::new();
+        let mut tag_stats = HashMap::new();
+        let mut leeches = Vec::new();
+        let mut reviewed_count = 0;
+        for card in cards {
+            let reviewed = card.last_review_utc.is_some();
+            let retrievability = compute_retrievability(card.stability, card.last_review_utc, now);
+            let critical = reviewed && (0.70..=0.90).contains(&retrievability);
+            let leech = is_leech_card(card.reps, card.lapses, card.difficulty);
+            let due = card.due_at_utc <= now;
+            summary.due_count += u32::from(due);
+            summary.leech_count += u32::from(leech);
+            summary.critical_rescue_count += u32::from(critical);
+            if reviewed {
+                reviewed_count += 1;
+                summary.avg_retrievability += retrievability;
+            }
+            if let Some(page) = pages.get(&card.page_id) {
+                let page_stat = page_stats.entry(page.page_id.clone()).or_insert_with(|| {
+                    TopicAccumulator::new(&page.page_id, &page.title, Some(&page.page_id))
+                });
+                page_stat.record(&card, retrievability, due, leech, critical);
+                for tag in tag_keys(&page.tags) {
+                    let tag_stat = tag_stats
+                        .entry(tag.clone())
+                        .or_insert_with(|| TopicAccumulator::new(&tag, &tag, None));
+                    tag_stat.record(&card, retrievability, due, leech, critical);
+                }
+            }
+            if leech {
+                leeches.push((card, retrievability));
+            }
+        }
+        summary.avg_retrievability /= f64::from(reviewed_count.max(1));
+        summary.weakest_pages = weakest_topics(page_stats);
+        summary.weakest_tags = weakest_topics(tag_stats);
+        leeches.sort_by(|(a, ra), (b, rb)| {
+            b.lapses
+                .cmp(&a.lapses)
+                .then_with(|| b.difficulty.total_cmp(&a.difficulty))
+                .then_with(|| ra.total_cmp(rb))
+                .then_with(|| a.card_id.cmp(&b.card_id))
+        });
+        let mut snapshots = HashMap::new();
+        for (card, _) in leeches.into_iter().take(10) {
+            let snap = snapshots
+                .entry(card.page_id.clone())
+                .or_insert_with(|| vault.get_page_snapshot(&card.page_id).ok());
+            summary
+                .leech_cards
+                .push(review_card_view(card, snap.as_ref(), now));
+        }
+        Ok(summary)
+    }
+
     /// Builds an anti-frustration time-boxed FSRS micro-review session (v0.2-alpha Section 3.1).
     pub fn build_micro_review_plan(
         &self,
@@ -385,6 +890,27 @@ impl IntelEngine {
         budget_seconds: u32,
         energy_level: u8,
         rescue_mode: bool,
+        as_of_utc_ms: Option<i64>,
+    ) -> SaltResult<MicroSessionPlan> {
+        self.build_focused_micro_review_plan(
+            vault,
+            budget_seconds,
+            energy_level,
+            rescue_mode,
+            None,
+            None,
+            as_of_utc_ms,
+        )
+    }
+
+    pub fn build_focused_micro_review_plan(
+        &self,
+        vault: &VaultStore,
+        budget_seconds: u32,
+        energy_level: u8,
+        rescue_mode: bool,
+        focus_page_id: Option<&str>,
+        focus_tag: Option<&str>,
         as_of_utc_ms: Option<i64>,
     ) -> SaltResult<MicroSessionPlan> {
         let now = as_of_utc_ms.unwrap_or_else(now_utc_ms);
@@ -397,7 +923,20 @@ impl IntelEngine {
         let avg_card_secs = estimate_avg_card_duration_secs(&all_logs);
         let target_count = (budget / avg_card_secs.max(1)).clamp(5, 30) as usize;
 
-        let due = self.list_due_cards(Some(now))?;
+        let mut due = self.list_due_cards(Some(now))?;
+        if let Some(page_id) = focus_page_id {
+            due.retain(|card| card.page_id == page_id);
+        }
+        if let Some(tag) = focus_tag {
+            let tag = tag.trim().trim_start_matches('#').to_lowercase();
+            let matching_pages: HashSet<_> = vault
+                .list_pages()
+                .into_iter()
+                .filter(|page| tag_keys(&page.meta.tags).contains(&tag))
+                .map(|page| page.meta.page_id)
+                .collect();
+            due.retain(|card| matching_pages.contains(&card.page_id));
+        }
         let total_due_count = due.len() as u32;
         if due.is_empty() {
             return Ok(MicroSessionPlan {
@@ -416,76 +955,7 @@ impl IntelEngine {
                 .entry(card.page_id.clone())
                 .or_insert_with(|| vault.get_page_snapshot(&card.page_id).ok())
                 .as_ref();
-            let source_page_title = snap_opt
-                .map(|s| s.meta.title.clone())
-                .unwrap_or_else(|| "SaltNote".into());
-
-            let halo_opt = snap_opt.and_then(|snap| {
-                card.anchor_halo_id
-                    .as_deref()
-                    .and_then(|hid| snap.halos.iter().find(|h| h.halo_id == hid))
-            });
-
-            let slice_asset_path = halo_opt.and_then(|h| {
-                h.slice_asset_rel_path
-                    .clone()
-                    .filter(|p| !p.is_empty())
-                    .or_else(|| {
-                        h.slice_cache_path
-                            .clone()
-                            .filter(|p| !p.is_empty() && Path::new(p).exists())
-                    })
-            });
-
-            let context_excerpt = snap_opt.and_then(|snap| {
-                if let Some(halo) = halo_opt {
-                    if !halo.context_excerpt.trim().is_empty() {
-                        return Some(halo.context_excerpt.clone());
-                    }
-                    let target_body = halo
-                        .doc_id
-                        .as_deref()
-                        .and_then(|did| snap.documents.iter().find(|d| d.doc_id == did))
-                        .map(|d| d.body_markdown.as_str())
-                        .unwrap_or(&snap.body_markdown);
-                    let ctx = extract_markdown_context(
-                        target_body,
-                        halo.anchor_text_offset.map(|o| o as usize),
-                    );
-                    if ctx.trim().is_empty() {
-                        None
-                    } else {
-                        Some(ctx)
-                    }
-                } else {
-                    let trimmed = snap.body_markdown.trim();
-                    if trimmed.is_empty() {
-                        None
-                    } else {
-                        Some(trimmed.chars().take(240).collect())
-                    }
-                }
-            });
-
-            let retrievability = compute_retrievability(card.stability, card.last_review_utc, now);
-            views.push(ReviewCardView {
-                card_id: card.card_id,
-                page_id: card.page_id,
-                anchor_halo_id: card.anchor_halo_id,
-                front: card.front,
-                back: card.back,
-                stability: card.stability,
-                difficulty: card.difficulty,
-                reps: card.reps,
-                lapses: card.lapses,
-                state: card.state,
-                last_review_utc: card.last_review_utc,
-                due_at_utc: card.due_at_utc,
-                retrievability,
-                source_page_title,
-                slice_asset_path,
-                context_excerpt,
-            });
+            views.push(review_card_view(card, snap_opt, now));
         }
 
         let mut critical_rescue: Vec<ReviewCardView> = Vec::new();
@@ -608,6 +1078,611 @@ impl IntelEngine {
     }
 }
 
+pub fn is_leech_card(reps: u32, lapses: u32, difficulty: f64) -> bool {
+    lapses >= 2 || (reps >= 3 && difficulty >= 7.8)
+}
+
+struct TopicAccumulator {
+    stat: TopicMasteryStat,
+    reviewed: u32,
+}
+
+impl TopicAccumulator {
+    fn new(key: &str, label: &str, page_id: Option<&str>) -> Self {
+        Self {
+            stat: TopicMasteryStat {
+                key: key.into(),
+                label: label.into(),
+                is_tag: page_id.is_none(),
+                page_id: page_id.map(str::to_owned),
+                card_count: 0,
+                due_count: 0,
+                leech_count: 0,
+                critical_count: 0,
+                avg_retrievability: 0.0,
+                avg_difficulty: 0.0,
+            },
+            reviewed: 0,
+        }
+    }
+
+    fn record(
+        &mut self,
+        card: &FsrsCardState,
+        retrievability: f64,
+        due: bool,
+        leech: bool,
+        critical: bool,
+    ) {
+        self.stat.card_count += 1;
+        self.stat.due_count += u32::from(due);
+        self.stat.leech_count += u32::from(leech);
+        self.stat.critical_count += u32::from(critical);
+        if card.last_review_utc.is_some() {
+            self.stat.avg_retrievability += retrievability;
+            self.stat.avg_difficulty += card.difficulty;
+            self.reviewed += 1;
+        }
+    }
+}
+
+fn weakest_topics(stats: HashMap<String, TopicAccumulator>) -> Vec<TopicMasteryStat> {
+    let mut topics: Vec<_> = stats
+        .into_values()
+        .map(|mut topic| {
+            let denominator = f64::from(topic.reviewed.max(1));
+            topic.stat.avg_retrievability /= denominator;
+            topic.stat.avg_difficulty /= denominator;
+            topic.stat
+        })
+        .collect();
+    topics.sort_by(|a, b| {
+        b.leech_count
+            .cmp(&a.leech_count)
+            .then_with(|| b.critical_count.cmp(&a.critical_count))
+            .then_with(|| a.avg_retrievability.total_cmp(&b.avg_retrievability))
+            .then_with(|| b.due_count.cmp(&a.due_count))
+            .then_with(|| a.key.cmp(&b.key))
+    });
+    topics
+}
+
+fn review_card_view(
+    card: FsrsCardState,
+    snap_opt: Option<&PageSnapshot>,
+    now: i64,
+) -> ReviewCardView {
+    let source_page_title = snap_opt
+        .map(|s| s.meta.title.clone())
+        .unwrap_or_else(|| "SaltNote".into());
+
+    let halo_opt = snap_opt.and_then(|snap| {
+        card.anchor_halo_id
+            .as_deref()
+            .and_then(|hid| snap.halos.iter().find(|h| h.halo_id == hid))
+    });
+
+    let slice_asset_path = halo_opt.and_then(|h| {
+        h.slice_asset_rel_path
+            .clone()
+            .filter(|p| !p.is_empty())
+            .or_else(|| {
+                h.slice_cache_path
+                    .clone()
+                    .filter(|p| !p.is_empty() && Path::new(p).exists())
+            })
+    });
+
+    let context_excerpt = snap_opt.and_then(|snap| {
+        if let Some(halo) = halo_opt {
+            if !halo.context_excerpt.trim().is_empty() {
+                return Some(halo.context_excerpt.clone());
+            }
+            let target_body = halo
+                .doc_id
+                .as_deref()
+                .and_then(|did| snap.documents.iter().find(|d| d.doc_id == did))
+                .map(|d| d.body_markdown.as_str())
+                .unwrap_or(&snap.body_markdown);
+            let ctx =
+                extract_markdown_context(target_body, halo.anchor_text_offset.map(|o| o as usize));
+            if ctx.trim().is_empty() {
+                None
+            } else {
+                Some(ctx)
+            }
+        } else {
+            let trimmed = snap.body_markdown.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.chars().take(240).collect())
+            }
+        }
+    });
+
+    let retrievability = compute_retrievability(card.stability, card.last_review_utc, now);
+    ReviewCardView {
+        card_id: card.card_id,
+        page_id: card.page_id,
+        anchor_halo_id: card.anchor_halo_id,
+        front: card.front,
+        back: card.back,
+        stability: card.stability,
+        difficulty: card.difficulty,
+        reps: card.reps,
+        lapses: card.lapses,
+        state: card.state,
+        last_review_utc: card.last_review_utc,
+        due_at_utc: card.due_at_utc,
+        retrievability,
+        source_page_title,
+        slice_asset_path,
+        context_excerpt,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChunkRecord {
+    pub doc_id: String,
+    pub doc_title: String,
+    pub heading: String,
+    pub body_raw: String,
+    /// Unicode character offset into the source document.
+    pub char_offset: usize,
+    pub content_hash: String,
+}
+
+pub fn split_markdown_into_chunks(
+    doc_id: &str,
+    doc_title: &str,
+    markdown: &str,
+) -> Vec<ChunkRecord> {
+    let chars: Vec<_> = markdown.chars().collect();
+    let mut chunks = Vec::new();
+    let mut heading = doc_title.trim();
+    let mut offset = 0;
+    let mut section_start = 0;
+    let mut heading_line_start = None;
+    let mut fence = None;
+    for line in markdown.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if let Some((marker, len)) = markdown_fence(trimmed) {
+            match fence {
+                None => fence = Some((marker, len)),
+                Some((opening, opening_len))
+                    if marker == opening
+                        && len >= opening_len
+                        && trimmed[marker.len_utf8() * len..].trim().is_empty() =>
+                {
+                    fence = None;
+                }
+                _ => {}
+            }
+        } else if fence.is_none() {
+            if let Some((prefix, label)) = trimmed.split_once(char::is_whitespace) {
+                if matches!(prefix, "#" | "##" | "###") && !label.trim().is_empty() {
+                    let start = if chars[section_start..offset]
+                        .iter()
+                        .all(|c| c.is_whitespace())
+                    {
+                        heading_line_start.unwrap_or(section_start)
+                    } else {
+                        section_start
+                    };
+                    push_section_chunks(
+                        &mut chunks,
+                        &chars,
+                        start..offset,
+                        doc_id,
+                        doc_title,
+                        heading,
+                    );
+                    let label = label.trim();
+                    let without_suffix = label.trim_end_matches('#');
+                    heading = if without_suffix.ends_with(char::is_whitespace) {
+                        without_suffix.trim_end()
+                    } else {
+                        label
+                    };
+                    heading_line_start = Some(offset);
+                    section_start = offset + line.chars().count();
+                }
+            }
+        }
+        offset += line.chars().count();
+    }
+    if chars[section_start..].iter().all(|c| c.is_whitespace()) {
+        section_start = heading_line_start.unwrap_or(section_start);
+    }
+    push_section_chunks(
+        &mut chunks,
+        &chars,
+        section_start..chars.len(),
+        doc_id,
+        doc_title,
+        heading,
+    );
+    chunks
+}
+
+fn markdown_fence(line: &str) -> Option<(char, usize)> {
+    let marker = line.chars().next()?;
+    if !matches!(marker, '`' | '~') {
+        return None;
+    }
+    let len = line.chars().take_while(|&ch| ch == marker).count();
+    (len >= 3).then_some((marker, len))
+}
+
+fn push_section_chunks(
+    chunks: &mut Vec<ChunkRecord>,
+    chars: &[char],
+    range: std::ops::Range<usize>,
+    doc_id: &str,
+    doc_title: &str,
+    heading: &str,
+) {
+    const CHUNK_SIZE: usize = 350;
+    const OVERLAP: usize = 50;
+    let (mut start, mut end) = (range.start, range.end);
+    while end > start && chars[end - 1].is_whitespace() {
+        end -= 1;
+    }
+    while start < end {
+        while start < end && chars[start].is_whitespace() {
+            start += 1;
+        }
+        if start == end {
+            break;
+        }
+        let hard_end = (start + CHUNK_SIZE).min(end);
+        let split_start = hard_end.saturating_sub(OVERLAP).max(start);
+        let chunk_end = if hard_end == end {
+            end
+        } else {
+            (split_start..hard_end)
+                .rfind(|&i| chars[i] == '\n')
+                .or_else(|| (split_start..hard_end).rfind(|&i| chars[i].is_whitespace()))
+                .unwrap_or(hard_end)
+        };
+        let raw: String = chars[start..chunk_end].iter().collect();
+        let body_raw = raw.trim_end().to_string();
+        chunks.push(ChunkRecord {
+            doc_id: doc_id.into(),
+            doc_title: doc_title.into(),
+            heading: heading.into(),
+            content_hash: sha256_hex(format!("{heading}\0{body_raw}").as_bytes()),
+            char_offset: start,
+            body_raw,
+        });
+        if chunk_end == end {
+            break;
+        }
+        let overlap_start = chunk_end - OVERLAP;
+        start = (overlap_start..(overlap_start + 15).min(chunk_end))
+            .find(|&i| chars[i].is_whitespace())
+            .map_or(overlap_start, |i| i + 1);
+    }
+}
+
+fn snapshot_index_content(snap: &PageSnapshot) -> (String, Vec<ChunkRecord>) {
+    if snap.documents.is_empty() {
+        return (
+            snap.body_markdown.clone(),
+            split_markdown_into_chunks(MAIN_DOC_ID, &snap.meta.title, &snap.body_markdown),
+        );
+    }
+    let chunks = snap
+        .documents
+        .iter()
+        .filter(|doc| !doc.deleted)
+        .flat_map(|doc| split_markdown_into_chunks(&doc.doc_id, &doc.title, &doc.body_markdown))
+        .collect();
+    (combine_documents_for_search(&snap.documents), chunks)
+}
+
+fn write_page_index(
+    conn: &Connection,
+    meta: &PageMeta,
+    body: &str,
+    chunks: &[ChunkRecord],
+) -> SaltResult<()> {
+    let tokenized_title =
+        tokenize_cjk_and_latin(&format!("{} {}", meta.title, meta.tags.join(" ")));
+    conn.execute(
+        "INSERT INTO pages_meta (page_id, title, is_private, updated_at_utc, tags_json)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(page_id) DO UPDATE SET title = excluded.title, is_private = excluded.is_private,
+             updated_at_utc = excluded.updated_at_utc, tags_json = excluded.tags_json",
+        params![meta.page_id, meta.title, meta.is_private, meta.updated_at_utc, encode_page_tags(&meta.tags)?],
+    ).map_err(db_error)?;
+    conn.execute(
+        "INSERT INTO pages_fts (page_id, title, body_raw, body_tokens) VALUES (?1, ?2, ?3, ?4)",
+        params![
+            meta.page_id,
+            tokenized_title,
+            body,
+            tokenize_cjk_and_latin(body)
+        ],
+    )
+    .map_err(db_error)?;
+    let mut store = conn.prepare_cached(
+        "INSERT INTO page_chunks (chunk_id, page_id, doc_id, heading, body_raw, char_offset, content_hash, updated_at_utc)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
+    ).map_err(db_error)?;
+    let mut index = conn.prepare_cached(
+        "INSERT INTO chunks_fts (chunk_id, page_id, heading_tokens, body_tokens) VALUES (?1, ?2, ?3, ?4)"
+    ).map_err(db_error)?;
+    for chunk in chunks {
+        let key = format!("{}\0{}\0{}", meta.page_id, chunk.doc_id, chunk.char_offset);
+        let chunk_id = sha256_hex(key.as_bytes());
+        let labels = [&meta.title, &chunk.doc_title, &chunk.heading];
+        let mut seen_labels = HashSet::new();
+        let labels = labels
+            .into_iter()
+            .map(String::as_str)
+            .filter(|label| seen_labels.insert(*label))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let heading_tokens = tokenize_cjk_and_latin(&labels);
+        store
+            .execute(params![
+                chunk_id,
+                meta.page_id,
+                chunk.doc_id,
+                chunk.heading,
+                chunk.body_raw,
+                chunk.char_offset as i64,
+                chunk.content_hash,
+                meta.updated_at_utc
+            ])
+            .map_err(db_error)?;
+        index
+            .execute(params![
+                chunk_id,
+                meta.page_id,
+                heading_tokens,
+                tokenize_cjk_and_latin(&chunk.body_raw)
+            ])
+            .map_err(db_error)?;
+    }
+    Ok(())
+}
+
+fn prune_embeddings(conn: &Connection) -> SaltResult<()> {
+    conn.execute(
+        "DELETE FROM chunk_embeddings WHERE NOT EXISTS (
+            SELECT 1 FROM page_chunks c WHERE c.chunk_id = chunk_embeddings.chunk_id
+              AND c.content_hash = chunk_embeddings.content_hash
+        )",
+        [],
+    )
+    .map_err(db_error)?;
+    Ok(())
+}
+
+fn db_error(error: rusqlite::Error) -> SaltError {
+    SaltError::Database(error.to_string())
+}
+
+fn sql_limit(limit: usize) -> i64 {
+    i64::try_from(limit).unwrap_or(i64::MAX)
+}
+
+fn private_page_filter(allow_private: bool) -> &'static str {
+    if allow_private {
+        ""
+    } else {
+        "AND pages_meta.is_private = 0"
+    }
+}
+
+// The derived index can lag an edit that just marked a page private.
+fn still_public(vault: Option<&VaultStore>, page_id: &str) -> bool {
+    vault.is_none_or(|vault| {
+        vault
+            .get_page_meta(page_id)
+            .is_ok_and(|meta| !meta.is_private && !meta.is_deleted)
+    })
+}
+
+fn map_grounding_chunk(row: &rusqlite::Row<'_>) -> rusqlite::Result<GroundingChunk> {
+    Ok(GroundingChunk {
+        chunk_id: row.get(0)?,
+        page_id: row.get(1)?,
+        doc_id: row.get(2)?,
+        title: row.get(3)?,
+        heading: row.get(4)?,
+        excerpt: row.get(5)?,
+        is_private: row.get(6)?,
+        score: 0.0,
+    })
+}
+
+fn grounding_fts(
+    conn: &Connection,
+    query: &str,
+    exclude_page_id: Option<&str>,
+    allow_private: bool,
+    limit: usize,
+) -> SaltResult<Vec<GroundingChunk>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT c.chunk_id, c.page_id, c.doc_id, pages_meta.title, c.heading, c.body_raw, pages_meta.is_private
+         FROM chunks_fts JOIN page_chunks c ON c.chunk_id = chunks_fts.chunk_id
+         JOIN pages_meta ON pages_meta.page_id = c.page_id
+         WHERE chunks_fts MATCH ?1 AND (?2 IS NULL OR c.page_id <> ?2) {}
+         ORDER BY bm25(chunks_fts, 0.0, 0.0, 2.0, 1.0), c.chunk_id LIMIT ?3",
+        private_page_filter(allow_private),
+    )).map_err(db_error)?;
+    let rows = stmt
+        .query_map(
+            params![query, exclude_page_id, sql_limit(limit)],
+            map_grounding_chunk,
+        )
+        .map_err(db_error)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(db_error)
+}
+
+fn grounding_vectors(
+    conn: &Connection,
+    model_id: &str,
+    query: &[f32],
+    exclude_page_id: Option<&str>,
+    allow_private: bool,
+) -> SaltResult<Vec<GroundingChunk>> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT c.chunk_id, c.page_id, c.doc_id, pages_meta.title, c.heading, c.body_raw,
+                pages_meta.is_private, e.vector_blob
+         FROM chunk_embeddings e JOIN page_chunks c ON c.chunk_id = e.chunk_id
+         JOIN pages_meta ON pages_meta.page_id = c.page_id
+         WHERE e.model_id = ?1 AND e.dims = ?2 AND e.content_hash = c.content_hash
+           AND (?3 IS NULL OR c.page_id <> ?3) {}",
+            private_page_filter(allow_private),
+        ))
+        .map_err(db_error)?;
+    let rows = stmt
+        .query_map(
+            params![model_id, query.len() as i64, exclude_page_id],
+            |row| {
+                let mut chunk = map_grounding_chunk(row)?;
+                let blob: Vec<u8> = row.get(7)?;
+                chunk.score = decode_embedding(&blob)
+                    .map_or(0.0, |vector| cosine_similarity(query, &vector) as f64);
+                Ok(chunk)
+            },
+        )
+        .map_err(db_error)?;
+    let mut matches = Vec::new();
+    for row in rows {
+        let chunk = row.map_err(db_error)?;
+        if chunk.score > 0.0 {
+            matches.push(chunk);
+        }
+    }
+    matches.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| a.chunk_id.cmp(&b.chunk_id))
+    });
+    Ok(matches)
+}
+
+fn add_grounding_ranks(
+    ranked: &mut HashMap<String, GroundingChunk>,
+    chunks: impl IntoIterator<Item = GroundingChunk>,
+) {
+    for (index, mut chunk) in chunks.into_iter().enumerate() {
+        let rank_score = 1.0 / (61.0 + index as f64);
+        chunk.score = rank_score;
+        ranked
+            .entry(chunk.chunk_id.clone())
+            .and_modify(|scored| scored.score += rank_score)
+            .or_insert(chunk);
+    }
+}
+
+pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
+    if a.len() != b.len() {
+        return 0.0;
+    }
+    let (mut dot, mut norm_a, mut norm_b) = (0.0, 0.0, 0.0);
+    for (&x, &y) in a.iter().zip(b) {
+        let (x, y) = (f64::from(x), f64::from(y));
+        dot += x * y;
+        norm_a += x * x;
+        norm_b += y * y;
+    }
+    let denominator = (norm_a * norm_b).sqrt();
+    if denominator.is_finite() && denominator > 0.0 {
+        (dot / denominator).clamp(-1.0, 1.0) as f32
+    } else {
+        0.0
+    }
+}
+
+fn encode_embedding(vector: &[f32]) -> Vec<u8> {
+    vector
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect()
+}
+
+fn decode_embedding(blob: &[u8]) -> Option<Vec<f32>> {
+    let words = blob.chunks_exact(4);
+    if !words.remainder().is_empty() {
+        return None;
+    }
+    Some(
+        words
+            .map(|word| f32::from_le_bytes(word.try_into().expect("four bytes")))
+            .collect(),
+    )
+}
+
+fn tag_keys(tags: &[String]) -> HashSet<String> {
+    tags.iter()
+        .map(|tag| tag.trim().trim_start_matches('#').to_lowercase())
+        .filter(|tag| !tag.is_empty())
+        .collect()
+}
+
+fn learning_query_terms(raw: &str) -> Vec<String> {
+    let tokenized = tokenize_cjk_and_latin(raw).to_lowercase();
+    let mut seen = HashSet::new();
+    let has_bigram = tokenized
+        .split_whitespace()
+        .any(|term| term.chars().count() > 1 && term.chars().all(is_cjk));
+    tokenized
+        .split_whitespace()
+        .filter(|term| {
+            !matches!(
+                *term,
+                "the"
+                    | "and"
+                    | "for"
+                    | "from"
+                    | "are"
+                    | "was"
+                    | "that"
+                    | "this"
+                    | "with"
+                    | "what"
+                    | "how"
+                    | "why"
+                    | "should"
+                    | "would"
+                    | "about"
+                    | "into"
+                    | "have"
+                    | "not"
+                    | "private"
+                    | "there"
+                    | "when"
+                    | "where"
+            ) && (term.chars().count() >= 2 || (!has_bigram && term.chars().all(is_cjk)))
+                && !matches!(
+                    *term,
+                    "a" | "an"
+                        | "as"
+                        | "at"
+                        | "by"
+                        | "in"
+                        | "is"
+                        | "it"
+                        | "of"
+                        | "on"
+                        | "or"
+                        | "to"
+                )
+                && seen.insert(*term)
+        })
+        .take(16)
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Pure deterministic FSRS event-sourcing reducer with 15-minute cross-device dedup.
 pub fn compute_fsrs_state_for_card(
     card: &FlashCard,
@@ -616,28 +1691,7 @@ pub fn compute_fsrs_state_for_card(
     let fsrs = FSRS::new(&DEFAULT_PARAMETERS)
         .map_err(|e| SaltError::Database(format!("FSRS init failed: {e}")))?;
 
-    // 1. Sort chronologically with deterministic tie-breaking by `log_id`
-    let mut sorted: Vec<&ReviewLog> = raw_logs.to_vec();
-    sorted.sort_by(|a, b| {
-        a.reviewed_at_utc
-            .cmp(&b.reviewed_at_utc)
-            .then(a.log_id.cmp(&b.log_id))
-    });
-
-    // 2. Deduplicate exact log_ids AND merge cross-device reviews within 15 minutes
-    let mut effective_logs: Vec<&ReviewLog> = Vec::with_capacity(sorted.len());
-    for log in sorted {
-        if let Some(prev) = effective_logs.last() {
-            if prev.log_id == log.log_id {
-                continue;
-            }
-            if (log.reviewed_at_utc - prev.reviewed_at_utc).abs() <= CROSS_DEVICE_DEDUP_WINDOW_MS {
-                // Concurrent cross-device check-in within 15 minutes -> collapse into single effective review
-                continue;
-            }
-        }
-        effective_logs.push(log);
-    }
+    let effective_logs = effective_review_logs(raw_logs);
 
     let mut memory: Option<MemoryState> = None;
     let mut last_review_utc: Option<i64> = None;
@@ -713,6 +1767,36 @@ pub fn compute_fsrs_state_for_card(
         last_review_utc,
         due_at_utc,
     })
+}
+
+fn effective_review_logs<'a>(raw_logs: &[&'a ReviewLog]) -> Vec<&'a ReviewLog> {
+    // 1. Sort chronologically with deterministic tie-breaking by `log_id`
+    let mut sorted: Vec<&ReviewLog> = raw_logs.to_vec();
+    sorted.sort_by(|a, b| {
+        a.reviewed_at_utc
+            .cmp(&b.reviewed_at_utc)
+            .then(a.log_id.cmp(&b.log_id))
+    });
+
+    // 2. Deduplicate exact log_ids AND merge cross-device reviews within 15 minutes
+    let mut effective_logs: Vec<&ReviewLog> = Vec::with_capacity(sorted.len());
+    let mut seen = HashSet::new();
+    for log in sorted {
+        if !seen.insert(log.log_id.as_str()) {
+            continue;
+        }
+        if let Some(prev) = effective_logs.last() {
+            if log.reviewed_at_utc.saturating_sub(prev.reviewed_at_utc)
+                <= CROSS_DEVICE_DEDUP_WINDOW_MS
+            {
+                // Concurrent cross-device check-in within 15 minutes -> collapse into single effective review
+                continue;
+            }
+        }
+        effective_logs.push(log);
+    }
+
+    effective_logs
 }
 
 /// Computes FSRS memory retrievability $R(t, S) = (1 + (19/81) * (t/S))^{-0.5}$.
@@ -808,19 +1892,21 @@ fn build_fts5_match_query(raw_query: &str) -> String {
     let terms: Vec<String> = tokenized
         .split_whitespace()
         .filter(|t| !t.is_empty())
-        .map(|t| {
-            let clean = t.replace('"', "");
-            if clean.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-                format!("\"{clean}\"*")
-            } else {
-                format!("\"{clean}\"")
-            }
-        })
+        .map(fts_term)
         .collect();
     if terms.is_empty() {
         return String::new();
     }
     terms.join(" AND ")
+}
+
+fn fts_term(term: &str) -> String {
+    let clean = term.replace('"', "");
+    if clean.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        format!("\"{clean}\"*")
+    } else {
+        format!("\"{clean}\"")
+    }
 }
 
 fn build_highlighted_snippet(body: &str, query: &str) -> String {
@@ -847,6 +1933,411 @@ mod tests {
     use super::*;
     use salt_types::{new_ulid, PageMode};
 
+    #[test]
+    fn migrates_legacy_index_and_chunks_keep_markdown_offsets() {
+        let base = std::env::temp_dir().join(format!("saltnote_intel_migration_{}", new_ulid()));
+        std::fs::create_dir_all(&base).unwrap();
+        let database = base.join("legacy.sqlite");
+        let conn = Connection::open(&database).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE pages_meta (page_id TEXT PRIMARY KEY, title TEXT NOT NULL,
+             is_private INTEGER NOT NULL DEFAULT 0, updated_at_utc INTEGER NOT NULL);
+             INSERT INTO pages_meta VALUES ('legacy', 'Legacy', 1, 1);",
+        )
+        .unwrap();
+        drop(conn);
+        let engine = IntelEngine::open(&database).unwrap();
+        let tags: String = engine
+            .conn
+            .lock()
+            .query_row(
+                "SELECT tags_json FROM pages_meta WHERE page_id = 'legacy'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(tags, "[]");
+        drop(engine);
+
+        let markdown = format!(
+            "# 连续性\n\n{}\n\n## Proof\n\nSecond section\n",
+            "极限".repeat(240)
+        );
+        let chunks = split_markdown_into_chunks("main", "Math", &markdown);
+        assert_eq!(chunks.len(), 3);
+        assert_eq!(chunks[0].heading, "连续性");
+        assert_eq!(chunks[0].char_offset, "# 连续性\n\n".chars().count());
+        assert_eq!(chunks[1].char_offset - chunks[0].char_offset, 300);
+        assert_eq!(chunks[0].body_raw.chars().count(), 350);
+        assert_eq!(chunks[2].heading, "Proof");
+        assert_eq!(chunks[2].body_raw, "Second section");
+        assert_eq!(
+            chunks,
+            split_markdown_into_chunks("main", "Math", &markdown)
+        );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn grounding_filters_private_in_strict_fallback_and_vector_rankings() {
+        let engine = IntelEngine::open(":memory:").unwrap();
+        let page = |id: &str, private: bool| PageMeta {
+            page_id: id.into(),
+            title: format!("Page {id}"),
+            mode: PageMode::Study,
+            is_private: private,
+            tags: vec![],
+            created_at_utc: 1,
+            updated_at_utc: 1,
+            is_deleted: false,
+        };
+        let source = page("public", false);
+        engine
+            .index_page(
+                &source,
+                "## 极限\n\n连续性 eigenvalue spectral decomposition",
+            )
+            .unwrap();
+        engine
+            .index_page(
+                &page("secret", true),
+                "## 极限\n\n连续性 eigenvalue spectral forbidden-text",
+            )
+            .unwrap();
+        engine
+            .index_page(&page("second", false), "eigenvalue algebra vector")
+            .unwrap();
+        engine
+            .index_page(&page("semantic", false), "independent topic")
+            .unwrap();
+        for text in ["连续性", "eigenvalue unknownkeyword"] {
+            let public = engine
+                .query_grounding_chunks(text, None, false, None, 10, 500)
+                .unwrap();
+            assert!(public.iter().any(|c| c.page_id == "public"));
+            assert!(public
+                .iter()
+                .all(|c| !c.is_private && c.page_id != "secret"));
+            let all = engine
+                .query_grounding_chunks(text, None, true, None, 10, 500)
+                .unwrap();
+            assert!(all.iter().any(|c| c.is_private && c.page_id == "secret"));
+        }
+        let chunks = engine
+            .list_chunks_needing_embedding("tiny", true, 10)
+            .unwrap();
+        assert_eq!(
+            engine
+                .list_chunks_needing_embedding("tiny", false, 10)
+                .unwrap()
+                .len(),
+            3
+        );
+        for (id, text, hash) in &chunks {
+            let vector = if text.contains("decomposition") {
+                [0.8, 0.6]
+            } else if text.contains("vector") {
+                [0.0, 1.0]
+            } else {
+                [1.0, 0.0]
+            };
+            engine
+                .upsert_chunk_embedding(id, "tiny", hash, &vector)
+                .unwrap();
+        }
+        assert!(engine
+            .list_chunks_needing_embedding("tiny", true, 10)
+            .unwrap()
+            .is_empty());
+        let hybrid = engine
+            .query_grounding_chunks(
+                "eigenvalue",
+                None,
+                false,
+                Some(("tiny", &[1.0, 0.0])),
+                10,
+                500,
+            )
+            .unwrap();
+        assert_eq!(hybrid[0].page_id, "public");
+        assert!(hybrid[0].score > 1.0 / 61.0);
+        assert!(hybrid.iter().any(|c| c.page_id == "semantic"));
+        assert!(hybrid.iter().all(|c| !c.is_private));
+        let vector_only = engine
+            .query_grounding_chunks(
+                "",
+                Some("public"),
+                false,
+                Some(("tiny", &[1.0, 0.0])),
+                10,
+                8,
+            )
+            .unwrap();
+        assert_eq!(vector_only.len(), 1);
+        assert_eq!(vector_only[0].page_id, "semantic");
+        assert_eq!(vector_only[0].excerpt.chars().count(), 8);
+        assert_eq!(cosine_similarity(&[1.0, 0.0], &[0.0, 2.0]), 0.0);
+        assert_eq!(cosine_similarity(&[1.0, 0.0], &[-5.0, 0.0]), -1.0);
+        assert_eq!(cosine_similarity(&[1.0], &[1.0, 0.0]), 0.0);
+
+        let (old_id, _, old_hash) = chunks
+            .iter()
+            .find(|(_, text, _)| text.contains("decomposition"))
+            .unwrap();
+        engine
+            .index_page(&source, "## 极限\n\nUpdated eigenvalue text")
+            .unwrap();
+        let needed = engine
+            .list_chunks_needing_embedding("tiny", false, 10)
+            .unwrap();
+        assert_eq!(needed.len(), 1);
+        assert_eq!(&needed[0].0, old_id);
+        assert_ne!(&needed[0].2, old_hash);
+        assert!(engine
+            .upsert_chunk_embedding(old_id, "tiny", old_hash, &[1.0, 0.0])
+            .is_err());
+        engine.remove_page("semantic").unwrap();
+        assert!(engine
+            .query_grounding_chunks("", None, false, Some(("tiny", &[1.0, 0.0])), 10, 500)
+            .unwrap()
+            .is_empty());
+        let count: u32 = engine
+            .conn
+            .lock()
+            .query_row("SELECT COUNT(*) FROM chunk_embeddings", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn offline_sparks_inbox_insights_and_focused_reviews_use_vault_context() {
+        let base = std::env::temp_dir().join(format!("saltnote_intel_learning_{}", new_ulid()));
+        let vault = Arc::new(VaultStore::open(&base, None).unwrap());
+        let engine = IntelEngine::open(vault.paths().sqlite_path()).unwrap();
+        *engine.vault.lock() = Some(Arc::downgrade(&vault));
+        let now = now_utc_ms();
+        let source = vault
+            .create_page(
+                "Spectral methods",
+                PageMode::Study,
+                false,
+                vec!["#Algebra".into()],
+                "Find a basis",
+            )
+            .unwrap();
+        let target = vault
+            .create_page(
+                "Eigenvalues",
+                PageMode::Study,
+                false,
+                vec!["algebra".into()],
+                "## Spectral concepts\n\nAn eigenvector for a matrix",
+            )
+            .unwrap();
+        let secondary = vault
+            .create_page_document(
+                &target.page_id,
+                Some("定理".into()),
+                "## 矩阵的特征值\n\n特征向量与对角化",
+            )
+            .unwrap();
+        let private = vault
+            .create_page(
+                "Secret codename",
+                PageMode::Study,
+                true,
+                vec![],
+                "zephyrcodename",
+            )
+            .unwrap();
+        vault
+            .upsert_halo(&salt_types::HaloAnnotation {
+                halo_id: "anchor".into(),
+                page_id: target.page_id.clone(),
+                canvas_id: None,
+                doc_id: Some(secondary.doc_id.clone()),
+                preset_id: "builtin.emerald_tutor".into(),
+                anchor_bbox: None,
+                anchor_text_offset: None,
+                pin_x: None,
+                pin_y: None,
+                slice_cache_path: None,
+                slice_asset_rel_path: Some("assets/limit.webp".into()),
+                context_excerpt: "Eigenvector derivation".into(),
+                response_markdown: String::new(),
+                source_is_private: false,
+                thread: Vec::new(),
+                citations: Vec::new(),
+                collapsed: false,
+                fused: false,
+                created_at_utc: now,
+            })
+            .unwrap();
+        for (id, page, archived) in [
+            ("leech", &target, false),
+            ("fresh", &source, false),
+            ("archived", &target, true),
+        ] {
+            vault
+                .upsert_card(&FlashCard {
+                    card_id: id.into(),
+                    page_id: page.page_id.clone(),
+                    anchor_halo_id: (id == "leech").then(|| "anchor".into()),
+                    front: "Prompt".into(),
+                    back: "Answer".into(),
+                    created_at_utc: now - 1_000,
+                    archived,
+                    card_kind: String::new(),
+                    hint_text: None,
+                    misconception_note: None,
+                })
+                .unwrap();
+        }
+        let day = MS_PER_DAY as i64;
+        for (index, age) in [9 * day, 3 * day, 2 * day, day, 30 * 60 * 1000]
+            .into_iter()
+            .enumerate()
+        {
+            let log = ReviewLog {
+                log_id: format!("r{index}"),
+                card_id: "leech".into(),
+                rating: if index == 0 {
+                    ReviewRating::Good
+                } else {
+                    ReviewRating::Again
+                },
+                reviewed_at_utc: now - age,
+                duration_ms: 18_000,
+                device_id: format!("device{index}"),
+            };
+            vault.append_review_log(&target.page_id, &log).unwrap();
+            if index == 3 {
+                vault
+                    .append_review_log(
+                        &target.page_id,
+                        &ReviewLog {
+                            log_id: "duplicate".into(),
+                            reviewed_at_utc: log.reviewed_at_utc + 200,
+                            device_id: "other".into(),
+                            ..log
+                        },
+                    )
+                    .unwrap();
+            }
+        }
+        engine.rebuild_from_vault(&vault).unwrap();
+        let grounding = engine
+            .query_grounding_chunks("特征向量", None, false, None, 3, 500)
+            .unwrap();
+        assert_eq!(grounding[0].doc_id, secondary.doc_id);
+        let related = engine
+            .find_related_notes(&vault, &source.page_id, 5)
+            .unwrap();
+        assert_eq!(related[0].page_id, target.page_id);
+        assert_eq!(related[0].shared_tags, vec!["algebra"]);
+        assert_eq!(related[0].due_card_count, 1);
+        let inbox = engine
+            .suggest_target_page_for_text("Follow up about matrix eigenvector", false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(inbox.page_id, target.page_id);
+        assert!(engine
+            .suggest_target_page_for_text("zephyrcodename", false)
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            engine
+                .suggest_target_page_for_text("zephyrcodename", true)
+                .unwrap()
+                .unwrap()
+                .page_id,
+            private.page_id
+        );
+        assert!(engine
+            .suggest_target_page_for_text("the and what", true)
+            .unwrap()
+            .is_none());
+
+        assert!(is_leech_card(1, 2, 2.0) && is_leech_card(3, 0, 7.8));
+        assert!(!is_leech_card(2, 0, 10.0));
+        let mastery = engine.compute_learning_insights(&vault, Some(now)).unwrap();
+        assert_eq!(mastery.total_cards, 2);
+        assert_eq!(mastery.due_count, 2);
+        assert_eq!(mastery.leech_count, 1);
+        assert_eq!(mastery.reviewed_last_7d, 4);
+        assert_eq!(
+            mastery.weakest_pages[0].page_id.as_deref(),
+            Some(target.page_id.as_str())
+        );
+        assert_eq!(mastery.weakest_tags[0].card_count, 2);
+        assert_eq!(mastery.weakest_tags[0].leech_count, 1);
+        assert_eq!(mastery.leech_cards[0].card_id, "leech");
+        assert_eq!(
+            mastery.leech_cards[0].context_excerpt.as_deref(),
+            Some("Eigenvector derivation")
+        );
+        assert_eq!(
+            mastery.leech_cards[0].slice_asset_path.as_deref(),
+            Some("assets/limit.webp")
+        );
+        let focused = engine
+            .build_focused_micro_review_plan(
+                &vault,
+                300,
+                1,
+                true,
+                Some(&target.page_id),
+                Some("#ALGEBRA"),
+                Some(now),
+            )
+            .unwrap();
+        assert_eq!(focused.total_due_count, 1);
+        assert_eq!(focused.cards[0].card_id, "leech");
+        assert_eq!(
+            engine
+                .build_focused_micro_review_plan(
+                    &vault,
+                    300,
+                    1,
+                    true,
+                    None,
+                    Some("unknown"),
+                    Some(now),
+                )
+                .unwrap()
+                .total_due_count,
+            0
+        );
+
+        vault
+            .update_page_meta(&target.page_id, None, None, Some(true), None)
+            .unwrap();
+        // Simulate a privacy change before the background index catches up.
+        assert!(engine
+            .query_grounding_chunks("特征向量", None, false, None, 3, 500)
+            .unwrap()
+            .is_empty());
+        assert!(engine
+            .list_chunks_needing_embedding("tiny", false, 10)
+            .unwrap()
+            .iter()
+            .all(|(_, text, _)| !text.contains("特征向量") && !text.contains("eigenvector")));
+        assert!(engine
+            .suggest_target_page_for_text("matrix eigenvector", false)
+            .unwrap()
+            .is_none());
+        let local = engine
+            .query_grounding_chunks("特征向量", None, true, None, 3, 500)
+            .unwrap();
+        assert_eq!(local.len(), 1);
+        assert!(local[0].is_private);
+        drop(engine);
+        drop(vault);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
     /// MVP Section 6.2 Test 3: FSRS duplicate review replay across 2 devices within 5 minutes.
     #[test]
     fn fsrs_cross_device_duplicate_review_within_5_minutes_counts_once() {
@@ -858,6 +2349,9 @@ mod tests {
             back: "基于 DSR 记忆模型的自由间隔重复调度算法".into(),
             created_at_utc: 1_700_000_000_000,
             archived: false,
+            card_kind: String::new(),
+            hint_text: None,
+            misconception_note: None,
         };
 
         let t0 = 1_700_000_000_000;
@@ -905,6 +2399,9 @@ mod tests {
             back: "H = U + pV".into(),
             created_at_utc: reviewed_at - 60_000,
             archived: false,
+            card_kind: String::new(),
+            hint_text: None,
+            misconception_note: None,
         };
         let again = ReviewLog {
             log_id: "again".into(),
@@ -991,6 +2488,9 @@ mod tests {
                 back: format!("A rescue {i}"),
                 created_at_utc: now - 20 * 86_400_000,
                 archived: false,
+                card_kind: String::new(),
+                hint_text: None,
+                misconception_note: None,
             };
             vault.upsert_card(&card).unwrap();
             vault
@@ -1017,6 +2517,9 @@ mod tests {
                 back: format!("A deep {i}"),
                 created_at_utc: now - 120 * 86_400_000,
                 archived: false,
+                card_kind: String::new(),
+                hint_text: None,
+                misconception_note: None,
             };
             vault.upsert_card(&card).unwrap();
             vault

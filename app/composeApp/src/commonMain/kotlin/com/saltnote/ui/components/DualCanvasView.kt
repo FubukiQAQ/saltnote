@@ -257,6 +257,7 @@ fun DualCanvasView(
         "halo_amber" -> extColors.haloAmber
         "halo_glacier" -> extColors.haloGlacier
         "halo_mineral" -> extColors.haloMineral
+        "halo_emerald" -> extColors.haloEmerald
         "highlighter" -> if (inkColor == effectivePalette.firstOrNull()) extColors.haloAmber else inkColor
         else -> inkColor
     }
@@ -434,6 +435,12 @@ fun DualCanvasView(
                         color = extColors.haloMineral,
                         selected = selectedTool == "halo_mineral",
                         onClick = { onSelectTool(if (selectedTool == "halo_mineral") "pen" else "halo_mineral") },
+                    )
+                    HaloPenButton(
+                        label = strings.haloEmeraldShort,
+                        color = extColors.haloEmerald,
+                        selected = selectedTool == "halo_emerald",
+                        onClick = { onSelectTool(if (selectedTool == "halo_emerald") "pen" else "halo_emerald") },
                     )
                 }
             }
@@ -904,6 +911,7 @@ fun DualCanvasView(
                 val hint = when (selectedTool) {
                     "halo_amber" -> strings.haloAmberHint
                     "halo_glacier" -> strings.haloGlacierHint
+                    "halo_emerald" -> strings.haloEmeraldHint
                     else -> strings.haloMineralHint
                 }
                 Surface(
@@ -1436,6 +1444,7 @@ private fun haloPinColor(presetId: String, defaultColor: Color): Color {
         "builtin.amber_expand" -> ext.haloAmber
         "builtin.glacier_card" -> ext.haloGlacier
         "builtin.mineral_ocr" -> ext.haloMineral
+        "builtin.emerald_tutor" -> ext.haloEmerald
         else -> defaultColor
     }
 }

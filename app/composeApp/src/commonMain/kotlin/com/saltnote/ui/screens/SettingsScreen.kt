@@ -82,6 +82,16 @@ fun SettingsScreen(state: SaltAppState) {
     var defaultAudioId by remember(currentRouter) { mutableStateOf(currentRouter?.defaultAudioProvider ?: "gemini-byok") }
     var localWhisperUrl by remember(currentRouter) { mutableStateOf(currentRouter?.localWhisperUrl ?: "") }
     var saltRelayEnabled by remember(currentRouter) { mutableStateOf(currentRouter?.saltRelayEnabled ?: false) }
+    var vaultGroundingEnabled by remember(currentRouter?.vaultGroundingEnabled) {
+        mutableStateOf(currentRouter?.vaultGroundingEnabled ?: true)
+    }
+    var embeddingProvider by remember(currentRouter?.defaultEmbeddingProvider) {
+        mutableStateOf(currentRouter?.defaultEmbeddingProvider.orEmpty())
+    }
+    var embeddingModel by remember(currentRouter?.embeddingModel) {
+        mutableStateOf(currentRouter?.embeddingModel.orEmpty())
+    }
+    var showEmbeddings by remember { mutableStateOf(false) }
     var editableProviders by remember(currentRouter) {
         mutableStateOf(currentRouter?.providers ?: emptyList())
     }
@@ -96,6 +106,9 @@ fun SettingsScreen(state: SaltAppState) {
         uiLanguage = state.uiLanguage,
         aiOutputLanguage = state.aiOutputLanguage,
         providers = editableProviders,
+        vaultGroundingEnabled = vaultGroundingEnabled,
+        defaultEmbeddingProvider = embeddingProvider,
+        embeddingModel = embeddingModel.trim(),
     )
 
     fun buildSecretSnapshot(): Map<String, String> {
@@ -277,6 +290,103 @@ fun SettingsScreen(state: SaltAppState) {
                         Text("${strings.defaultTextLabel}: $activeTextName", style = MaterialTheme.typography.bodySmall)
                         Text("${strings.defaultVisionLabel}: $activeVisionName", style = MaterialTheme.typography.bodySmall)
                         Text("${strings.defaultAudioLabel}: $activeAudioName", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+
+                OutlinedCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    border = BorderStroke(1.dp, SaltTheme.colors.hairlineDivider),
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(strings.vaultGroundingTitle, style = MaterialTheme.typography.titleSmall)
+                                Text(strings.vaultGroundingSubtitle, style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Switch(
+                                checked = vaultGroundingEnabled,
+                                enabled = !state.isSyncingEmbeddings,
+                                onCheckedChange = { checked ->
+                                    vaultGroundingEnabled = checked
+                                    state.saveRouterConfig(buildRouterConfigDto(), buildSecretSnapshot())
+                                    clearSavedKeyDrafts()
+                                },
+                            )
+                        }
+                        SaltHairlineDivider()
+                        Row(
+                            Modifier.fillMaxWidth().clickable { showEmbeddings = !showEmbeddings }.padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(strings.embeddingSectionTitle, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                            Icon(
+                                if (showEmbeddings) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                if (showEmbeddings) strings.collapseDetails else strings.expandDetails,
+                                Modifier.size(18.dp),
+                            )
+                        }
+                        AnimatedVisibility(visible = showEmbeddings) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                val embeddingProviders = editableProviders.filter { provider ->
+                                    provider.baseUrl.isNotBlank() && when (provider.kind) {
+                                        "ollama_local" -> provider.model.isNotBlank() || embeddingModel.isNotBlank()
+                                        "open_ai_compatible" ->
+                                            provider.apiKeyRef.isBlank() ||
+                                                !keyInputs[provider.id].isNullOrBlank() ||
+                                                state.client.secretVault.hasSecret(provider.apiKeyRef)
+                                        else -> false
+                                    }
+                                }
+                                Text(strings.embeddingProviderLabel, style = MaterialTheme.typography.labelMedium)
+                                Row(
+                                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    SaltFilterChip(
+                                        selected = embeddingProvider.isBlank(),
+                                        onClick = { embeddingProvider = "" },
+                                        label = { Text(strings.embeddingNoneOption) },
+                                    )
+                                    embeddingProviders.forEach { provider ->
+                                        SaltFilterChip(
+                                            selected = embeddingProvider == provider.id,
+                                            onClick = { embeddingProvider = provider.id },
+                                            label = { Text(provider.name) },
+                                        )
+                                    }
+                                }
+                                OutlinedTextField(
+                                    value = embeddingModel,
+                                    onValueChange = { embeddingModel = it },
+                                    label = { Text(strings.embeddingModelLabel) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                FilledTonalButton(
+                                    onClick = {
+                                        state.syncVaultEmbeddings(buildRouterConfigDto(), buildSecretSnapshot())
+                                        clearSavedKeyDrafts()
+                                    },
+                                    enabled = !state.isSyncingEmbeddings &&
+                                        embeddingProviders.any {
+                                            it.id == embeddingProvider && (embeddingModel.isNotBlank() || it.model.isNotBlank())
+                                        },
+                                ) {
+                                    Text(if (state.isSyncingEmbeddings) strings.embeddingSyncing else strings.embeddingSyncAction)
+                                }
+                                state.lastEmbeddingReport?.let { report ->
+                                    Text(
+                                        "${report.modelId} · ${strings.embeddingIndexedLabel} ${report.indexedChunks} · " +
+                                            "${strings.embeddingSkippedLabel} ${report.skippedChunks} · " +
+                                            "${strings.embeddingFailedLabel} ${report.failedChunks}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 

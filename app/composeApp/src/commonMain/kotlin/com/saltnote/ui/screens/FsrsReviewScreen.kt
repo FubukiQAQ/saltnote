@@ -13,6 +13,9 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -62,6 +65,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -76,7 +80,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -89,6 +93,9 @@ import androidx.compose.ui.window.DialogProperties
 import com.saltnote.bridge.FsrsCardStateDto
 import com.saltnote.bridge.ReviewCardViewDto
 import com.saltnote.ui.components.MarkdownContent
+import com.saltnote.ui.components.LearningCitationChips
+import com.saltnote.ui.components.RelatedSparkChip
+import com.saltnote.bridge.RelatedNoteSparkDto
 import com.saltnote.ui.components.SaltAssistChip
 import com.saltnote.ui.components.SaltEmptyState
 import com.saltnote.ui.components.SaltFilterChip
@@ -122,12 +129,17 @@ fun FsrsReviewScreen(
     val anyDialogOpen = showCreateCardDialog ||
         editingCard != null ||
         deletingCard != null ||
+        state.leechTargetCard != null ||
         state.activeSlicePreviewCard != null ||
         state.showCommandPalette ||
         state.showShortcutCheatsheet
 
+    LaunchedEffect(state.activeReviewFocusLabel) {
+        if (state.activeReviewFocusLabel != null) showAllCards = false
+    }
+
     LaunchedEffect(state.microSessionPlan, state.dueCards.size) {
-        if (state.microSessionPlan == null && !state.isMicroSessionFinished) {
+        if (state.microSessionPlan == null && !state.isMicroSessionFinished && !state.isBuildingReviewSession) {
             state.startMicroReviewSession()
         }
     }
@@ -157,7 +169,7 @@ fun FsrsReviewScreen(
                     selected = showAllCards,
                     onSelect = { wantAll ->
                         showAllCards = wantAll
-                        if (!wantAll && state.microSessionPlan == null && !state.isMicroSessionFinished) {
+                        if (!wantAll && state.microSessionPlan == null && !state.isMicroSessionFinished && !state.isBuildingReviewSession) {
                             state.startMicroReviewSession()
                         }
                     },
@@ -247,6 +259,13 @@ fun FsrsReviewScreen(
             }
 
             if (!showAllCards) {
+                state.activeReviewFocusLabel?.let { label ->
+                    SaltAssistChip(
+                        onClick = { state.startMicroReviewSession() },
+                        label = { Text(strings.focusedReviewPrefix + label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        trailingIcon = { Icon(Icons.Rounded.Close, strings.clearFocusAction, Modifier.size(16.dp)) },
+                    )
+                }
                 MicroReviewWorkspace(
                     state = state,
                     isCompact = isCompact,
@@ -272,10 +291,22 @@ fun FsrsReviewScreen(
         }
     }
 
+    state.leechTargetCard?.let { card ->
+        LeechRemediationDialog(state, card)
+    }
+
     state.activeSlicePreviewCard?.let { sliceCard ->
+        LaunchedEffect(state.client, sliceCard.pageId) {
+            state.refreshSliceRelatedSparks(sliceCard.pageId)
+        }
         SlicePreviewDialog(
             vaultPath = state.client.vaultPath,
             card = sliceCard,
+            sparks = state.sliceRelatedSparks,
+            onOpenRelated = { pageId ->
+                state.activeSlicePreviewCard = null
+                state.openPage(pageId)
+            },
             onDismiss = { state.activeSlicePreviewCard = null },
             onEnterFullPage = { state.jumpToCardAnchor(sliceCard) },
         )
@@ -355,7 +386,7 @@ private fun MicroReviewWorkspace(
         }
     }
 
-    if (plan == null) {
+    if (plan == null || state.isBuildingReviewSession) {
         Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             LinearProgressIndicator(modifier = Modifier.widthIn(max = 320.dp).fillMaxWidth())
         }
@@ -450,8 +481,8 @@ private fun MicroReviewWorkspace(
             .fillMaxWidth()
             .focusRequester(reviewFocusRequester)
             .focusable()
-            .onPreviewKeyEvent { ev ->
-                if (!keyboardActive || ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            .onKeyEvent { ev ->
+                if (!keyboardActive || ev.type != KeyEventType.KeyDown) return@onKeyEvent false
                 if (!state.currentCardRevealed) {
                     if (ev.key == Key.Spacebar || ev.key == Key.Enter) {
                         state.revealCurrentCard(currentCard.toFsrsCardStateDto())
@@ -668,6 +699,14 @@ private fun MicroReviewWorkspace(
                                 }
                             }
 
+                            if (card.lapses >= 2 || (card.reps >= 3 && card.difficulty >= 7.8)) {
+                                SaltAssistChip(
+                                    onClick = { state.requestLeechRemediation(card) },
+                                    label = { Text(strings.leechBadgeLabel) },
+                                    trailingIcon = { Icon(Icons.Rounded.Tune, strings.leechRemediateAction, Modifier.size(16.dp)) },
+                                )
+                            }
+
                             SaltHairlineDivider()
 
                             Column(
@@ -740,8 +779,9 @@ private fun MicroReviewWorkspace(
                                     }
                                 }
 
-                                if (!state.currentCardRevealed) {
-                                    Spacer(Modifier.height(12.dp))
+                                if (!state.currentCardRevealed && card.cardId == currentCard.cardId) {
+                                    ActiveRecallTools(state, card)
+                                    Spacer(Modifier.height(4.dp))
                                     Text(
                                         text = strings.microSessionTapToFlip,
                                         style = MaterialTheme.typography.bodySmall,
@@ -898,6 +938,203 @@ private fun MicroReviewWorkspace(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ActiveRecallTools(state: SaltAppState, card: ReviewCardViewDto) {
+    val strings = LocalSaltStrings.current
+    var hintExpanded by remember(card.cardId) { mutableStateOf(false) }
+    var quizExpanded by remember(card.cardId) { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SaltFilterChip(
+                selected = hintExpanded,
+                onClick = {
+                    hintExpanded = !hintExpanded
+                    if (hintExpanded) state.requestCurrentCardHint(card)
+                },
+                label = { Text(strings.activeRecallHintAction) },
+            )
+            SaltFilterChip(
+                selected = state.feynmanExpanded,
+                onClick = { state.feynmanExpanded = !state.feynmanExpanded },
+                label = { Text(strings.activeRecallFeynmanAction) },
+            )
+            SaltFilterChip(
+                selected = quizExpanded,
+                onClick = {
+                    quizExpanded = !quizExpanded
+                    if (quizExpanded) state.generateCurrentCardTransferQuiz(card)
+                },
+                label = { Text(strings.activeRecallTransferQuizAction) },
+            )
+        }
+
+        if (hintExpanded) {
+            if (state.isLoadingCardHint) LinearProgressIndicator(Modifier.fillMaxWidth())
+            state.activeCardHint?.takeIf { it.isNotBlank() }?.let { hint ->
+                SaltTonalSection(containerColor = SaltTheme.colors.haloEmeraldSoft, contentPadding = 12.dp) {
+                    Text(strings.activeRecallHintTitle, style = MaterialTheme.typography.labelLarge)
+                    MarkdownContent(hint, compact = true)
+                }
+            }
+        }
+
+        if (state.feynmanExpanded) {
+            OutlinedTextField(
+                value = state.feynmanInput,
+                onValueChange = { state.feynmanInput = it },
+                placeholder = { Text(strings.activeRecallFeynmanPlaceholder) },
+                minLines = 2,
+                maxLines = 5,
+                enabled = !state.isEvaluatingFeynman,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            FilledTonalButton(
+                onClick = { state.submitFeynmanExplanation(card) },
+                enabled = state.feynmanInput.isNotBlank() && !state.isEvaluatingFeynman,
+            ) {
+                Text(strings.activeRecallFeynmanSubmit)
+            }
+            if (state.isEvaluatingFeynman) LinearProgressIndicator(Modifier.fillMaxWidth())
+            state.feynmanEvaluation?.let { evaluation ->
+                SaltTonalSection(contentPadding = 12.dp) {
+                    Text("${strings.activeRecallFeynmanScorePrefix}${evaluation.masteryScore} / 100",
+                        style = MaterialTheme.typography.titleSmall)
+                    if (evaluation.strengths.isNotEmpty()) {
+                        Text(strings.activeRecallStrengths, style = MaterialTheme.typography.labelLarge)
+                        evaluation.strengths.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    }
+                    if (evaluation.gaps.isNotEmpty()) {
+                        Text(strings.activeRecallGaps, style = MaterialTheme.typography.labelLarge)
+                        evaluation.gaps.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    }
+                    MarkdownContent(evaluation.coachFeedbackMarkdown, compact = true)
+                    evaluation.mnemonicHook?.takeIf { it.isNotBlank() }?.let {
+                        Text(strings.leechMnemonicLabel, style = MaterialTheme.typography.labelLarge)
+                        MarkdownContent(it, compact = true)
+                    }
+                    LearningCitationChips(evaluation.citations) { pageId -> state.openPage(pageId) }
+                    val rating = when (evaluation.suggestedRating) {
+                        1 -> strings.ratingAgain
+                        2 -> strings.ratingHard
+                        3 -> strings.ratingGood
+                        4 -> strings.ratingEasy
+                        else -> null
+                    }
+                    if (rating != null) {
+                        SaltAssistChip(
+                            onClick = { state.adoptFeynmanRating(card, evaluation.suggestedRating) },
+                            enabled = !state.isEvaluatingFeynman,
+                            label = { Text(strings.activeRecallAdoptRatingPrefix + rating) },
+                        )
+                    }
+                }
+            }
+        }
+
+        if (quizExpanded) {
+            if (state.isLoadingTransferQuiz) LinearProgressIndicator(Modifier.fillMaxWidth())
+            state.activeTransferQuiz?.let { quiz ->
+                SaltTonalSection(contentPadding = 12.dp) {
+                    MarkdownContent(quiz.questionMarkdown, compact = true)
+                    if (state.transferQuizAnswerRevealed) {
+                        SaltHairlineDivider()
+                        MarkdownContent(quiz.answerMarkdown, compact = true)
+                    } else {
+                        if (quiz.hintMarkdown.isNotBlank()) MarkdownContent(quiz.hintMarkdown, compact = true)
+                        TextButton(onClick = { state.transferQuizAnswerRevealed = true }) {
+                            Text(strings.activeRecallTransferReveal)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LeechRemediationDialog(state: SaltAppState, card: ReviewCardViewDto) {
+    val strings = LocalSaltStrings.current
+    val proposal = state.activeLeechProposal
+    val drafts = remember(card.cardId, proposal) {
+        mutableStateListOf(*proposal?.replacementCards.orEmpty().toTypedArray())
+    }
+    AlertDialog(
+        onDismissRequest = state::dismissLeechDialog,
+        title = { Text(strings.leechDialogTitle) },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (state.isLoadingLeechProposal || state.isApplyingLeechSplit) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+                state.leechErrorMessage?.let { message ->
+                    Text(message, color = MaterialTheme.colorScheme.error)
+                    if (proposal == null) {
+                        TextButton(onClick = { state.requestLeechRemediation(card) }) {
+                            Text(strings.leechRemediateAction)
+                        }
+                    }
+                }
+                if (proposal != null) {
+                    Text(strings.leechDiagnosisLabel, style = MaterialTheme.typography.labelLarge)
+                    MarkdownContent(proposal.diagnosis, compact = true)
+                    if (proposal.mnemonic.isNotBlank()) {
+                        Text(strings.leechMnemonicLabel, style = MaterialTheme.typography.labelLarge)
+                        MarkdownContent(proposal.mnemonic, compact = true)
+                    }
+                    drafts.forEachIndexed { index, draft ->
+                        SaltTonalSection(contentPadding = 10.dp) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("${strings.cardPrefix}${index + 1}", Modifier.weight(1f),
+                                    style = MaterialTheme.typography.labelMedium)
+                                IconButton(
+                                    onClick = { drafts.removeAt(index) },
+                                    enabled = drafts.size > 1 && !state.isApplyingLeechSplit,
+                                ) {
+                                    Icon(Icons.Rounded.DeleteOutline, strings.removeDraftCardDesc)
+                                }
+                            }
+                            OutlinedTextField(
+                                value = draft.front,
+                                onValueChange = { drafts[index] = draft.copy(front = it) },
+                                label = { Text(strings.cardFrontLabel) },
+                                enabled = !state.isApplyingLeechSplit,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = draft.back,
+                                onValueChange = { drafts[index] = draft.copy(back = it) },
+                                label = { Text(strings.cardBackLabel) },
+                                enabled = !state.isApplyingLeechSplit,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (proposal != null) {
+                FilledTonalButton(
+                    onClick = { state.applyLeechSplit(card, drafts.toList(), proposal.diagnosis) },
+                    enabled = !state.isApplyingLeechSplit && drafts.isNotEmpty() &&
+                        drafts.all { it.front.isNotBlank() && it.back.isNotBlank() },
+                ) {
+                    Text(strings.leechApplySplit)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = state::dismissLeechDialog, enabled = !state.isApplyingLeechSplit) {
+                Text(strings.cancel)
+            }
+        },
+    )
+}
+
 @Composable
 private fun ReviewRatingButton(
     label: String,
@@ -924,10 +1161,13 @@ private fun ReviewRatingButton(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SlicePreviewDialog(
     vaultPath: String,
     card: ReviewCardViewDto,
+    sparks: List<RelatedNoteSparkDto>,
+    onOpenRelated: (String) -> Unit,
     onDismiss: () -> Unit,
     onEnterFullPage: () -> Unit,
 ) {
@@ -1033,6 +1273,15 @@ private fun SlicePreviewDialog(
                                 compact = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
+                        }
+                    }
+                }
+
+                if (sparks.isNotEmpty()) {
+                    Column {
+                        Text(strings.relatedSparksTitle, style = MaterialTheme.typography.labelMedium)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            sparks.take(2).forEach { spark -> RelatedSparkChip(spark, onOpenRelated) }
                         }
                     }
                 }

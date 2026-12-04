@@ -2,11 +2,21 @@ package com.saltnote.ui.state
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import com.saltnote.bridge.CancelHandle
 import com.saltnote.bridge.CanvasSnapshotDto
+import com.saltnote.bridge.EmbeddingSyncReportDto
+import com.saltnote.bridge.FeynmanEvaluationDto
+import com.saltnote.bridge.HaloCitationDto
+import com.saltnote.bridge.HaloTurnDto
+import com.saltnote.bridge.InboxPageSuggestionDto
+import com.saltnote.bridge.LeechSplitProposalDto
+import com.saltnote.bridge.LearningInsightsSummaryDto
+import com.saltnote.bridge.RelatedNoteSparkDto
+import com.saltnote.bridge.TransferQuizItemDto
 import com.saltnote.bridge.ConnectivityTestResultDto
 import com.saltnote.bridge.DEFAULT_PEN_PALETTE_ARGB
 import com.saltnote.bridge.DeviceStateDto
@@ -57,6 +67,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -165,6 +176,22 @@ data class ActiveCrystalBubble(
     val cardDrafts: List<FlashcardDraftDto> = emptyList(),
     val fused: Boolean = false,
     val cardsImported: Boolean = false,
+    val thread: List<HaloTurnDto> = emptyList(),
+    val citations: List<HaloCitationDto> = emptyList(),
+    val isExtractingMisconception: Boolean = false,
+    val isImportingCards: Boolean = false,
+)
+
+data class WeaknessBriefingState(
+    val scopeType: String,
+    val scopeKey: String,
+    val title: String,
+    val isStreaming: Boolean = false,
+    val markdown: String = "",
+    val citations: List<HaloCitationDto> = emptyList(),
+    val errorMessage: String? = null,
+    val savedDocId: String? = null,
+    val isSaving: Boolean = false,
 )
 
 class SaltAppState(
@@ -266,6 +293,8 @@ class SaltAppState(
     val haloPresets = mutableStateListOf<HaloPresetDto>()
     var activeCrystal by mutableStateOf<ActiveCrystalBubble?>(null)
     private var activeCancelHandle: CancelHandle? = null
+    private var haloRequestId = 0L
+    private var pageOpenRequestId = 0L
 
     // FSRS Review & v0.2 Micro-Session State
     val dueCards = mutableStateListOf<FsrsCardStateDto>()
@@ -280,6 +309,59 @@ class SaltAppState(
     var geekSwipeEnabled by mutableStateOf(true)
     var isMicroSessionFinished by mutableStateOf(false)
     var activeSlicePreviewCard by mutableStateOf<ReviewCardViewDto?>(null)
+
+    var activeCardHint by mutableStateOf<String?>(null)
+        private set
+    var isLoadingCardHint by mutableStateOf(false)
+        private set
+    var feynmanExpanded by mutableStateOf(false)
+    var feynmanInput by mutableStateOf("")
+    var feynmanEvaluation by mutableStateOf<FeynmanEvaluationDto?>(null)
+        private set
+    var isEvaluatingFeynman by mutableStateOf(false)
+        private set
+    var activeTransferQuiz by mutableStateOf<TransferQuizItemDto?>(null)
+        private set
+    var isLoadingTransferQuiz by mutableStateOf(false)
+        private set
+    var transferQuizAnswerRevealed by mutableStateOf(false)
+    var leechTargetCard by mutableStateOf<ReviewCardViewDto?>(null)
+        private set
+    var activeLeechProposal by mutableStateOf<LeechSplitProposalDto?>(null)
+        private set
+    var isLoadingLeechProposal by mutableStateOf(false)
+        private set
+    var leechErrorMessage by mutableStateOf<String?>(null)
+        private set
+    var isApplyingLeechSplit by mutableStateOf(false)
+        private set
+    var activeReviewFocusLabel by mutableStateOf<String?>(null)
+        private set
+    var isBuildingReviewSession by mutableStateOf(false)
+        private set
+    var learningInsights by mutableStateOf<LearningInsightsSummaryDto?>(null)
+        private set
+    var relatedSparks by mutableStateOf<List<RelatedNoteSparkDto>>(emptyList())
+        private set
+    var sliceRelatedSparks by mutableStateOf<List<RelatedNoteSparkDto>>(emptyList())
+        private set
+    var weaknessBriefing by mutableStateOf<WeaknessBriefingState?>(null)
+        private set
+    var isSyncingEmbeddings by mutableStateOf(false)
+        private set
+    var lastEmbeddingReport by mutableStateOf<EmbeddingSyncReportDto?>(null)
+        private set
+    val inboxSuggestions = mutableStateMapOf<String, InboxPageSuggestionDto>()
+    private var reviewSessionRequestId = 0L
+    private var recallRequestId = 0L
+    private var leechRequestId = 0L
+    private var submittingMicroCardId: String? = null
+    private var briefingCancelHandle: CancelHandle? = null
+    private var briefingRequestId = 0L
+    private var insightsJob: Job? = null
+    private var relatedSparksJob: Job? = null
+    private var sliceSparksJob: Job? = null
+    private var inboxSuggestionsJob: Job? = null
 
     // Salt Inbox (盐池) State
     val inboxItems = mutableStateListOf<InboxItemViewDto>()
@@ -695,6 +777,8 @@ class SaltAppState(
         pairedPeers.clear()
         pairedPeers.addAll(third.fourth)
         updateInboxThumbFallbackMap(allInbox)
+        refreshLearningInsights()
+        refreshInboxSuggestions(third.second)
     }
 
     private fun updateInboxThumbFallbackMap(items: List<InboxItemViewDto>) {
@@ -742,8 +826,22 @@ class SaltAppState(
                 canvasViewports.clear()
                 inboxThumbFallbackByPrimary.clear()
                 selectedImageId = null
-                activeCrystal = null
+                closeCrystalBubble()
+                cancelAndCloseWeaknessBriefing()
+                reviewSessionRequestId++
+                isBuildingReviewSession = false
+                resetActiveRecallState()
+                isApplyingLeechSplit = false
+                dismissLeechDialog()
+                activeReviewFocusLabel = null
+                learningInsights = null
+                relatedSparks = emptyList()
+                sliceRelatedSparks = emptyList()
+                inboxSuggestions.clear()
+                lastEmbeddingReport = null
+                isSyncingEmbeddings = false
                 microSessionPlan = null
+                isMicroSessionFinished = false
                 activeSlicePreviewCard = null
                 isDocumentLargeScreenMode = false
                 isCanvasFocusMode = false
@@ -783,10 +881,13 @@ class SaltAppState(
     }
 
     private suspend fun reloadCurrentPageInPlace(pageId: String) {
+        val source = client
         val snap = withContext(Dispatchers.IO) {
-            runCatching { client.getPageSnapshot(pageId) }.getOrNull()
+            runCatching { source.getPageSnapshot(pageId) }.getOrNull()
         } ?: return
+        if (client !== source || activePage?.meta?.pageId != pageId) return
         activePage = snap
+        refreshRelatedSparksForPage(pageId)
         val standalone = snap.canvases.filter { !it.isInline && !it.deleted }
         if (snap.canvases.none { it.canvasId == activeCanvasId && !it.deleted }) {
             activeCanvasId = standalone.firstOrNull()?.canvasId ?: "main"
@@ -814,14 +915,15 @@ class SaltAppState(
         activePage?.meta?.pageId?.let { curPid ->
             canvasViewports[curPid to activeCanvasId] = Triple(panX, panY, zoom)
         }
+        val source = client
+        val requestId = ++pageOpenRequestId
         scope.launch {
             flushPendingBodyImmediately()
-            withContext(Dispatchers.IO) {
-                runCatching { client.flushDeltas() }
-            }
             val snap = withContext(Dispatchers.IO) {
-                runCatching { client.getPageSnapshot(pageId) }.getOrNull()
+                runCatching { source.flushDeltas() }
+                runCatching { source.getPageSnapshot(pageId) }.getOrNull()
             } ?: return@launch
+            if (client !== source || requestId != pageOpenRequestId) return@launch
 
             val priorVisit = uiPrefs.recentPages.firstOrNull { it.pageId == pageId }
             val standaloneCanvases = snap.canvases.filter { !it.isInline && !it.deleted }
@@ -847,7 +949,12 @@ class SaltAppState(
                 else -> if (snap.meta.mode == "journal") EditorViewMode.Canvas else EditorViewMode.Document
             }
 
+            if (activePage?.meta?.pageId != pageId) {
+                closeCrystalBubble()
+                relatedSparks = emptyList()
+            }
             activePage = snap
+            refreshRelatedSparksForPage(pageId)
             activeCanvasId = nextCanvasId
             activeDocId = nextDocId
             editableBody = activeDocs.firstOrNull { it.docId == nextDocId }?.bodyMarkdown
@@ -1449,6 +1556,7 @@ class SaltAppState(
             "halo_amber" -> "builtin.amber_expand"
             "halo_glacier" -> "builtin.glacier_card"
             "halo_mineral" -> "builtin.mineral_ocr"
+            "halo_emerald" -> "builtin.emerald_tutor"
             else -> null
         }
         if (haloPresetId != null) {
@@ -1682,161 +1790,199 @@ class SaltAppState(
         presetId: String,
         lassoPoints: List<StrokeSample>,
     ) {
-        cancelActiveCrystalStream()
-        val preset = haloPresets.firstOrNull { it.presetId == presetId }
-        activeCrystal = ActiveCrystalBubble(
-            presetId = presetId,
-            presetName = preset?.name ?: presetId,
-            accentHex = preset?.colorHex ?: "#F5C242",
-            isStreaming = true,
-        )
-
-        val listener = buildHaloStreamListener(pageId, presetId)
-        scope.launch {
-            flushPendingBodyImmediately()
-            runCatching {
-                withContext(Dispatchers.IO) {
-                    client.triggerCanvasHalo(
-                        pageId = pageId,
-                        canvasId = canvasId,
-                        presetId = presetId,
-                        lassoPoints = lassoPoints,
-                        providerId = null,
-                        outputLanguageHint = effectiveAiLanguageCode,
-                        listener = listener,
-                    )
-                }
-            }.onSuccess { handle ->
-                activeCancelHandle = handle
-            }.onFailure { err ->
-                val isPrivacy = err::class.simpleName == "PrivacyBlocked" ||
-                    err.message?.contains("PrivacyBlocked", ignoreCase = true) == true ||
-                    err.message?.contains("#private", ignoreCase = true) == true
-                activeCrystal = activeCrystal?.copy(
-                    isStreaming = false,
-                    errorCode = if (isPrivacy) "PRIVACY_BLOCKED" else "ROUTER_ERROR",
-                    errorMessage = if (isPrivacy) {
-                        strings.privateBlockError
-                    } else {
-                        err.message ?: strings.requestFailed
-                    },
-                )
-            }
+        startHaloStream(pageId, newCrystalBubble(presetId), flushBody = true) { source, language, listener ->
+            source.triggerCanvasHalo(pageId, canvasId, presetId, lassoPoints, null, language, listener)
         }
     }
 
     fun triggerTextHalo(presetId: String, selectedText: String) {
-        val pid = activePage?.meta?.pageId ?: return
-        val did = activeDocId
-        val excerpt = selectedText.ifBlank { editableBody.takeLast(240) }
-        cancelActiveCrystalStream()
+        val pageId = activePage?.meta?.pageId ?: return
+        val docId = activeDocId
+        val body = editableBody
+        val excerpt = selectedText.ifBlank { body.takeLast(240) }
+        startHaloStream(pageId, newCrystalBubble(presetId), flushBody = true) { source, language, listener ->
+            source.triggerTextHaloInDoc(pageId, docId, presetId, body.length, excerpt, null, language, listener)
+        }
+    }
+
+    private fun newCrystalBubble(presetId: String): ActiveCrystalBubble {
         val preset = haloPresets.firstOrNull { it.presetId == presetId }
-        activeCrystal = ActiveCrystalBubble(
+        return ActiveCrystalBubble(
             presetId = presetId,
             presetName = preset?.name ?: presetId,
             accentHex = preset?.colorHex ?: "#F5C242",
-            isStreaming = true,
         )
+    }
 
-        val listener = buildHaloStreamListener(pid, presetId)
+    private fun startHaloStream(
+        pageId: String,
+        bubble: ActiveCrystalBubble,
+        previous: ActiveCrystalBubble? = null,
+        flushBody: Boolean = false,
+        request: (SaltNoteClient, String, HaloStreamListener) -> CancelHandle,
+    ) {
+        cancelActiveCrystalStream()
+        val requestId = haloRequestId
+        val source = client
+        val language = effectiveAiLanguageCode
+        activeCrystal = bubble.copy(isStreaming = true, errorCode = null, errorMessage = null)
+        val listener = buildHaloStreamListener(pageId, bubble.presetId, requestId, source, previous)
         scope.launch {
-            flushPendingBodyImmediately()
+            if (flushBody) flushPendingBodyImmediately()
+            if (requestId != haloRequestId) return@launch
             runCatching {
-                withContext(Dispatchers.IO) {
-                    client.triggerTextHaloInDoc(
-                        pageId = pid,
-                        docId = did,
-                        presetId = presetId,
-                        anchorOffset = editableBody.length,
-                        selectedText = excerpt,
-                        providerId = null,
-                        outputLanguageHint = effectiveAiLanguageCode,
-                        listener = listener,
-                    )
-                }
+                withContext(Dispatchers.IO) { request(source, language, listener) }
             }.onSuccess { handle ->
-                activeCancelHandle = handle
-            }.onFailure { err ->
-                val isPrivacy = err::class.simpleName == "PrivacyBlocked" ||
-                    err.message?.contains("PrivacyBlocked", ignoreCase = true) == true ||
-                    err.message?.contains("#private", ignoreCase = true) == true
-                activeCrystal = activeCrystal?.copy(
-                    isStreaming = false,
-                    errorCode = if (isPrivacy) "PRIVACY_BLOCKED" else "ROUTER_ERROR",
-                    errorMessage = if (isPrivacy) {
-                        strings.privateBlockError
-                    } else {
-                        err.message ?: strings.requestFailed
-                    },
-                )
+                if (requestId == haloRequestId && activeCrystal?.isStreaming == true) {
+                    activeCancelHandle = handle
+                } else {
+                    handle.cancel()
+                }
+            }.onFailure { error ->
+                val code = if (isPrivacyBlocked(error)) "PRIVACY_BLOCKED" else "ROUTER_ERROR"
+                listener.onError(code, error.message ?: strings.requestFailed)
             }
         }
     }
 
-    private fun buildHaloStreamListener(pageId: String, presetId: String): HaloStreamListener =
-        object : HaloStreamListener {
-            override fun onDelta(chunk: String) {
-                scope.launch {
-                    val cur = activeCrystal ?: return@launch
-                    activeCrystal = cur.copy(markdown = cur.markdown + chunk)
-                }
+    private fun buildHaloStreamListener(
+        pageId: String,
+        presetId: String,
+        requestId: Long,
+        source: SaltNoteClient,
+        previous: ActiveCrystalBubble?,
+    ): HaloStreamListener = object : HaloStreamListener {
+        override fun onDelta(chunk: String) {
+            scope.launch {
+                val current = activeCrystal ?: return@launch
+                if (requestId != haloRequestId || !current.isStreaming) return@launch
+                activeCrystal = current.copy(markdown = current.markdown + chunk)
             }
+        }
 
-            override fun onComplete(fullMarkdown: String, halo: HaloAnnotationDto?) {
-                scope.launch {
-                    val drafts = if (presetId == "builtin.glacier_card") {
-                        withContext(Dispatchers.IO) { client.parseFlashcardDrafts(fullMarkdown) }
-                    } else {
-                        emptyList()
+        override fun onComplete(fullMarkdown: String, halo: HaloAnnotationDto?) {
+            scope.launch {
+                if (requestId != haloRequestId) return@launch
+                val drafts = if (presetId == "builtin.glacier_card" && previous == null) {
+                    withContext(Dispatchers.IO) {
+                        runCatching { source.parseFlashcardDrafts(fullMarkdown) }.getOrDefault(emptyList())
                     }
-                    activeCrystal = activeCrystal?.copy(
-                        isStreaming = false,
-                        markdown = fullMarkdown,
-                        persistedHalo = halo,
-                        cardDrafts = drafts,
-                    )
-                    activeCancelHandle = null
-                    activePage = withContext(Dispatchers.IO) {
-                        runCatching { client.getPageSnapshot(pageId) }.getOrNull()
-                    }
+                } else {
+                    previous?.cardDrafts.orEmpty()
                 }
-            }
-
-            override fun onError(code: String, message: String) {
-                scope.launch {
-                    activeCrystal = activeCrystal?.copy(
-                        isStreaming = false,
-                        errorCode = code,
-                        errorMessage = if (code == "PRIVACY_BLOCKED") {
-                            strings.privateBlockError
-                        } else {
-                            message
-                        },
-                    )
-                    activeCancelHandle = null
+                if (requestId != haloRequestId) return@launch
+                val current = activeCrystal ?: return@launch
+                activeCrystal = current.copy(
+                    isStreaming = false,
+                    markdown = fullMarkdown,
+                    persistedHalo = halo ?: previous?.persistedHalo,
+                    thread = halo?.thread.orEmpty(),
+                    citations = halo?.citations.orEmpty(),
+                    cardDrafts = drafts,
+                    fused = halo?.fused ?: current.fused,
+                )
+                activeCancelHandle = null
+                if (halo != null) {
+                    reloadCurrentPageInPlace(pageId)
+                    if (source === client) scheduleAutoSync(isCapture = false)
                 }
             }
         }
 
-    fun openPersistedHaloBubble(halo: HaloAnnotationDto) {
-        val preset = haloPresets.firstOrNull { it.presetId == halo.presetId }
-        scope.launch {
-            val drafts = if (halo.presetId == "builtin.glacier_card") {
-                withContext(Dispatchers.IO) { client.parseFlashcardDrafts(halo.responseMarkdown) }
-            } else {
-                emptyList()
+        override fun onError(code: String, message: String) {
+            scope.launch {
+                if (requestId != haloRequestId) return@launch
+                val displayMessage = if (code == "PRIVACY_BLOCKED") strings.privateBlockError else message
+                activeCancelHandle = null
+                if (previous != null) {
+                    activeCrystal = previous.copy(isCollapsed = activeCrystal?.isCollapsed ?: previous.isCollapsed)
+                    showToast(displayMessage)
+                } else {
+                    activeCrystal = activeCrystal?.copy(
+                        isStreaming = false,
+                        errorCode = code,
+                        errorMessage = displayMessage,
+                    )
+                }
             }
-            activeCrystal = ActiveCrystalBubble(
-                presetId = halo.presetId,
-                presetName = preset?.name ?: halo.presetId,
-                accentHex = preset?.colorHex ?: "#F5C242",
-                isStreaming = false,
-                isCollapsed = halo.collapsed,
-                markdown = halo.responseMarkdown,
-                persistedHalo = halo,
-                cardDrafts = drafts,
-                fused = halo.fused,
-            )
+        }
+    }
+
+    fun openPersistedHaloBubble(halo: HaloAnnotationDto) {
+        cancelActiveCrystalStream()
+        val requestId = haloRequestId
+        val source = client
+        activeCrystal = newCrystalBubble(halo.presetId).copy(
+            isCollapsed = halo.collapsed,
+            markdown = halo.responseMarkdown,
+            persistedHalo = halo,
+            thread = halo.thread,
+            citations = halo.citations,
+            fused = halo.fused,
+        )
+        if (halo.presetId == "builtin.glacier_card") {
+            scope.launch {
+                val initialOutput = halo.thread.firstOrNull { it.role == "assistant" }?.content ?: halo.responseMarkdown
+                val drafts = withContext(Dispatchers.IO) {
+                    runCatching { source.parseFlashcardDrafts(initialOutput) }.getOrDefault(emptyList())
+                }
+                if (haloRequestId == requestId) activeCrystal = activeCrystal?.copy(cardDrafts = drafts)
+            }
+        }
+    }
+
+    fun sendHaloFollowUp(userMessage: String, quickAction: String? = null) {
+        val current = activeCrystal ?: return
+        val halo = current.persistedHalo ?: return
+        if (current.isStreaming || current.isExtractingMisconception || current.isImportingCards) return
+        val displayMessage = when (quickAction) {
+            "next_hint" -> strings.haloQuickNextHint
+            "reveal_solution" -> strings.haloQuickRevealSolution
+            "example" -> strings.haloQuickExample
+            "simplify" -> strings.haloQuickSimplify
+            "quiz" -> strings.haloQuickQuiz
+            else -> userMessage.trim()
+        }
+        if (displayMessage.isBlank()) return
+        val history = current.thread.ifEmpty {
+            listOf(HaloTurnDto(halo.haloId, "assistant", current.markdown, createdAtUtc = halo.createdAtUtc))
+        }
+        val optimistic = HaloTurnDto(
+            turnId = "pending-${haloRequestId + 1}",
+            role = "user",
+            content = displayMessage,
+            createdAtUtc = System.currentTimeMillis(),
+        )
+        startHaloStream(
+            halo.pageId,
+            current.copy(markdown = "", thread = history + optimistic),
+            previous = current,
+        ) { source, language, listener ->
+            source.replyHaloThread(halo.pageId, halo.haloId, displayMessage, quickAction, null, language, listener)
+        }
+    }
+
+    fun crystallizeMisconceptionCards() {
+        val current = activeCrystal ?: return
+        val halo = current.persistedHalo ?: return
+        if (current.isStreaming || current.isExtractingMisconception || current.isImportingCards) return
+        val requestId = haloRequestId
+        val source = client
+        val language = effectiveAiLanguageCode
+        activeCrystal = current.copy(isExtractingMisconception = true)
+        scope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    source.crystallizeHaloMisconceptionCards(
+                        halo.pageId, halo.haloId, providerId = null, outputLanguageHint = language,
+                    )
+                }
+            }
+            if (requestId != haloRequestId) return@launch
+            activeCrystal = activeCrystal?.copy(isExtractingMisconception = false)
+            result.onSuccess { drafts ->
+                activeCrystal = activeCrystal?.copy(cardDrafts = drafts, cardsImported = false)
+            }.onFailure { showToast(learningErrorMessage(it)) }
         }
     }
 
@@ -1883,6 +2029,7 @@ class SaltAppState(
     }
 
     private fun cancelActiveCrystalStream() {
+        haloRequestId++
         activeCancelHandle?.cancel()
         activeCancelHandle = null
     }
@@ -1918,19 +2065,47 @@ class SaltAppState(
     }
 
     fun importCrystalDraftCardsToFsrs() {
-        val cur = activeCrystal ?: return
-        val pageId = activePage?.meta?.pageId ?: return
-        if (cur.cardDrafts.isEmpty()) return
+        val current = activeCrystal ?: return
+        val pageId = current.persistedHalo?.pageId ?: activePage?.meta?.pageId ?: return
+        if (current.cardDrafts.isEmpty() || current.cardsImported || current.isImportingCards ||
+            current.isStreaming || current.isExtractingMisconception
+        ) return
+
+        val source = client
+        val requestId = haloRequestId
+        activeCrystal = current.copy(isImportingCards = true)
         scope.launch {
-            withContext(Dispatchers.IO) {
-                for (draft in cur.cardDrafts) {
-                    client.createFlashcard(pageId, cur.persistedHalo?.haloId, draft.front, draft.back)
+            var imported = 0
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    for (draft in current.cardDrafts) {
+                        if (current.presetId == "builtin.emerald_tutor") {
+                            source.createEnrichedFlashcard(
+                                pageId, current.persistedHalo?.haloId, draft.front, draft.back,
+                                cardKind = "misconception",
+                            )
+                        } else {
+                            source.createFlashcard(pageId, current.persistedHalo?.haloId, draft.front, draft.back)
+                        }
+                        imported++
+                    }
                 }
             }
-            activeCrystal = cur.copy(cardsImported = true)
-            refreshCardsOnly()
-            showToast("${strings.addedCardsToastPrefix}${cur.cardDrafts.size}${strings.addedCardsToastSuffix}")
-            scheduleAutoSync(isCapture = false)
+            if (source !== client) return@launch
+            if (requestId == haloRequestId) {
+                activeCrystal = activeCrystal?.copy(
+                    cardsImported = result.isSuccess,
+                    isImportingCards = false,
+                    cardDrafts = if (result.isSuccess) current.cardDrafts else current.cardDrafts.drop(imported),
+                )
+            }
+            if (imported > 0) {
+                refreshCardsOnly()
+                scheduleAutoSync(isCapture = false)
+            }
+            result.onSuccess {
+                showToast("${strings.addedCardsToastPrefix}$imported${strings.addedCardsToastSuffix}")
+            }.onFailure { showToast("${strings.saveFailedPrefix}${it.message}") }
         }
     }
 
@@ -2024,6 +2199,8 @@ class SaltAppState(
         cfg.copy(
             uiLanguage = uiLanguage,
             aiOutputLanguage = aiOutputLanguage,
+            defaultEmbeddingProvider = cfg.defaultEmbeddingProvider.trim(),
+            embeddingModel = cfg.embeddingModel.trim(),
             providers = cfg.providers.map { p ->
                 val firstUrlLine = p.baseUrl.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: ""
                 val cleanUrl = firstUrlLine
@@ -2064,17 +2241,21 @@ class SaltAppState(
         }
     }
 
+    private fun saveProviderSecrets(source: SaltNoteClient, unsavedSecrets: Map<String, String>) {
+        unsavedSecrets.forEach { (keyRef, rawSecret) ->
+            val secret = rawSecret.replace("\n", "").replace("\r", "").trim()
+            if (keyRef.isNotBlank() && secret.isNotEmpty()) {
+                source.secretVault.putSecret(keyRef, secret)
+            }
+        }
+    }
+
     fun saveRouterConfig(cfg: RouterConfigDto, unsavedSecrets: Map<String, String> = emptyMap()) {
         val clean = sanitizeRouterConfig(cfg)
         scope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
-                    unsavedSecrets.forEach { (keyRef, rawSecret) ->
-                        val secret = rawSecret.replace("\n", "").replace("\r", "").trim()
-                        if (keyRef.isNotBlank() && secret.isNotEmpty()) {
-                            client.secretVault.putSecret(keyRef, secret)
-                        }
-                    }
+                    saveProviderSecrets(client, unsavedSecrets)
                     client.saveRouterConfig(clean)
                 }
             }.onSuccess {
@@ -2442,6 +2623,7 @@ class SaltAppState(
             dueCards.addAll(due)
             allCards.clear()
             allCards.addAll(all)
+            refreshLearningInsights()
         }
     }
 
@@ -2463,6 +2645,7 @@ class SaltAppState(
             inboxItems.clear()
             inboxItems.addAll(list)
             updateInboxThumbFallbackMap(allList)
+            refreshInboxSuggestions(list)
         }
     }
 
@@ -2732,7 +2915,24 @@ class SaltAppState(
             showToast(strings.recentNotesEmpty)
             return
         }
+        consumeInboxIntoPage(item, targetPid)
+    }
+
+    fun consumeInboxIntoSuggestedPage(item: InboxItemViewDto, suggestion: InboxPageSuggestionDto) {
+        if (inboxItems.none { it.inboxId == item.inboxId && it.state == "unprocessed" }) return
+        consumeInboxIntoPage(item, suggestion.pageId, openTarget = true)
+    }
+
+    private fun consumeInboxIntoPage(
+        item: InboxItemViewDto,
+        targetPid: String,
+        openTarget: Boolean = false,
+    ) {
         if (activePage?.meta?.pageId == targetPid) {
+            if (openTarget) {
+                showSaltTray = false
+                selectedTab = NavTab.Notes
+            }
             consumeInboxIntoActivePage(item)
             return
         }
@@ -2741,7 +2941,7 @@ class SaltAppState(
             var usedThumbFallback = false
             runCatching {
                 val snap = withContext(Dispatchers.IO) { client.getPageSnapshot(targetPid) }
-                val targetDoc = snap.documents.firstOrNull()
+                val targetDoc = snap.documents.firstOrNull { !it.deleted }
                 val targetDocId = targetDoc?.docId ?: "main"
                 val baseBody = targetDoc?.bodyMarkdown ?: snap.bodyMarkdown
                 if (item.kind == InboxKindDto.PhotoNote && !item.primaryAssetPath.isNullOrBlank()) {
@@ -2766,6 +2966,12 @@ class SaltAppState(
                 }
                 recordVisitInBackground(targetPid, "document", null, targetDocId)
             }.onSuccess {
+                if (openTarget) {
+                    showSaltTray = false
+                    openPage(targetPid, initialMode = EditorViewMode.Document)
+                } else {
+                    reloadCurrentPageInPlace(targetPid)
+                }
                 refreshInboxOnly()
                 refreshPageListOnly()
                 showToast(if (usedThumbFallback) strings.inboxThumbFallbackToast else strings.inboxConsumedToast)
@@ -2778,39 +2984,8 @@ class SaltAppState(
 
     fun triggerInboxDirectHalo(item: InboxItemViewDto, presetId: String) {
         val pageId = activePage?.meta?.pageId ?: pages.firstOrNull()?.meta?.pageId ?: return
-        cancelActiveCrystalStream()
-        val preset = haloPresets.firstOrNull { it.presetId == presetId }
-        activeCrystal = ActiveCrystalBubble(
-            presetId = presetId,
-            presetName = preset?.name ?: presetId,
-            accentHex = preset?.colorHex ?: "#8D99AE",
-            isStreaming = true,
-        )
-        val listener = buildHaloStreamListener(pageId, presetId)
-        scope.launch {
-            runCatching {
-                withContext(Dispatchers.IO) {
-                    client.triggerInboxHalo(
-                        inboxId = item.inboxId,
-                        pageId = pageId,
-                        presetId = presetId,
-                        providerId = null,
-                        outputLanguageHint = effectiveAiLanguageCode,
-                        listener = listener,
-                    )
-                }
-            }.onSuccess { handle ->
-                activeCancelHandle = handle
-            }.onFailure { err ->
-                val isPrivacy = err::class.simpleName == "PrivacyBlocked" ||
-                    err.message?.contains("PrivacyBlocked", ignoreCase = true) == true ||
-                    err.message?.contains("#private", ignoreCase = true) == true
-                activeCrystal = activeCrystal?.copy(
-                    isStreaming = false,
-                    errorCode = if (isPrivacy) "PRIVACY_BLOCKED" else "ROUTER_ERROR",
-                    errorMessage = if (isPrivacy) strings.privateBlockError else (err.message ?: strings.requestFailed),
-                )
-            }
+        startHaloStream(pageId, newCrystalBubble(presetId)) { source, language, listener ->
+            source.triggerInboxHalo(item.inboxId, pageId, presetId, null, language, listener)
         }
     }
 
@@ -2861,42 +3036,429 @@ class SaltAppState(
         microSessionBudgetSecs = budgetSeconds
         microSessionEnergyLevel = energyLevel
         microSessionRescueMode = rescueMode
+        buildReviewSession(null) { source ->
+            source.buildMicroReviewSession(budgetSeconds, energyLevel, rescueMode)
+        }
+    }
+
+    fun startFocusedMicroReview(focusPageId: String?, focusTag: String?, label: String) {
+        val budget = microSessionBudgetSecs
+        val energy = microSessionEnergyLevel
+        val rescue = microSessionRescueMode
+        buildReviewSession(label) { source ->
+            source.buildFocusedMicroReviewSession(budget, energy, rescue, focusPageId, focusTag)
+        }
+        selectedTab = NavTab.Review
+    }
+
+    private fun buildReviewSession(
+        focusLabel: String?,
+        build: suspend (SaltNoteClient) -> MicroSessionPlanDto,
+    ) {
+        val source = client
+        val requestId = ++reviewSessionRequestId
+        val previousFocus = activeReviewFocusLabel.takeUnless { isBuildingReviewSession }
+        activeReviewFocusLabel = focusLabel
+        isBuildingReviewSession = true
+        resetActiveRecallState()
+        dismissLeechDialog()
         scope.launch {
-            runCatching {
-                withContext(Dispatchers.IO) {
-                    client.buildMicroReviewSession(budgetSeconds, energyLevel, rescueMode)
-                }
-            }.onSuccess { plan ->
+            val result = runCatching { withContext(Dispatchers.IO) { build(source) } }
+            if (requestId != reviewSessionRequestId || source !== client) return@launch
+            isBuildingReviewSession = false
+            result.onSuccess { plan ->
                 microSessionPlan = plan
                 microSessionIndex = 0
                 isMicroSessionFinished = plan.cards.isEmpty()
                 currentCardRevealed = false
                 cardShownAtMs = System.currentTimeMillis()
-            }.onFailure { err ->
-                showToast("${strings.requestFailed}: ${err.message}")
+            }.onFailure {
+                activeReviewFocusLabel = previousFocus
+                showToast(learningErrorMessage(it))
             }
         }
     }
 
+    private fun isCurrentMicroCard(card: ReviewCardViewDto): Boolean =
+        !isBuildingReviewSession && !isMicroSessionFinished &&
+            microSessionPlan?.cards?.getOrNull(microSessionIndex)?.cardId == card.cardId
+
     fun submitMicroCardRating(card: ReviewCardViewDto, rating: Int) {
-        recordCardVisit(card.cardId, card.pageId)
+        if (!isCurrentMicroCard(card) || submittingMicroCardId != null || isApplyingLeechSplit) return
+        val source = client
+        val sessionRequest = reviewSessionRequestId
         val elapsedMs = (System.currentTimeMillis() - cardShownAtMs).coerceIn(500L, 600_000L).toInt()
+        submittingMicroCardId = card.cardId
         scope.launch {
-            withContext(Dispatchers.IO) {
-                runCatching { client.submitCardReview(card.pageId, card.cardId, rating, elapsedMs) }
+            val result = runCatching {
+                withContext(Dispatchers.IO) { source.submitCardReview(card.pageId, card.cardId, rating, elapsedMs) }
             }
-            currentCardRevealed = false
-            cardShownAtMs = System.currentTimeMillis()
-            val plan = microSessionPlan
-            if (plan != null && microSessionIndex + 1 < plan.cards.size) {
-                microSessionIndex += 1
-            } else {
-                isMicroSessionFinished = true
-            }
-            refreshCardsOnly()
-            scheduleAutoSync(isCapture = false)
+            submittingMicroCardId = null
+            if (source !== client) return@launch
+            result.onSuccess {
+                recordCardVisit(card.cardId, card.pageId)
+                if (sessionRequest == reviewSessionRequestId && isCurrentMicroCard(card)) {
+                    dismissLeechDialog()
+                    resetActiveRecallState()
+                    currentCardRevealed = false
+                    cardShownAtMs = System.currentTimeMillis()
+                    val cardCount = microSessionPlan?.cards?.size ?: 0
+                    if (microSessionIndex + 1 < cardCount) {
+                        microSessionIndex++
+                    } else {
+                        isMicroSessionFinished = true
+                    }
+                }
+                refreshCardsOnly()
+                scheduleAutoSync(isCapture = false)
+            }.onFailure { showToast("${strings.saveFailedPrefix}${it.message}") }
         }
     }
+
+    private fun resetActiveRecallState() {
+        recallRequestId++
+        activeCardHint = null
+        isLoadingCardHint = false
+        feynmanExpanded = false
+        feynmanInput = ""
+        feynmanEvaluation = null
+        isEvaluatingFeynman = false
+        activeTransferQuiz = null
+        isLoadingTransferQuiz = false
+        transferQuizAnswerRevealed = false
+    }
+
+    fun requestCurrentCardHint(card: ReviewCardViewDto, forceRefresh: Boolean = false) {
+        if (isLoadingCardHint || (!forceRefresh && activeCardHint != null)) return
+        requestActiveRecall(
+            card,
+            setLoading = { isLoadingCardHint = it },
+            request = { source, language ->
+                source.requestCardHint(card.pageId, card.cardId, forceRefresh, outputLanguageHint = language)
+            },
+            onResult = {
+                activeCardHint = it.hintText
+                if (!it.cached) scheduleAutoSync(isCapture = false)
+            },
+        )
+    }
+
+    fun submitFeynmanExplanation(card: ReviewCardViewDto) {
+        val explanation = feynmanInput.trim()
+        if (isEvaluatingFeynman || explanation.isBlank()) return
+        requestActiveRecall(
+            card,
+            setLoading = { isEvaluatingFeynman = it },
+            request = { source, language ->
+                source.evaluateFeynmanAnswer(card.pageId, card.cardId, explanation, outputLanguageHint = language)
+            },
+            onResult = { feynmanEvaluation = it },
+        )
+    }
+
+    fun adoptFeynmanRating(card: ReviewCardViewDto, rating: Int) {
+        if (rating in 1..4) submitMicroCardRating(card, rating)
+    }
+
+    fun generateCurrentCardTransferQuiz(card: ReviewCardViewDto) {
+        if (isLoadingTransferQuiz || activeTransferQuiz != null) return
+        requestActiveRecall(
+            card,
+            setLoading = { isLoadingTransferQuiz = it },
+            request = { source, language ->
+                source.generateTransferQuiz(card.pageId, card.cardId, outputLanguageHint = language)
+            },
+            onResult = {
+                activeTransferQuiz = it
+                transferQuizAnswerRevealed = false
+            },
+        )
+    }
+
+    private fun <T> requestActiveRecall(
+        card: ReviewCardViewDto,
+        setLoading: (Boolean) -> Unit,
+        request: (SaltNoteClient, String) -> T,
+        onResult: (T) -> Unit,
+    ) {
+        if (!isCurrentMicroCard(card)) return
+        val requestId = recallRequestId
+        val source = client
+        val language = effectiveAiLanguageCode
+        setLoading(true)
+        scope.launch {
+            val result = runCatching { withContext(Dispatchers.IO) { request(source, language) } }
+            if (requestId != recallRequestId || source !== client) return@launch
+            setLoading(false)
+            if (isCurrentMicroCard(card)) result.onSuccess(onResult).onFailure { showToast(learningErrorMessage(it)) }
+        }
+    }
+
+    fun requestLeechRemediation(card: ReviewCardViewDto) {
+        if (isLoadingLeechProposal || isApplyingLeechSplit) return
+        val requestId = ++leechRequestId
+        val source = client
+        val language = effectiveAiLanguageCode
+        leechTargetCard = card
+        activeLeechProposal = null
+        leechErrorMessage = null
+        isLoadingLeechProposal = true
+        scope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    source.proposeLeechRemediation(card.pageId, card.cardId, outputLanguageHint = language)
+                }
+            }
+            if (requestId != leechRequestId || source !== client) return@launch
+            isLoadingLeechProposal = false
+            result.onSuccess { activeLeechProposal = it }
+                .onFailure { leechErrorMessage = learningErrorMessage(it) }
+        }
+    }
+
+    fun applyLeechSplit(card: ReviewCardViewDto, drafts: List<FlashcardDraftDto>, misconceptionNote: String?) {
+        if (isApplyingLeechSplit || submittingMicroCardId == card.cardId ||
+            drafts.isEmpty() || drafts.any { it.front.isBlank() || it.back.isBlank() }
+        ) return
+
+        val source = client
+        isApplyingLeechSplit = true
+        leechErrorMessage = null
+        scope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    source.applyLeechSplit(card.pageId, card.cardId, drafts, misconceptionNote)
+                }
+            }
+            if (source !== client) return@launch
+            isApplyingLeechSplit = false
+            result.onSuccess {
+                dismissLeechDialog()
+                microSessionPlan?.let { plan ->
+                    val removed = plan.cards.indexOfFirst { it.cardId == card.cardId }
+                    if (removed >= 0) {
+                        val remaining = plan.cards.filterNot { it.cardId == card.cardId }
+                        microSessionPlan = plan.copy(cards = remaining)
+                        when {
+                            removed < microSessionIndex -> microSessionIndex--
+                            removed == microSessionIndex -> {
+                                resetActiveRecallState()
+                                currentCardRevealed = false
+                                cardShownAtMs = System.currentTimeMillis()
+                            }
+                        }
+                        if (microSessionIndex >= remaining.size) isMicroSessionFinished = true
+                    }
+                }
+                refreshCardsOnly()
+                reloadCurrentPageInPlace(card.pageId)
+                showToast(strings.leechAppliedToast)
+                scheduleAutoSync(isCapture = false)
+            }.onFailure {
+                val message = learningErrorMessage(it)
+                if (leechTargetCard?.cardId == card.cardId) leechErrorMessage = message else showToast(message)
+            }
+        }
+    }
+
+    fun dismissLeechDialog() {
+        if (isApplyingLeechSplit) return
+        leechRequestId++
+        leechTargetCard = null
+        activeLeechProposal = null
+        leechErrorMessage = null
+        isLoadingLeechProposal = false
+    }
+
+    fun refreshLearningInsights() {
+        insightsJob?.cancel()
+        val source = client
+        insightsJob = scope.launch {
+            val insights = runCatching { withContext(Dispatchers.IO) { source.getLearningInsights() } }
+            if (isActive && source === client) insights.onSuccess { learningInsights = it }
+        }
+    }
+
+    fun refreshRelatedSparksForPage(pageId: String) {
+        relatedSparksJob?.cancel()
+        val source = client
+        relatedSparksJob = scope.launch {
+            val sparks = runCatching { withContext(Dispatchers.IO) { source.getRelatedNotes(pageId) } }
+            if (isActive && source === client && activePage?.meta?.pageId == pageId) {
+                relatedSparks = sparks.getOrDefault(emptyList())
+            }
+        }
+    }
+
+    fun refreshSliceRelatedSparks(pageId: String) {
+        sliceSparksJob?.cancel()
+        sliceRelatedSparks = emptyList()
+        val source = client
+        sliceSparksJob = scope.launch {
+            val sparks = runCatching { withContext(Dispatchers.IO) { source.getRelatedNotes(pageId, limit = 2) } }
+            if (isActive && source === client && activeSlicePreviewCard?.pageId == pageId) {
+                sliceRelatedSparks = sparks.getOrDefault(emptyList())
+            }
+        }
+    }
+
+    private fun refreshInboxSuggestions(items: List<InboxItemViewDto>) {
+        inboxSuggestionsJob?.cancel()
+        val source = client
+        val candidates = items.filter { it.state == "unprocessed" }
+        inboxSuggestions.keys.retainAll(candidates.map { it.inboxId }.toSet())
+        inboxSuggestionsJob = scope.launch {
+            val suggestions = withContext(Dispatchers.IO) {
+                candidates.mapNotNull { item ->
+                    runCatching { source.suggestInboxTargetPage(item.inboxId) }.getOrNull()?.let {
+                        item.inboxId to it
+                    }
+                }.toMap()
+            }
+            if (source !== client) return@launch
+            inboxSuggestions.clear()
+            inboxSuggestions.putAll(suggestions)
+        }
+    }
+
+    fun startWeaknessBriefing(scopeType: String, scopeKey: String, title: String) {
+        cancelAndCloseWeaknessBriefing()
+        val requestId = briefingRequestId
+        val source = client
+        val language = effectiveAiLanguageCode
+        weaknessBriefing = WeaknessBriefingState(scopeType, scopeKey, title, isStreaming = true)
+        val listener = object : HaloStreamListener {
+            override fun onDelta(chunk: String) {
+                scope.launch {
+                    val current = weaknessBriefing ?: return@launch
+                    if (requestId == briefingRequestId && current.isStreaming) {
+                        weaknessBriefing = current.copy(markdown = current.markdown + chunk)
+                    }
+                }
+            }
+
+            override fun onComplete(fullMarkdown: String, halo: HaloAnnotationDto?) {
+                scope.launch {
+                    if (requestId != briefingRequestId) return@launch
+                    briefingCancelHandle = null
+                    weaknessBriefing = weaknessBriefing?.copy(
+                        isStreaming = false, markdown = fullMarkdown, citations = halo?.citations.orEmpty(),
+                    )
+                }
+            }
+
+            override fun onError(code: String, message: String) {
+                scope.launch {
+                    if (requestId != briefingRequestId) return@launch
+                    briefingCancelHandle = null
+                    weaknessBriefing = weaknessBriefing?.copy(
+                        isStreaming = false,
+                        errorMessage = if (code == "PRIVACY_BLOCKED") strings.privateBlockError else message,
+                    )
+                }
+            }
+        }
+        scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    source.streamWeaknessBriefing(scopeType, scopeKey, outputLanguageHint = language, listener = listener)
+                }
+            }.onSuccess { handle ->
+                if (requestId == briefingRequestId && weaknessBriefing?.isStreaming == true) {
+                    briefingCancelHandle = handle
+                } else {
+                    handle.cancel()
+                }
+            }.onFailure { error ->
+                val code = if (isPrivacyBlocked(error)) "PRIVACY_BLOCKED" else "ROUTER_ERROR"
+                listener.onError(code, learningErrorMessage(error))
+            }
+        }
+    }
+
+    fun cancelAndCloseWeaknessBriefing() {
+        briefingRequestId++
+        briefingCancelHandle?.cancel()
+        briefingCancelHandle = null
+        weaknessBriefing = null
+    }
+
+    fun saveWeaknessBriefingAsSubDocument() {
+        val briefing = weaknessBriefing ?: return
+        if (briefing.isStreaming || briefing.isSaving || briefing.savedDocId != null ||
+            briefing.errorMessage != null || briefing.markdown.isBlank()
+        ) return
+        val targetPageId = if (briefing.scopeType == "page") {
+            briefing.scopeKey
+        } else {
+            activePage?.meta?.pageId ?: learningInsights?.weakestPages?.firstOrNull()?.pageId
+        }
+        if (targetPageId.isNullOrBlank()) {
+            showToast(strings.recentNotesEmpty)
+            return
+        }
+        val source = client
+        val requestId = briefingRequestId
+        weaknessBriefing = briefing.copy(isSaving = true)
+        scope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    source.createPageDocument(targetPageId, briefing.title, briefing.markdown)
+                }
+            }
+            if (source !== client) return@launch
+            if (requestId == briefingRequestId) {
+                weaknessBriefing = weaknessBriefing?.copy(
+                    isSaving = false, savedDocId = result.getOrNull()?.docId,
+                )
+            }
+            result.onSuccess {
+                refreshPageListOnly()
+                reloadCurrentPageInPlace(targetPageId)
+                showToast(strings.savedAsSubDocumentToast)
+                scheduleAutoSync(isCapture = false)
+            }.onFailure { showToast("${strings.saveFailedPrefix}${it.message}") }
+        }
+    }
+
+    fun syncVaultEmbeddings(
+        config: RouterConfigDto? = null,
+        unsavedSecrets: Map<String, String> = emptyMap(),
+    ) {
+        if (isSyncingEmbeddings) return
+        val source = client
+        val clean = config?.let(::sanitizeRouterConfig)
+        isSyncingEmbeddings = true
+        lastEmbeddingReport = null
+        scope.launch {
+            val result = runCatching {
+                if (clean != null) {
+                    withContext(Dispatchers.IO) {
+                        saveProviderSecrets(source, unsavedSecrets)
+                        source.saveRouterConfig(clean)
+                    }
+                    if (source !== client) return@launch
+                    routerConfig = clean
+                    if (unsavedSecrets.isNotEmpty()) routerSecretEpoch++
+                }
+                withContext(Dispatchers.IO) { source.syncVaultEmbeddings() }
+            }
+            if (source !== client) return@launch
+            isSyncingEmbeddings = false
+            result.onSuccess {
+                lastEmbeddingReport = it
+                showToast(strings.embeddingSyncedToast)
+            }.onFailure { showToast(learningErrorMessage(it)) }
+        }
+    }
+
+    private fun isPrivacyBlocked(error: Throwable): Boolean =
+        error::class.simpleName == "PrivacyBlocked" ||
+            error.message?.contains("PrivacyBlocked", ignoreCase = true) == true ||
+            error.message?.contains("#private", ignoreCase = true) == true
+
+    private fun learningErrorMessage(error: Throwable): String =
+        if (isPrivacyBlocked(error)) strings.privateBlockError else error.message ?: strings.requestFailed
 
     fun jumpToCardAnchor(card: ReviewCardViewDto) {
         recordCardVisit(card.cardId, card.pageId)
@@ -2906,6 +3468,9 @@ class SaltAppState(
     }
 
     fun dispose() {
+        closeCrystalBubble()
+        cancelAndCloseWeaknessBriefing()
+        scope.cancel()
         stopInboxAudioPlayback()
         bodySaveJob?.cancel()
         periodicFlushJob?.cancel()

@@ -299,6 +299,7 @@ data class SaltStrings(
     val inboxStrings: SaltInboxStrings,
     val v03Strings: SaltV03Strings,
     val remasterStrings: SaltRemasterStrings,
+    val v05Strings: SaltV05Strings,
 ) {
     val navInbox: String get() = inboxStrings.navInbox
     val hubTitle: String get() = inboxStrings.hubTitle
@@ -496,6 +497,73 @@ data class SaltStrings(
     val expandDetails: String get() = remasterStrings.expandDetails
     val collapseDetails: String get() = remasterStrings.collapseDetails
     val lightThemeTitle: String get() = remasterStrings.lightThemeTitle
+
+    val haloEmeraldShort: String get() = v05Strings.haloEmeraldShort
+    val haloEmeraldHint: String get() = v05Strings.haloEmeraldHint
+    val calloutEmeraldTitle: String get() = v05Strings.calloutEmeraldTitle
+    val socraticTutorChip: String get() = v05Strings.socraticTutorChip
+    val haloFollowUpPlaceholder: String get() = v05Strings.haloFollowUpPlaceholder
+    val haloSendDesc: String get() = v05Strings.haloSendDesc
+    val haloQuickNextHint: String get() = v05Strings.haloQuickNextHint
+    val haloQuickRevealSolution: String get() = v05Strings.haloQuickRevealSolution
+    val haloQuickExample: String get() = v05Strings.haloQuickExample
+    val haloQuickSimplify: String get() = v05Strings.haloQuickSimplify
+    val haloQuickQuiz: String get() = v05Strings.haloQuickQuiz
+    val crystallizeMisconceptionCards: String get() = v05Strings.crystallizeMisconceptionCards
+    val crystallizingCards: String get() = v05Strings.crystallizingCards
+    val haloCitationsTitle: String get() = v05Strings.haloCitationsTitle
+    val haloUserTurnLabel: String get() = v05Strings.haloUserTurnLabel
+    val activeRecallHintAction: String get() = v05Strings.activeRecallHintAction
+    val activeRecallHintTitle: String get() = v05Strings.activeRecallHintTitle
+    val activeRecallFeynmanAction: String get() = v05Strings.activeRecallFeynmanAction
+    val activeRecallFeynmanPlaceholder: String get() = v05Strings.activeRecallFeynmanPlaceholder
+    val activeRecallFeynmanSubmit: String get() = v05Strings.activeRecallFeynmanSubmit
+    val activeRecallFeynmanScorePrefix: String get() = v05Strings.activeRecallFeynmanScorePrefix
+    val activeRecallAdoptRatingPrefix: String get() = v05Strings.activeRecallAdoptRatingPrefix
+    val activeRecallStrengths: String get() = v05Strings.activeRecallStrengths
+    val activeRecallGaps: String get() = v05Strings.activeRecallGaps
+    val activeRecallTransferQuizAction: String get() = v05Strings.activeRecallTransferQuizAction
+    val activeRecallTransferReveal: String get() = v05Strings.activeRecallTransferReveal
+    val leechBadgeLabel: String get() = v05Strings.leechBadgeLabel
+    val leechRemediateAction: String get() = v05Strings.leechRemediateAction
+    val leechDialogTitle: String get() = v05Strings.leechDialogTitle
+    val leechDiagnosisLabel: String get() = v05Strings.leechDiagnosisLabel
+    val leechMnemonicLabel: String get() = v05Strings.leechMnemonicLabel
+    val leechApplySplit: String get() = v05Strings.leechApplySplit
+    val leechAppliedToast: String get() = v05Strings.leechAppliedToast
+    val focusedReviewPrefix: String get() = v05Strings.focusedReviewPrefix
+    val clearFocusAction: String get() = v05Strings.clearFocusAction
+    val masteryRadarTitle: String get() = v05Strings.masteryRadarTitle
+    val masteryAvgRetention: String get() = v05Strings.masteryAvgRetention
+    val masteryReviewed7d: String get() = v05Strings.masteryReviewed7d
+    val masteryCriticalCount: String get() = v05Strings.masteryCriticalCount
+    val masteryLeechCount: String get() = v05Strings.masteryLeechCount
+    val masteryEmptyHint: String get() = v05Strings.masteryEmptyHint
+    val weakestTopicsTitle: String get() = v05Strings.weakestTopicsTitle
+    val startFocusedReview: String get() = v05Strings.startFocusedReview
+    val openWeaknessBriefing: String get() = v05Strings.openWeaknessBriefing
+    val weaknessBriefingTitle: String get() = v05Strings.weaknessBriefingTitle
+    val saveAsSubDocument: String get() = v05Strings.saveAsSubDocument
+    val savedAsSubDocumentToast: String get() = v05Strings.savedAsSubDocumentToast
+    val relatedSparksTitle: String get() = v05Strings.relatedSparksTitle
+    val relatedSparksEmpty: String get() = v05Strings.relatedSparksEmpty
+    val inboxSuggestedPagePrefix: String get() = v05Strings.inboxSuggestedPagePrefix
+    val inboxConsumeSuggested: String get() = v05Strings.inboxConsumeSuggested
+    val cmdSocraticTutor: String get() = v05Strings.cmdSocraticTutor
+    val cmdWeaknessBriefing: String get() = v05Strings.cmdWeaknessBriefing
+    val cmdFocusedWeakReview: String get() = v05Strings.cmdFocusedWeakReview
+    val vaultGroundingTitle: String get() = v05Strings.vaultGroundingTitle
+    val vaultGroundingSubtitle: String get() = v05Strings.vaultGroundingSubtitle
+    val embeddingSectionTitle: String get() = v05Strings.embeddingSectionTitle
+    val embeddingProviderLabel: String get() = v05Strings.embeddingProviderLabel
+    val embeddingModelLabel: String get() = v05Strings.embeddingModelLabel
+    val embeddingSyncAction: String get() = v05Strings.embeddingSyncAction
+    val embeddingSyncing: String get() = v05Strings.embeddingSyncing
+    val embeddingSyncedToast: String get() = v05Strings.embeddingSyncedToast
+    val embeddingNoneOption: String get() = v05Strings.embeddingNoneOption
+    val embeddingIndexedLabel: String get() = v05Strings.embeddingIndexedLabel
+    val embeddingSkippedLabel: String get() = v05Strings.embeddingSkippedLabel
+    val embeddingFailedLabel: String get() = v05Strings.embeddingFailedLabel
 }
 
 data class SaltRemasterStrings(
@@ -1620,7 +1688,422 @@ private val KoInboxStrings = EnInboxStrings.copy(
     inboxThumbFallbackToast = "원본 이미지가 아직 동기화되지 않아 썸네일을 먼저 삽입하고 백그라운드 동기화를 시작했습니다",
 )
 
+data class SaltV05Strings(
+    val haloEmeraldShort: String,
+    val haloEmeraldHint: String,
+    val calloutEmeraldTitle: String,
+    val socraticTutorChip: String,
+    val haloFollowUpPlaceholder: String,
+    val haloSendDesc: String,
+    val haloQuickNextHint: String,
+    val haloQuickRevealSolution: String,
+    val haloQuickExample: String,
+    val haloQuickSimplify: String,
+    val haloQuickQuiz: String,
+    val crystallizeMisconceptionCards: String,
+    val crystallizingCards: String,
+    val haloCitationsTitle: String,
+    val haloUserTurnLabel: String,
+    val activeRecallHintAction: String,
+    val activeRecallHintTitle: String,
+    val activeRecallFeynmanAction: String,
+    val activeRecallFeynmanPlaceholder: String,
+    val activeRecallFeynmanSubmit: String,
+    val activeRecallFeynmanScorePrefix: String,
+    val activeRecallAdoptRatingPrefix: String,
+    val activeRecallStrengths: String,
+    val activeRecallGaps: String,
+    val activeRecallTransferQuizAction: String,
+    val activeRecallTransferReveal: String,
+    val leechBadgeLabel: String,
+    val leechRemediateAction: String,
+    val leechDialogTitle: String,
+    val leechDiagnosisLabel: String,
+    val leechMnemonicLabel: String,
+    val leechApplySplit: String,
+    val leechAppliedToast: String,
+    val focusedReviewPrefix: String,
+    val clearFocusAction: String,
+    val masteryRadarTitle: String,
+    val masteryAvgRetention: String,
+    val masteryReviewed7d: String,
+    val masteryCriticalCount: String,
+    val masteryLeechCount: String,
+    val masteryEmptyHint: String,
+    val weakestTopicsTitle: String,
+    val startFocusedReview: String,
+    val openWeaknessBriefing: String,
+    val weaknessBriefingTitle: String,
+    val saveAsSubDocument: String,
+    val savedAsSubDocumentToast: String,
+    val relatedSparksTitle: String,
+    val relatedSparksEmpty: String,
+    val inboxSuggestedPagePrefix: String,
+    val inboxConsumeSuggested: String,
+    val cmdSocraticTutor: String,
+    val cmdWeaknessBriefing: String,
+    val cmdFocusedWeakReview: String,
+    val vaultGroundingTitle: String,
+    val vaultGroundingSubtitle: String,
+    val embeddingSectionTitle: String,
+    val embeddingProviderLabel: String,
+    val embeddingModelLabel: String,
+    val embeddingSyncAction: String,
+    val embeddingSyncing: String,
+    val embeddingSyncedToast: String,
+    val embeddingNoneOption: String,
+    val embeddingIndexedLabel: String,
+    val embeddingSkippedLabel: String,
+    val embeddingFailedLabel: String,
+)
+
+private val ZhCnV05Strings = SaltV05Strings(
+    haloEmeraldShort = "诊断",
+    haloEmeraldHint = "圈选推导过程，跟着提示找出卡住的地方。",
+    calloutEmeraldTitle = "翡翠绿 · 苏格拉底诊断",
+    socraticTutorChip = "苏格拉底导师",
+    haloFollowUpPlaceholder = "继续追问…",
+    haloSendDesc = "发送追问",
+    haloQuickNextHint = "下一个提示",
+    haloQuickRevealSolution = "查看完整解法",
+    haloQuickExample = "举个例子",
+    haloQuickSimplify = "讲得更简单",
+    haloQuickQuiz = "考考我",
+    crystallizeMisconceptionCards = "提炼错因卡",
+    crystallizingCards = "正在提炼错因卡…",
+    haloCitationsTitle = "参考笔记",
+    haloUserTurnLabel = "你",
+    activeRecallHintAction = "给我提示",
+    activeRecallHintTitle = "回忆提示",
+    activeRecallFeynmanAction = "用自己的话解释",
+    activeRecallFeynmanPlaceholder = "试着像教别人一样讲一遍…",
+    activeRecallFeynmanSubmit = "评估我的解释",
+    activeRecallFeynmanScorePrefix = "掌握度：",
+    activeRecallAdoptRatingPrefix = "采用评估：",
+    activeRecallStrengths = "讲清楚的部分",
+    activeRecallGaps = "还需补充的部分",
+    activeRecallTransferQuizAction = "举一反三",
+    activeRecallTransferReveal = "查看测验答案",
+    leechBadgeLabel = "易忘卡",
+    leechRemediateAction = "拆解易忘卡",
+    leechDialogTitle = "拆解易忘卡",
+    leechDiagnosisLabel = "卡在哪里",
+    leechMnemonicLabel = "记忆线索",
+    leechApplySplit = "用拆分卡替换",
+    leechAppliedToast = "已保存拆分卡，原卡已归档",
+    focusedReviewPrefix = "定向复习：",
+    clearFocusAction = "清除复习范围",
+    masteryRadarTitle = "掌握度雷达",
+    masteryAvgRetention = "平均记忆保持率",
+    masteryReviewed7d = "近 7 天复习",
+    masteryCriticalCount = "优先复习",
+    masteryLeechCount = "易忘卡",
+    masteryEmptyHint = "添加闪卡后即可查看掌握度。",
+    weakestTopicsTitle = "需要巩固的主题",
+    startFocusedReview = "定向复习",
+    openWeaknessBriefing = "AI 诊室",
+    weaknessBriefingTitle = "AI 弱点诊室",
+    saveAsSubDocument = "保存为子文档",
+    savedAsSubDocumentToast = "已保存为子文档",
+    relatedSparksTitle = "相关笔记",
+    relatedSparksEmpty = "暂无相关笔记",
+    inboxSuggestedPagePrefix = "建议放入：",
+    inboxConsumeSuggested = "放入建议笔记",
+    cmdSocraticTutor = "启动苏格拉底导师",
+    cmdWeaknessBriefing = "打开 AI 弱点诊室",
+    cmdFocusedWeakReview = "复习最薄弱的主题",
+    vaultGroundingTitle = "引用笔记库",
+    vaultGroundingSubtitle = "在 AI 辅导中检索相关笔记，并显示可核实的引用。",
+    embeddingSectionTitle = "语义检索（可选）",
+    embeddingProviderLabel = "嵌入服务",
+    embeddingModelLabel = "嵌入模型",
+    embeddingSyncAction = "更新语义索引",
+    embeddingSyncing = "正在更新语义索引…",
+    embeddingSyncedToast = "语义索引更新完成",
+    embeddingNoneOption = "不使用",
+    embeddingIndexedLabel = "已索引",
+    embeddingSkippedLabel = "已跳过",
+    embeddingFailedLabel = "失败",
+)
+
+private val ZhTwV05Strings = SaltV05Strings(
+    haloEmeraldShort = "診斷",
+    haloEmeraldHint = "圈選推導過程，跟著提示找出卡住的地方。",
+    calloutEmeraldTitle = "翡翠綠 · 蘇格拉底診斷",
+    socraticTutorChip = "蘇格拉底導師",
+    haloFollowUpPlaceholder = "繼續追問…",
+    haloSendDesc = "送出追問",
+    haloQuickNextHint = "下一個提示",
+    haloQuickRevealSolution = "查看完整解法",
+    haloQuickExample = "舉個例子",
+    haloQuickSimplify = "說得更簡單",
+    haloQuickQuiz = "考考我",
+    crystallizeMisconceptionCards = "提煉錯因卡",
+    crystallizingCards = "正在提煉錯因卡…",
+    haloCitationsTitle = "參考筆記",
+    haloUserTurnLabel = "你",
+    activeRecallHintAction = "給我提示",
+    activeRecallHintTitle = "回想提示",
+    activeRecallFeynmanAction = "用自己的話解釋",
+    activeRecallFeynmanPlaceholder = "試著像教別人一樣說一遍…",
+    activeRecallFeynmanSubmit = "評估我的解釋",
+    activeRecallFeynmanScorePrefix = "掌握度：",
+    activeRecallAdoptRatingPrefix = "採用評估：",
+    activeRecallStrengths = "說清楚的部分",
+    activeRecallGaps = "還需補充的部分",
+    activeRecallTransferQuizAction = "舉一反三",
+    activeRecallTransferReveal = "查看測驗答案",
+    leechBadgeLabel = "易忘卡",
+    leechRemediateAction = "拆解易忘卡",
+    leechDialogTitle = "拆解易忘卡",
+    leechDiagnosisLabel = "卡在哪裡",
+    leechMnemonicLabel = "記憶線索",
+    leechApplySplit = "以拆分卡取代",
+    leechAppliedToast = "已儲存拆分卡，原卡已封存",
+    focusedReviewPrefix = "定向複習：",
+    clearFocusAction = "清除複習範圍",
+    masteryRadarTitle = "掌握度雷達",
+    masteryAvgRetention = "平均記憶保持率",
+    masteryReviewed7d = "近 7 天複習",
+    masteryCriticalCount = "優先複習",
+    masteryLeechCount = "易忘卡",
+    masteryEmptyHint = "新增閃卡後即可查看掌握度。",
+    weakestTopicsTitle = "需要鞏固的主題",
+    startFocusedReview = "定向複習",
+    openWeaknessBriefing = "AI 診室",
+    weaknessBriefingTitle = "AI 弱點診室",
+    saveAsSubDocument = "儲存為子文件",
+    savedAsSubDocumentToast = "已儲存為子文件",
+    relatedSparksTitle = "相關筆記",
+    relatedSparksEmpty = "暫無相關筆記",
+    inboxSuggestedPagePrefix = "建議放入：",
+    inboxConsumeSuggested = "放入建議筆記",
+    cmdSocraticTutor = "啟動蘇格拉底導師",
+    cmdWeaknessBriefing = "開啟 AI 弱點診室",
+    cmdFocusedWeakReview = "複習最薄弱的主題",
+    vaultGroundingTitle = "引用筆記庫",
+    vaultGroundingSubtitle = "在 AI 輔導中搜尋相關筆記，並顯示可查證的引用。",
+    embeddingSectionTitle = "語意搜尋（選用）",
+    embeddingProviderLabel = "嵌入服務",
+    embeddingModelLabel = "嵌入模型",
+    embeddingSyncAction = "更新語意索引",
+    embeddingSyncing = "正在更新語意索引…",
+    embeddingSyncedToast = "語意索引更新完成",
+    embeddingNoneOption = "不使用",
+    embeddingIndexedLabel = "已建立索引",
+    embeddingSkippedLabel = "已略過",
+    embeddingFailedLabel = "失敗",
+)
+
+private val EnV05Strings = SaltV05Strings(
+    haloEmeraldShort = "Tutor",
+    haloEmeraldHint = "Circle your reasoning to get a hint where you got stuck.",
+    calloutEmeraldTitle = "Emerald · Socratic tutoring",
+    socraticTutorChip = "Socratic Tutor",
+    haloFollowUpPlaceholder = "Ask a follow-up…",
+    haloSendDesc = "Send follow-up",
+    haloQuickNextHint = "Next hint",
+    haloQuickRevealSolution = "Show solution",
+    haloQuickExample = "Give an example",
+    haloQuickSimplify = "Explain more simply",
+    haloQuickQuiz = "Quiz me",
+    crystallizeMisconceptionCards = "Extract misconception cards",
+    crystallizingCards = "Extracting misconception cards…",
+    haloCitationsTitle = "Referenced notes",
+    haloUserTurnLabel = "You",
+    activeRecallHintAction = "Get a hint",
+    activeRecallHintTitle = "Recall hint",
+    activeRecallFeynmanAction = "Explain in your own words",
+    activeRecallFeynmanPlaceholder = "Explain it as if you were teaching someone…",
+    activeRecallFeynmanSubmit = "Evaluate my explanation",
+    activeRecallFeynmanScorePrefix = "Mastery score: ",
+    activeRecallAdoptRatingPrefix = "Use suggested rating: ",
+    activeRecallStrengths = "What you explained well",
+    activeRecallGaps = "What needs work",
+    activeRecallTransferQuizAction = "Try a transfer quiz",
+    activeRecallTransferReveal = "Show quiz answer",
+    leechBadgeLabel = "Hard to retain",
+    leechRemediateAction = "Break down this card",
+    leechDialogTitle = "Break down a hard-to-retain card",
+    leechDiagnosisLabel = "Why it’s hard to remember",
+    leechMnemonicLabel = "Memory cue",
+    leechApplySplit = "Replace with smaller cards",
+    leechAppliedToast = "Smaller cards saved. Original archived.",
+    focusedReviewPrefix = "Focused review: ",
+    clearFocusAction = "Clear review focus",
+    masteryRadarTitle = "Mastery Radar",
+    masteryAvgRetention = "Average retention",
+    masteryReviewed7d = "Reviews in 7 days",
+    masteryCriticalCount = "High-priority cards",
+    masteryLeechCount = "Hard-to-retain cards",
+    masteryEmptyHint = "Add flashcards to see your mastery here.",
+    weakestTopicsTitle = "Topics to strengthen",
+    startFocusedReview = "Focus review",
+    openWeaknessBriefing = "AI briefing",
+    weaknessBriefingTitle = "AI Weakness Briefing",
+    saveAsSubDocument = "Save as subdocument",
+    savedAsSubDocumentToast = "Saved as a subdocument",
+    relatedSparksTitle = "Related notes",
+    relatedSparksEmpty = "No related notes yet",
+    inboxSuggestedPagePrefix = "Suggested note: ",
+    inboxConsumeSuggested = "File in suggested note",
+    cmdSocraticTutor = "Start Socratic Tutor",
+    cmdWeaknessBriefing = "Open AI Weakness Briefing",
+    cmdFocusedWeakReview = "Review weakest topic",
+    vaultGroundingTitle = "Ground AI in your vault",
+    vaultGroundingSubtitle = "Find relevant notes during AI tutoring and show verified citations.",
+    embeddingSectionTitle = "Semantic search (optional)",
+    embeddingProviderLabel = "Embedding provider",
+    embeddingModelLabel = "Embedding model",
+    embeddingSyncAction = "Update semantic index",
+    embeddingSyncing = "Updating semantic index…",
+    embeddingSyncedToast = "Semantic index update complete",
+    embeddingNoneOption = "None",
+    embeddingIndexedLabel = "Indexed",
+    embeddingSkippedLabel = "Skipped",
+    embeddingFailedLabel = "Failed",
+)
+
+private val JaV05Strings = SaltV05Strings(
+    haloEmeraldShort = "対話",
+    haloEmeraldHint = "考えた過程を囲んで、つまずいた箇所のヒントをもらいましょう。",
+    calloutEmeraldTitle = "エメラルド · ソクラテス式指導",
+    socraticTutorChip = "ソクラテス式チューター",
+    haloFollowUpPlaceholder = "続けて質問する…",
+    haloSendDesc = "質問を送信",
+    haloQuickNextHint = "次のヒント",
+    haloQuickRevealSolution = "解答を見る",
+    haloQuickExample = "例を挙げる",
+    haloQuickSimplify = "やさしく説明する",
+    haloQuickQuiz = "理解度を試す",
+    crystallizeMisconceptionCards = "つまずきカードを作る",
+    crystallizingCards = "カードを作成中…",
+    haloCitationsTitle = "参照ノート",
+    haloUserTurnLabel = "あなた",
+    activeRecallHintAction = "ヒントを見る",
+    activeRecallHintTitle = "思い出すヒント",
+    activeRecallFeynmanAction = "自分の言葉で説明",
+    activeRecallFeynmanPlaceholder = "誰かに教えるつもりで説明してみましょう…",
+    activeRecallFeynmanSubmit = "説明を評価する",
+    activeRecallFeynmanScorePrefix = "理解度：",
+    activeRecallAdoptRatingPrefix = "提案された評価を使う：",
+    activeRecallStrengths = "よく説明できた点",
+    activeRecallGaps = "補足が必要な点",
+    activeRecallTransferQuizAction = "応用問題に挑戦",
+    activeRecallTransferReveal = "問題の答えを見る",
+    leechBadgeLabel = "定着しにくい",
+    leechRemediateAction = "カードを分ける",
+    leechDialogTitle = "定着しにくいカードを分ける",
+    leechDiagnosisLabel = "思い出しにくい理由",
+    leechMnemonicLabel = "覚える手がかり",
+    leechApplySplit = "分けたカードに置き換える",
+    leechAppliedToast = "分けたカードを保存し、元のカードをアーカイブしました",
+    focusedReviewPrefix = "重点復習：",
+    clearFocusAction = "復習範囲を解除",
+    masteryRadarTitle = "理解度レーダー",
+    masteryAvgRetention = "平均記憶保持率",
+    masteryReviewed7d = "過去7日間の復習",
+    masteryCriticalCount = "優先復習カード",
+    masteryLeechCount = "定着しにくいカード",
+    masteryEmptyHint = "カードを追加すると、ここで理解度を確認できます。",
+    weakestTopicsTitle = "復習したいトピック",
+    startFocusedReview = "重点復習",
+    openWeaknessBriefing = "AI 診断",
+    weaknessBriefingTitle = "AI 弱点診断",
+    saveAsSubDocument = "子ドキュメントに保存",
+    savedAsSubDocumentToast = "子ドキュメントに保存しました",
+    relatedSparksTitle = "関連ノート",
+    relatedSparksEmpty = "関連ノートはまだありません",
+    inboxSuggestedPagePrefix = "おすすめの整理先：",
+    inboxConsumeSuggested = "おすすめのノートに追加",
+    cmdSocraticTutor = "ソクラテス式チューターを起動",
+    cmdWeaknessBriefing = "AI 弱点診断を開く",
+    cmdFocusedWeakReview = "苦手なトピックを復習",
+    vaultGroundingTitle = "ノートを AI の参考にする",
+    vaultGroundingSubtitle = "AI の指導中に関連ノートを検索し、確認済みの参照先を表示します。",
+    embeddingSectionTitle = "意味検索（オプション）",
+    embeddingProviderLabel = "埋め込みプロバイダー",
+    embeddingModelLabel = "埋め込みモデル",
+    embeddingSyncAction = "意味検索インデックスを更新",
+    embeddingSyncing = "意味検索インデックスを更新中…",
+    embeddingSyncedToast = "意味検索インデックスの更新が完了しました",
+    embeddingNoneOption = "使用しない",
+    embeddingIndexedLabel = "登録済み",
+    embeddingSkippedLabel = "スキップ",
+    embeddingFailedLabel = "失敗",
+)
+
+private val KoV05Strings = SaltV05Strings(
+    haloEmeraldShort = "진단",
+    haloEmeraldHint = "풀이를 둘러싸면 막힌 부분에 대한 힌트를 받을 수 있어요.",
+    calloutEmeraldTitle = "에메랄드 · 소크라테스식 지도",
+    socraticTutorChip = "소크라테스식 튜터",
+    haloFollowUpPlaceholder = "이어서 질문하기…",
+    haloSendDesc = "추가 질문 보내기",
+    haloQuickNextHint = "다음 힌트",
+    haloQuickRevealSolution = "전체 풀이 보기",
+    haloQuickExample = "예시 보기",
+    haloQuickSimplify = "쉽게 설명하기",
+    haloQuickQuiz = "퀴즈 풀기",
+    crystallizeMisconceptionCards = "오개념 카드 만들기",
+    crystallizingCards = "오개념 카드를 만드는 중…",
+    haloCitationsTitle = "참조한 노트",
+    haloUserTurnLabel = "나",
+    activeRecallHintAction = "힌트 받기",
+    activeRecallHintTitle = "회상 힌트",
+    activeRecallFeynmanAction = "내 말로 설명하기",
+    activeRecallFeynmanPlaceholder = "다른 사람에게 가르치듯 설명해 보세요…",
+    activeRecallFeynmanSubmit = "내 설명 평가하기",
+    activeRecallFeynmanScorePrefix = "이해도: ",
+    activeRecallAdoptRatingPrefix = "추천 평가 적용: ",
+    activeRecallStrengths = "잘 설명한 부분",
+    activeRecallGaps = "보완할 부분",
+    activeRecallTransferQuizAction = "응용 문제 풀기",
+    activeRecallTransferReveal = "퀴즈 답 보기",
+    leechBadgeLabel = "자주 잊는 카드",
+    leechRemediateAction = "카드 나누기",
+    leechDialogTitle = "자주 잊는 카드 나누기",
+    leechDiagnosisLabel = "기억하기 어려운 이유",
+    leechMnemonicLabel = "기억 단서",
+    leechApplySplit = "나눈 카드로 바꾸기",
+    leechAppliedToast = "나눈 카드를 저장하고 원래 카드를 보관했어요",
+    focusedReviewPrefix = "집중 복습: ",
+    clearFocusAction = "집중 범위 해제",
+    masteryRadarTitle = "학습 레이더",
+    masteryAvgRetention = "평균 기억 유지율",
+    masteryReviewed7d = "최근 7일 복습",
+    masteryCriticalCount = "우선 복습 카드",
+    masteryLeechCount = "자주 잊는 카드",
+    masteryEmptyHint = "플래시카드를 추가하면 학습 현황이 표시돼요.",
+    weakestTopicsTitle = "보완할 주제",
+    startFocusedReview = "집중 복습",
+    openWeaknessBriefing = "AI 진단",
+    weaknessBriefingTitle = "AI 취약점 진단",
+    saveAsSubDocument = "하위 문서로 저장",
+    savedAsSubDocumentToast = "하위 문서로 저장했어요",
+    relatedSparksTitle = "관련 노트",
+    relatedSparksEmpty = "관련 노트가 아직 없어요",
+    inboxSuggestedPagePrefix = "추천 노트: ",
+    inboxConsumeSuggested = "추천 노트에 넣기",
+    cmdSocraticTutor = "소크라테스식 튜터 시작",
+    cmdWeaknessBriefing = "AI 취약점 진단 열기",
+    cmdFocusedWeakReview = "가장 취약한 주제 복습",
+    vaultGroundingTitle = "AI 답변에 노트 참조",
+    vaultGroundingSubtitle = "AI 튜터링에 관련 노트를 검색하고 확인된 출처를 표시해요.",
+    embeddingSectionTitle = "의미 검색 (선택)",
+    embeddingProviderLabel = "임베딩 제공자",
+    embeddingModelLabel = "임베딩 모델",
+    embeddingSyncAction = "의미 검색 색인 업데이트",
+    embeddingSyncing = "의미 검색 색인을 업데이트하는 중…",
+    embeddingSyncedToast = "의미 검색 색인 업데이트를 마쳤어요",
+    embeddingNoneOption = "사용 안 함",
+    embeddingIndexedLabel = "색인됨",
+    embeddingSkippedLabel = "건너뜀",
+    embeddingFailedLabel = "실패",
+)
+
 private val ZhCnStrings = SaltStrings(
+    v05Strings = ZhCnV05Strings,
     languageCode = "zh-CN",
     navNotes = "笔记",
     navReview = "复习",
@@ -1849,6 +2332,7 @@ private val ZhCnStrings = SaltStrings(
 )
 
 private val ZhTwStrings = ZhCnStrings.copy(
+    v05Strings = ZhTwV05Strings,
     languageCode = "zh-TW",
     navNotes = "筆記",
     navReview = "複習",
@@ -2048,6 +2532,7 @@ private val ZhTwStrings = ZhCnStrings.copy(
 )
 
 private val EnStrings = SaltStrings(
+    v05Strings = EnV05Strings,
     languageCode = "en",
     navNotes = "Notes",
     navReview = "Review",
@@ -2276,6 +2761,7 @@ private val EnStrings = SaltStrings(
 )
 
 private val JaStrings = EnStrings.copy(
+    v05Strings = JaV05Strings,
     languageCode = "ja",
     navNotes = "ノート",
     navReview = "復習",
@@ -2385,6 +2871,7 @@ private val JaStrings = EnStrings.copy(
 )
 
 private val KoStrings = EnStrings.copy(
+    v05Strings = KoV05Strings,
     languageCode = "ko",
     navNotes = "노트",
     navReview = "복습",

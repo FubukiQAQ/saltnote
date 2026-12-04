@@ -362,6 +362,7 @@ fun DocumentEditorView(
                     DocumentSaltHaloButton(
                         onAmberExpand = { onTriggerTextHalo("builtin.amber_expand", markdown.takeLast(320)) },
                         onGlacierCards = { onTriggerTextHalo("builtin.glacier_card", markdown.takeLast(320)) },
+                        onEmeraldTutor = { onTriggerTextHalo("builtin.emerald_tutor", markdown.takeLast(320)) },
                     )
 
                     DocumentLayoutModePill(
@@ -447,6 +448,7 @@ fun DocumentEditorView(
                             DocumentSaltHaloButton(
                                 onAmberExpand = { onTriggerTextHalo("builtin.amber_expand", markdown.takeLast(320)) },
                                 onGlacierCards = { onTriggerTextHalo("builtin.glacier_card", markdown.takeLast(320)) },
+                                onEmeraldTutor = { onTriggerTextHalo("builtin.emerald_tutor", markdown.takeLast(320)) },
                             )
 
                             DocumentLayoutModePill(
@@ -808,6 +810,7 @@ private fun DocumentOutlineButton(
 private fun DocumentSaltHaloButton(
     onAmberExpand: () -> Unit,
     onGlacierCards: () -> Unit,
+    onEmeraldTutor: () -> Unit,
 ) {
     val strings = LocalSaltStrings.current
     val extColors = SaltTheme.colors
@@ -856,6 +859,14 @@ private fun DocumentSaltHaloButton(
                 onClick = {
                     expanded = false
                     onGlacierCards()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(strings.socraticTutorChip) },
+                leadingIcon = { Box(Modifier.size(10.dp).clip(CircleShape).background(extColors.haloEmerald)) },
+                onClick = {
+                    expanded = false
+                    onEmeraldTutor()
                 },
             )
         }

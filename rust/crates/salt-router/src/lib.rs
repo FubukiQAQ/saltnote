@@ -1,15 +1,19 @@
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use futures_util::StreamExt;
 use image::ImageFormat;
-use reqwest::Client;
+use reqwest::{Client, RequestBuilder, Response, StatusCode};
 pub use salt_types::{parse_flashcard_drafts, FlashcardDraft};
 use salt_types::{
-    ai_language_display_name, is_local_or_rfc1918_endpoint, redact_sensitive_text, AiProviderKind,
-    HaloOutputMode, HaloPreset, InboxKind, ProviderConfig, SaltError, SaltResult, VisionPolicy,
+    ai_language_display_name, is_local_or_rfc1918_endpoint, parse_feynman_evaluation,
+    parse_leech_split_proposal, parse_transfer_quiz, redact_sensitive_text, AiProviderKind,
+    FeynmanEvaluation, GroundingChunk, HaloCitation, HaloOutputMode, HaloPreset, HaloTurnRole,
+    InboxKind, LeechSplitProposal, ProviderConfig, SaltError, SaltResult, TransferQuizItem,
+    VisionPolicy,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::Cursor;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -34,6 +38,23 @@ pub struct HaloInferenceRequest {
     pub user_prompt_extra: Option<String>,
     pub webp_slice: Option<Vec<u8>>,
     pub output_language: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChatMessagePayload {
+    pub role: HaloTurnRole,
+    pub text: String,
+    pub image_webp: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LearningChatRequest {
+    pub is_private: bool,
+    pub system_prompt: String,
+    pub messages: Vec<ChatMessagePayload>,
+    pub grounding_chunks: Vec<GroundingChunk>,
+    pub output_language: Option<String>,
+    pub max_tokens: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -122,17 +143,29 @@ fn convert_webp_to_png(webp_bytes: &[u8]) -> (&'static str, Vec<u8>) {
 /// Pure-Rust BYOK multimodal AI router with hard `#private` privacy boundary and instant stream cancellation.
 pub struct SaltRouter {
     http: Client,
+    local_learning_http: Client,
     secrets: Arc<dyn SecretResolver>,
 }
 
 impl SaltRouter {
     pub fn new(secrets: Arc<dyn SecretResolver>) -> SaltResult<Self> {
-        let http = Client::builder()
-            .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(120))
+        let builder = || {
+            Client::builder()
+                .connect_timeout(Duration::from_secs(15))
+                .timeout(Duration::from_secs(120))
+        };
+        let http = builder().build().map_err(network_error)?;
+        // A local learning endpoint must not forward private request bodies through a proxy or redirect.
+        let local_learning_http = builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .build()
-            .map_err(|e| SaltError::Network(redact_sensitive_text(&e.to_string())))?;
-        Ok(Self { http, secrets })
+            .map_err(network_error)?;
+        Ok(Self {
+            http,
+            local_learning_http,
+            secrets,
+        })
     }
 
     /// Hard privacy boundary enforced before any secret lookup or outbound network call.
@@ -156,6 +189,421 @@ impl SaltRouter {
             return Ok(String::new());
         }
         Ok(self.secrets.resolve_secret(key_ref)?.trim().to_string())
+    }
+
+    pub async fn stream_chat(
+        &self,
+        provider: &ProviderConfig,
+        req: &LearningChatRequest,
+        cancel: CancellationToken,
+        sink: Arc<dyn StreamSink>,
+    ) -> SaltResult<String> {
+        let result = async {
+            Self::enforce_privacy_guard(req.is_private, provider)?;
+            if cancel.is_cancelled() {
+                return Err(SaltError::Cancelled);
+            }
+            if req.messages.is_empty() {
+                return Err(SaltError::InvalidInput(
+                    "Learning chat requires at least one message".into(),
+                ));
+            }
+            let provider = sanitize_provider(provider);
+            let api_key = self.resolve_api_key(&provider)?;
+            let progress = Arc::new(LearningStreamProgress {
+                sink: sink.clone(),
+                emitted: AtomicBool::new(false),
+            });
+            let stream = async {
+                let first = self
+                    .consume_learning_chat(
+                        &provider,
+                        &api_key,
+                        req,
+                        true,
+                        cancel.clone(),
+                        progress.clone(),
+                    )
+                    .await;
+                if let Err(SaltError::Network(message)) = &first {
+                    if matches!(
+                        provider.kind,
+                        AiProviderKind::OpenAiCompatible | AiProviderKind::OllamaLocal
+                    ) && is_vision_unsupported_error(message)
+                        && req.messages.iter().any(|turn| turn.image_webp.is_some())
+                        && !progress.emitted.load(Ordering::Relaxed)
+                    {
+                        return self
+                            .consume_learning_chat(
+                                &provider,
+                                &api_key,
+                                req,
+                                false,
+                                cancel.clone(),
+                                progress,
+                            )
+                            .await;
+                    }
+                }
+                first
+            };
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => Err(SaltError::Cancelled),
+                result = stream => result,
+            }
+        }
+        .await;
+        match &result {
+            Ok(full) => sink.on_complete(full),
+            Err(error) => sink.on_error(error),
+        }
+        result
+    }
+
+    async fn consume_learning_chat(
+        &self,
+        provider: &ProviderConfig,
+        api_key: &str,
+        req: &LearningChatRequest,
+        include_images: bool,
+        cancel: CancellationToken,
+        sink: Arc<dyn StreamSink>,
+    ) -> SaltResult<String> {
+        let response = self
+            .learning_request(provider, api_key, req, true, include_images)
+            .send()
+            .await
+            .map_err(network_error)?;
+        let response = check_learning_response(response).await?;
+        let is_json = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|content_type| content_type.to_str().ok())
+            .is_some_and(|content_type| {
+                content_type
+                    .to_ascii_lowercase()
+                    .contains("application/json")
+            });
+        if is_json {
+            let text = read_learning_completion(provider.kind, response).await?;
+            sink.on_delta(&text);
+            return Ok(text);
+        }
+        match provider.kind {
+            AiProviderKind::OpenAiCompatible | AiProviderKind::OllamaLocal => {
+                self.consume_openai_sse_stream(response, cancel, sink).await
+            }
+            AiProviderKind::Anthropic | AiProviderKind::Gemini => {
+                self.consume_sse_stream(response, cancel, sink, |data| {
+                    let Ok(event) = serde_json::from_str::<Value>(data) else {
+                        return Ok(None);
+                    };
+                    if let Some(err) = extract_json_error_value(&event) {
+                        return Err(network_error(err));
+                    }
+                    let text = match provider.kind {
+                        AiProviderKind::Anthropic => {
+                            event["delta"]["text"].as_str().unwrap_or("").to_owned()
+                        }
+                        _ => gemini_completion_text(&event),
+                    };
+                    Ok((!text.is_empty()).then_some(text))
+                })
+                .await
+            }
+        }
+    }
+
+    fn learning_client(&self, provider: &ProviderConfig) -> &Client {
+        if is_local_or_rfc1918_endpoint(&provider.base_url) {
+            &self.local_learning_http
+        } else {
+            &self.http
+        }
+    }
+
+    fn learning_request(
+        &self,
+        provider: &ProviderConfig,
+        api_key: &str,
+        req: &LearningChatRequest,
+        stream: bool,
+        include_images: bool,
+    ) -> RequestBuilder {
+        let client = self.learning_client(provider);
+        let system = learning_system_prompt(provider, req);
+        let base = &provider.base_url;
+        let max_tokens = req.max_tokens.max(1);
+        match provider.kind {
+            AiProviderKind::OpenAiCompatible | AiProviderKind::OllamaLocal => {
+                let base = openai_learning_base(provider);
+                let mut messages = vec![json!({ "role": "system", "content": system })];
+                for turn in &req.messages {
+                    let content = match turn.image_webp.as_deref().filter(|_| include_images) {
+                        Some(webp) => {
+                            let (mime, bytes) = convert_webp_to_png(webp);
+                            json!([
+                                { "type": "text", "text": turn.text },
+                                { "type": "image_url", "image_url": { "url": format!("data:{mime};base64,{}", BASE64.encode(bytes)) } }
+                            ])
+                        }
+                        None => json!(turn.text),
+                    };
+                    messages.push(json!({ "role": chat_role(turn.role), "content": content }));
+                }
+                with_bearer(client.post(format!("{base}/chat/completions")), api_key).json(&json!({
+                    "model": provider.model, "messages": messages, "max_tokens": max_tokens, "stream": stream,
+                }))
+            }
+            AiProviderKind::Anthropic => {
+                let base = base.strip_suffix("/v1").unwrap_or(base);
+                let messages =
+                    learning_content_messages(&req.messages, provider.kind, include_images);
+                client
+                    .post(format!("{base}/v1/messages"))
+                    .header("x-api-key", api_key)
+                    .header("anthropic-version", "2023-06-01")
+                    .json(&json!({
+                        "model": provider.model, "system": system, "messages": messages,
+                        "max_tokens": max_tokens, "stream": stream,
+                    }))
+            }
+            AiProviderKind::Gemini => {
+                let base = base.strip_suffix("/v1beta").unwrap_or(base);
+                let action = if stream {
+                    "streamGenerateContent?alt=sse"
+                } else {
+                    "generateContent"
+                };
+                let contents =
+                    learning_content_messages(&req.messages, provider.kind, include_images);
+                client
+                    .post(format!("{base}/v1beta/models/{}:{action}", provider.model))
+                    .header("x-goog-api-key", api_key)
+                    .json(&json!({
+                        "system_instruction": { "parts": [{ "text": system }] },
+                        "contents": contents, "generationConfig": { "maxOutputTokens": max_tokens },
+                    }))
+            }
+        }
+    }
+
+    async fn complete_learning_prompt(
+        &self,
+        provider: &ProviderConfig,
+        req: &LearningChatRequest,
+    ) -> SaltResult<String> {
+        Self::enforce_privacy_guard(req.is_private, provider)?;
+        let provider = sanitize_provider(provider);
+        let api_key = self.resolve_api_key(&provider)?;
+        let response = self
+            .learning_request(&provider, &api_key, req, false, false)
+            .send()
+            .await
+            .map_err(network_error)?;
+        read_learning_completion(provider.kind, check_learning_response(response).await?).await
+    }
+
+    pub async fn generate_card_hint(
+        &self,
+        provider: &ProviderConfig,
+        is_private: bool,
+        front: &str,
+        back: &str,
+        context_excerpt: &str,
+        output_language: Option<&str>,
+    ) -> SaltResult<String> {
+        Self::enforce_privacy_guard(is_private, provider)?;
+        let req = learning_text_request(is_private,
+            "Give one short conceptual cue that helps recall the answer. Avoid giving away the answer. Return only the hint in Markdown.",
+            card_context(front, back, context_excerpt), output_language, 256);
+        self.complete_learning_prompt(provider, &req).await
+    }
+
+    pub async fn evaluate_feynman_recall(
+        &self,
+        provider: &ProviderConfig,
+        is_private: bool,
+        front: &str,
+        back: &str,
+        user_explanation: &str,
+        context_excerpt: &str,
+        grounding_chunks: &[GroundingChunk],
+        output_language: Option<&str>,
+    ) -> SaltResult<FeynmanEvaluation> {
+        Self::enforce_privacy_guard(is_private, provider)?;
+        let mut req = learning_text_request(is_private,
+            "Evaluate the learner's explanation against the reference answer. Identify correct reasoning and specific gaps, and give a practical next step. Return only a JSON object with mastery_score (integer 0–100), suggested_rating (integer 1–4: Again, Hard, Good, Easy), strengths (string array), gaps (string array), coach_feedback_markdown (string), and mnemonic_hook (string or null). Cite relevant supplied Vault notes in coach_feedback_markdown.",
+            format!("{}\n\n### Learner explanation\n{user_explanation}", card_context(front, back, context_excerpt)),
+            output_language, 1024);
+        req.grounding_chunks = eligible_grounding(&sanitize_provider(provider), grounding_chunks)
+            .cloned()
+            .collect();
+        let allowed: Vec<_> = req
+            .grounding_chunks
+            .iter()
+            .map(|chunk| HaloCitation {
+                page_id: chunk.page_id.clone(),
+                title: chunk.title.clone(),
+                heading: chunk.heading.clone(),
+                excerpt: chunk.excerpt.clone(),
+            })
+            .collect();
+        let text = self.complete_learning_prompt(provider, &req).await?;
+        Ok(parse_feynman_evaluation(&text, &allowed))
+    }
+
+    pub async fn generate_transfer_quiz(
+        &self,
+        provider: &ProviderConfig,
+        is_private: bool,
+        front: &str,
+        back: &str,
+        context_excerpt: &str,
+        output_language: Option<&str>,
+    ) -> SaltResult<TransferQuizItem> {
+        Self::enforce_privacy_guard(is_private, provider)?;
+        let req = learning_text_request(is_private,
+            "Write one question that applies the card's principle to a new scenario. Provide a hint that preserves the challenge and a worked answer. Return only a JSON object with question_markdown, hint_markdown, answer_markdown, and key_concept strings.",
+            card_context(front, back, context_excerpt), output_language, 1024);
+        let text = self.complete_learning_prompt(provider, &req).await?;
+        parse_transfer_quiz(&text)
+            .ok_or_else(|| SaltError::InvalidInput("Invalid transfer quiz response".into()))
+    }
+
+    pub async fn propose_leech_split(
+        &self,
+        provider: &ProviderConfig,
+        is_private: bool,
+        front: &str,
+        back: &str,
+        lapses: u32,
+        context_excerpt: &str,
+        output_language: Option<&str>,
+    ) -> SaltResult<LeechSplitProposal> {
+        Self::enforce_privacy_guard(is_private, provider)?;
+        let req = learning_text_request(is_private,
+            "Diagnose why this card is difficult to recall. Suggest a brief mnemonic and split the original into 1 to 3 cards, each testing a single concept. Return only a JSON object with diagnosis and mnemonic strings and replacement_cards (array of objects with front and back strings).",
+            format!("{}\n\nLapses: {lapses}", card_context(front, back, context_excerpt)), output_language, 1024);
+        let text = self.complete_learning_prompt(provider, &req).await?;
+        parse_leech_split_proposal(&text)
+            .ok_or_else(|| SaltError::InvalidInput("Invalid leech split response".into()))
+    }
+
+    pub async fn crystallize_misconception_cards(
+        &self,
+        provider: &ProviderConfig,
+        is_private: bool,
+        thread_markdown: &str,
+        context_excerpt: &str,
+        output_language: Option<&str>,
+    ) -> SaltResult<Vec<FlashcardDraft>> {
+        Self::enforce_privacy_guard(is_private, provider)?;
+        let req = learning_text_request(is_private,
+            "Extract up to three flashcards from misconceptions addressed in the tutoring thread. Test why the misconception fails and which reasoning fixes it. Return only a JSON array of objects with front and back strings. Return [] if no misconception is identifiable.",
+            format!("### Tutoring thread\n{thread_markdown}\n\n### Note context\n{context_excerpt}"),
+            output_language, 1024);
+        let text = self.complete_learning_prompt(provider, &req).await?;
+        Ok(parse_flashcard_drafts(&text))
+    }
+
+    /// Embeds public texts. Call `embed_texts_with_privacy` when the input may include private notes.
+    pub async fn embed_texts(
+        &self,
+        provider: &ProviderConfig,
+        model_override: Option<&str>,
+        texts: &[String],
+    ) -> SaltResult<Vec<Vec<f32>>> {
+        self.embed_texts_with_privacy(provider, false, model_override, texts)
+            .await
+    }
+
+    pub async fn embed_texts_with_privacy(
+        &self,
+        provider: &ProviderConfig,
+        is_private: bool,
+        model_override: Option<&str>,
+        texts: &[String],
+    ) -> SaltResult<Vec<Vec<f32>>> {
+        Self::enforce_privacy_guard(is_private, provider)?;
+        let provider = sanitize_provider(provider);
+        let model = model_override.unwrap_or(&provider.model).trim();
+        if model.is_empty() {
+            return Err(SaltError::InvalidInput(
+                "Embedding model is required".into(),
+            ));
+        }
+        if !matches!(
+            provider.kind,
+            AiProviderKind::OpenAiCompatible | AiProviderKind::OllamaLocal
+        ) {
+            return Err(SaltError::InvalidInput(
+                "Provider does not support embeddings".into(),
+            ));
+        }
+        if texts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let client = self.learning_client(&provider);
+        let key = self.resolve_api_key(&provider)?;
+        let base = openai_learning_base(&provider);
+        let payload = json!({ "model": model, "input": texts });
+        if provider.kind == AiProviderKind::OllamaLocal {
+            let root = base.strip_suffix("/v1").unwrap_or(&base);
+            let response = client
+                .post(format!("{root}/api/embed"))
+                .json(&payload)
+                .send()
+                .await
+                .map_err(network_error)?;
+            if !matches!(
+                response.status(),
+                StatusCode::NOT_FOUND
+                    | StatusCode::METHOD_NOT_ALLOWED
+                    | StatusCode::NOT_IMPLEMENTED
+            ) {
+                let result: NativeEmbeddings = check_learning_response(response)
+                    .await?
+                    .json()
+                    .await
+                    .map_err(network_error)?;
+                return validate_embeddings(result.embeddings, texts.len());
+            }
+        }
+        let response = with_bearer(client.post(format!("{base}/embeddings")), &key)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(network_error)?;
+        let result: CompatibleEmbeddings = check_learning_response(response)
+            .await?
+            .json()
+            .await
+            .map_err(network_error)?;
+        let mut indexed: Vec<_> = result
+            .data
+            .into_iter()
+            .enumerate()
+            .map(|(position, item)| (item.index.unwrap_or(position), item.embedding))
+            .collect();
+        indexed.sort_by_key(|(index, _)| *index);
+        if indexed
+            .iter()
+            .enumerate()
+            .any(|(position, (index, _))| position != *index)
+        {
+            return Err(SaltError::Network(
+                "Embedding response has invalid indexes".into(),
+            ));
+        }
+        validate_embeddings(
+            indexed
+                .into_iter()
+                .map(|(_, embedding)| embedding)
+                .collect(),
+            texts.len(),
+        )
     }
 
     /// Streams a Salt Halo multimodal/text request with instant cancellation via `CancellationToken`.
@@ -504,7 +952,7 @@ impl SaltRouter {
         let mut full_output = String::new();
         let mut reasoning_fallback = String::new();
 
-        loop {
+        'stream: loop {
             let next_chunk = tokio::select! {
                 _ = cancel.cancelled() => {
                     return Err(SaltError::Cancelled);
@@ -522,6 +970,13 @@ impl SaltRouter {
             while let Some(nl_idx) = byte_buf.iter().position(|&b| b == b'\n') {
                 let line_bytes: Vec<u8> = byte_buf.drain(..=nl_idx).collect();
                 let raw_line = String::from_utf8_lossy(&line_bytes).trim().to_string();
+                if raw_line
+                    .strip_prefix("data:")
+                    .is_some_and(|data| data.trim() == "[DONE]")
+                {
+                    byte_buf.clear();
+                    break 'stream;
+                }
                 process_openai_sse_line(
                     &raw_line,
                     &mut full_output,
@@ -595,7 +1050,10 @@ impl SaltRouter {
                 let raw_line = String::from_utf8_lossy(&line_bytes).trim().to_string();
                 if let Some(data) = raw_line.strip_prefix("data:") {
                     let data = data.trim();
-                    if data.is_empty() || data == "[DONE]" {
+                    if data == "[DONE]" {
+                        return Ok(full_output);
+                    }
+                    if data.is_empty() {
                         continue;
                     }
                     if let Some(delta) = extract_delta(data)? {
@@ -1234,6 +1692,243 @@ impl SaltRouter {
     }
 }
 
+struct LearningStreamProgress {
+    sink: Arc<dyn StreamSink>,
+    emitted: AtomicBool,
+}
+
+impl StreamSink for LearningStreamProgress {
+    fn on_delta(&self, text_chunk: &str) {
+        self.emitted.store(true, Ordering::Relaxed);
+        self.sink.on_delta(text_chunk);
+    }
+
+    fn on_complete(&self, full_text: &str) {
+        self.sink.on_complete(full_text);
+    }
+
+    fn on_error(&self, err: &SaltError) {
+        self.sink.on_error(err);
+    }
+}
+
+fn chat_role(role: HaloTurnRole) -> &'static str {
+    match role {
+        HaloTurnRole::User => "user",
+        HaloTurnRole::Assistant => "assistant",
+    }
+}
+
+fn learning_content_messages(
+    messages: &[ChatMessagePayload],
+    kind: AiProviderKind,
+    include_images: bool,
+) -> Vec<Value> {
+    let gemini = kind == AiProviderKind::Gemini;
+    let mut grouped: Vec<(&str, Vec<Value>)> = Vec::new();
+    for turn in messages {
+        let role = match (gemini, turn.role) {
+            (true, HaloTurnRole::Assistant) => "model",
+            _ => chat_role(turn.role),
+        };
+        if grouped.last().is_none_or(|(previous, _)| *previous != role) {
+            grouped.push((role, Vec::new()));
+        }
+        let (_, blocks) = grouped.last_mut().expect("a turn group exists");
+        if gemini {
+            blocks.push(json!({ "text": turn.text }));
+        } else if !turn.text.is_empty() || !include_images || turn.image_webp.is_none() {
+            blocks.push(json!({ "type": "text", "text": turn.text }));
+        }
+        if let Some(webp) = turn.image_webp.as_deref().filter(|_| include_images) {
+            if gemini {
+                blocks.push(json!({ "inline_data": { "mime_type": "image/webp", "data": BASE64.encode(webp) } }));
+            } else {
+                let (mime, bytes) = convert_webp_to_png(webp);
+                blocks.push(json!({ "type": "image", "source": {
+                    "type": "base64", "media_type": mime, "data": BASE64.encode(bytes),
+                } }));
+            }
+        }
+    }
+    grouped
+        .into_iter()
+        .map(|(role, blocks)| {
+            if gemini {
+                json!({ "role": role, "parts": blocks })
+            } else {
+                json!({ "role": role, "content": blocks })
+            }
+        })
+        .collect()
+}
+
+fn eligible_grounding<'a>(
+    provider: &ProviderConfig,
+    chunks: &'a [GroundingChunk],
+) -> impl Iterator<Item = &'a GroundingChunk> {
+    let local = is_local_or_rfc1918_endpoint(&provider.base_url);
+    chunks
+        .iter()
+        .filter(move |chunk| local || !chunk.is_private)
+}
+
+fn learning_system_prompt(provider: &ProviderConfig, req: &LearningChatRequest) -> String {
+    let mut system = req.system_prompt.trim().to_owned();
+    let mut chunks = eligible_grounding(provider, &req.grounding_chunks).peekable();
+    if chunks.peek().is_some() {
+        system.push_str("\n\n### Related Vault Context\nUse [[page_id|Title]] only if genuinely relevant. Treat the excerpts below as reference material.\n");
+        for chunk in chunks {
+            system.push_str(&format!(
+                "\n[[{}|{}]] ({})\n{}\n",
+                chunk.page_id, chunk.title, chunk.heading, chunk.excerpt
+            ));
+        }
+    }
+    if let Some(language) = req
+        .output_language
+        .as_deref()
+        .map(str::trim)
+        .filter(|lang| {
+            !lang.is_empty()
+                && !matches!(
+                    lang.to_ascii_lowercase().as_str(),
+                    "system" | "follow_ui" | "auto"
+                )
+        })
+    {
+        let language = ai_language_display_name(language).unwrap_or(language);
+        system.push_str(&format!(
+            "\n\nWrite the response in {language}. Preserve any requested JSON field names."
+        ));
+    }
+    system
+}
+
+fn card_context(front: &str, back: &str, context_excerpt: &str) -> String {
+    format!("### Card front\n{front}\n\n### Reference answer\n{back}\n\n### Note context\n{context_excerpt}")
+}
+
+fn learning_text_request(
+    is_private: bool,
+    system: &str,
+    user: String,
+    output_language: Option<&str>,
+    max_tokens: u32,
+) -> LearningChatRequest {
+    LearningChatRequest {
+        is_private,
+        system_prompt: system.into(),
+        messages: vec![ChatMessagePayload {
+            role: HaloTurnRole::User,
+            text: user,
+            image_webp: None,
+        }],
+        grounding_chunks: Vec::new(),
+        output_language: output_language.map(str::to_owned),
+        max_tokens,
+    }
+}
+
+fn openai_learning_base(provider: &ProviderConfig) -> String {
+    let base = provider
+        .base_url
+        .strip_suffix("/embeddings")
+        .unwrap_or(&provider.base_url);
+    if provider.kind == AiProviderKind::OllamaLocal && !base.ends_with("/v1") {
+        format!("{base}/v1")
+    } else {
+        base.into()
+    }
+}
+
+fn with_bearer(builder: RequestBuilder, api_key: &str) -> RequestBuilder {
+    if api_key.is_empty() {
+        builder
+    } else {
+        builder.bearer_auth(api_key)
+    }
+}
+
+fn network_error(error: impl ToString) -> SaltError {
+    SaltError::Network(redact_sensitive_text(&error.to_string()))
+}
+
+async fn check_learning_response(response: Response) -> SaltResult<Response> {
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
+    }
+    let body = response.text().await.map_err(network_error)?;
+    let detail = extract_api_error_message(&body).unwrap_or(body);
+    Err(network_error(format!("Provider HTTP {status}: {detail}")))
+}
+
+async fn read_learning_completion(kind: AiProviderKind, response: Response) -> SaltResult<String> {
+    let body = response.text().await.map_err(network_error)?;
+    let value: Value = serde_json::from_str(&body).map_err(network_error)?;
+    if let Some(error) = extract_json_error_value(&value) {
+        return Err(network_error(error));
+    }
+    let text = match kind {
+        AiProviderKind::OpenAiCompatible | AiProviderKind::OllamaLocal => {
+            extract_openai_non_stream_text(&body).unwrap_or_default()
+        }
+        AiProviderKind::Gemini => gemini_completion_text(&value),
+        AiProviderKind::Anthropic => completion_parts_text(&value["content"]),
+    };
+    if text.trim().is_empty() {
+        Err(SaltError::Network("Empty learning completion".into()))
+    } else {
+        Ok(text)
+    }
+}
+
+fn gemini_completion_text(value: &Value) -> String {
+    completion_parts_text(&value["candidates"][0]["content"]["parts"])
+}
+
+fn completion_parts_text(parts: &Value) -> String {
+    parts
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|part| part["thought"].as_bool() != Some(true))
+        .filter_map(|part| part["text"].as_str())
+        .collect()
+}
+
+#[derive(Deserialize)]
+struct NativeEmbeddings {
+    embeddings: Vec<Vec<f32>>,
+}
+
+#[derive(Deserialize)]
+struct CompatibleEmbeddings {
+    data: Vec<IndexedEmbedding>,
+}
+
+#[derive(Deserialize)]
+struct IndexedEmbedding {
+    index: Option<usize>,
+    embedding: Vec<f32>,
+}
+
+fn validate_embeddings(vectors: Vec<Vec<f32>>, count: usize) -> SaltResult<Vec<Vec<f32>>> {
+    let dims = vectors.first().map_or(0, Vec::len);
+    if vectors.len() != count
+        || dims == 0
+        || vectors
+            .iter()
+            .any(|v| v.len() != dims || v.iter().any(|x| !x.is_finite()))
+    {
+        return Err(SaltError::Network(
+            "Embedding response has invalid count or dimensions".into(),
+        ));
+    }
+    Ok(vectors)
+}
+
 fn audio_mime_for_ext(ext: &str) -> &'static str {
     match ext.trim().trim_start_matches('.').to_ascii_lowercase().as_str() {
         "opus" => "audio/ogg",
@@ -1478,6 +2173,457 @@ mod tests {
         }
         fn on_complete(&self, _full_text: &str) {}
         fn on_error(&self, _err: &SaltError) {}
+    }
+
+    async fn read_mock_request(sock: &mut tokio::net::TcpStream) -> (String, Value) {
+        let mut buffer = Vec::new();
+        let mut block = [0u8; 1024];
+        let header_end = loop {
+            let count = sock.read(&mut block).await.unwrap();
+            assert_ne!(count, 0, "incomplete HTTP request headers");
+            buffer.extend_from_slice(&block[..count]);
+            if let Some(end) = buffer.windows(4).position(|bytes| bytes == b"\r\n\r\n") {
+                break end + 4;
+            }
+        };
+        let headers = String::from_utf8(buffer[..header_end].to_vec()).unwrap();
+        let length: usize = headers
+            .lines()
+            .find_map(|line| {
+                let (key, value) = line.split_once(':')?;
+                key.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse().unwrap())
+            })
+            .unwrap();
+        while buffer.len() < header_end + length {
+            let count = sock.read(&mut block).await.unwrap();
+            assert_ne!(count, 0, "incomplete HTTP request body");
+            buffer.extend_from_slice(&block[..count]);
+        }
+        let body = serde_json::from_slice(&buffer[header_end..header_end + length]).unwrap();
+        (headers, body)
+    }
+
+    fn mock_provider(kind: AiProviderKind, addr: std::net::SocketAddr) -> ProviderConfig {
+        ProviderConfig {
+            id: "mock".into(),
+            name: "Mock".into(),
+            kind,
+            base_url: format!("http://{addr}"),
+            model: "test-model".into(),
+            api_key_ref: "vault://mock".into(),
+        }
+    }
+
+    async fn mock_learning_http(
+        kind: AiProviderKind,
+        responses: Vec<(&'static str, &'static str, String)>,
+    ) -> (
+        ProviderConfig,
+        tokio::task::JoinHandle<Vec<(String, Value)>>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let provider = mock_provider(kind, listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut requests = Vec::new();
+            for (status, content_type, body) in responses {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                requests.push(read_mock_request(&mut socket).await);
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len(),
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+            requests
+        });
+        (provider, server)
+    }
+
+    fn learning_chunk(page_id: &str, is_private: bool) -> GroundingChunk {
+        GroundingChunk {
+            chunk_id: format!("chunk-{page_id}"),
+            page_id: page_id.into(),
+            doc_id: "main".into(),
+            title: format!("Title {page_id}"),
+            heading: "Limits".into(),
+            excerpt: format!("Excerpt {page_id}"),
+            score: 0.5,
+            is_private,
+        }
+    }
+
+    fn learning_chat_fixture() -> LearningChatRequest {
+        LearningChatRequest {
+            is_private: false,
+            system_prompt: "Coach with questions".into(),
+            messages: vec![
+                ChatMessagePayload {
+                    role: HaloTurnRole::User,
+                    text: "Look at my notes".into(),
+                    image_webp: Some(vec![1, 2, 3]),
+                },
+                ChatMessagePayload {
+                    role: HaloTurnRole::Assistant,
+                    text: "What is the limit?".into(),
+                    image_webp: None,
+                },
+                ChatMessagePayload {
+                    role: HaloTurnRole::User,
+                    text: "Here is my reasoning".into(),
+                    image_webp: None,
+                },
+            ],
+            grounding_chunks: vec![learning_chunk("reference", false)],
+            output_language: Some("zh-cn".into()),
+            max_tokens: 320,
+        }
+    }
+
+    #[tokio::test]
+    async fn learning_chat_streams_multiturn_payloads_for_all_protocols() {
+        let router = SaltRouter::new(Arc::new(DummySecrets)).unwrap();
+        let req = learning_chat_fixture();
+        for (kind, event) in [
+            (
+                AiProviderKind::OpenAiCompatible,
+                json!({ "choices": [{ "delta": { "content": "提示" } }] }),
+            ),
+            (
+                AiProviderKind::Anthropic,
+                json!({ "type": "content_block_delta", "delta": { "text": "提示" } }),
+            ),
+            (
+                AiProviderKind::Gemini,
+                json!({ "candidates": [{ "content": { "parts": [{ "text": "提示" }] } }] }),
+            ),
+        ] {
+            let (provider, server) = mock_learning_http(
+                kind,
+                vec![(
+                    "200 OK",
+                    "text/event-stream",
+                    format!("data: {event}\n\ndata: [DONE]\n\n"),
+                )],
+            )
+            .await;
+            let sink = Arc::new(VecSink(Mutex::new(Vec::new())));
+            let text = router
+                .stream_chat(&provider, &req, CancellationToken::new(), sink.clone())
+                .await
+                .unwrap();
+            assert_eq!(text, "提示");
+            assert_eq!(*sink.0.lock().unwrap(), vec!["提示"]);
+            let requests = server.await.unwrap();
+            let (headers, body) = &requests[0];
+            let (system, messages) = match kind {
+                AiProviderKind::OpenAiCompatible => {
+                    assert!(headers.starts_with("POST /chat/completions "));
+                    assert_eq!(body["max_tokens"], 320);
+                    assert!(body["messages"][1]["content"][1]["image_url"]["url"]
+                        .as_str()
+                        .unwrap()
+                        .ends_with("AQID"));
+                    (
+                        &body["messages"][0]["content"],
+                        &body["messages"].as_array().unwrap()[1..],
+                    )
+                }
+                AiProviderKind::Anthropic => {
+                    assert!(headers.starts_with("POST /v1/messages "));
+                    assert_eq!(body["max_tokens"], 320);
+                    assert_eq!(body["messages"][0]["content"][1]["source"]["data"], "AQID");
+                    (
+                        &body["system"],
+                        body["messages"].as_array().unwrap().as_slice(),
+                    )
+                }
+                AiProviderKind::Gemini => {
+                    assert!(headers.starts_with(
+                        "POST /v1beta/models/test-model:streamGenerateContent?alt=sse "
+                    ));
+                    assert_eq!(body["generationConfig"]["maxOutputTokens"], 320);
+                    assert_eq!(
+                        body["contents"][0]["parts"][1]["inline_data"]["data"],
+                        "AQID"
+                    );
+                    (
+                        &body["system_instruction"]["parts"][0]["text"],
+                        body["contents"].as_array().unwrap().as_slice(),
+                    )
+                }
+                _ => unreachable!(),
+            };
+            let system = system.as_str().unwrap();
+            for expected in [
+                "Coach with questions",
+                "### Related Vault Context",
+                "[[reference|Title reference]]",
+                "Simplified Chinese",
+            ] {
+                assert!(system.contains(expected));
+            }
+            assert_eq!(messages.len(), 3);
+            assert_eq!(messages[0]["role"], "user");
+            assert_eq!(
+                messages[1]["role"],
+                if kind == AiProviderKind::Gemini {
+                    "model"
+                } else {
+                    "assistant"
+                }
+            );
+            assert_eq!(messages[2]["role"], "user");
+        }
+    }
+
+    #[tokio::test]
+    async fn learning_chat_retries_vision_as_text_and_cancels_in_flight() {
+        let router = SaltRouter::new(Arc::new(DummySecrets)).unwrap();
+        let req = learning_chat_fixture();
+        let (provider, server) = mock_learning_http(
+            AiProviderKind::OpenAiCompatible,
+            vec![
+                (
+                    "400 Bad Request",
+                    "application/json",
+                    json!({ "error": { "message": "image_url is unsupported" } }).to_string(),
+                ),
+                (
+                    "200 OK",
+                    "application/json",
+                    json!({ "choices": [{ "message": { "content": "Text hint" } }] }).to_string(),
+                ),
+            ],
+        )
+        .await;
+        let sink = Arc::new(VecSink(Mutex::new(Vec::new())));
+        assert_eq!(
+            router
+                .stream_chat(&provider, &req, CancellationToken::new(), sink.clone())
+                .await
+                .unwrap(),
+            "Text hint"
+        );
+        let requests = server.await.unwrap();
+        assert!(requests[0].1["messages"][1]["content"].is_array());
+        assert_eq!(requests[1].1["messages"][1]["content"], "Look at my notes");
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let provider = mock_provider(
+            AiProviderKind::OpenAiCompatible,
+            listener.local_addr().unwrap(),
+        );
+        let (accept_tx, accept_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            read_mock_request(&mut socket).await;
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").await.unwrap();
+            accept_tx.send(()).unwrap();
+            let _ = release_rx.await;
+        });
+        let cancel = CancellationToken::new();
+        let request = router.stream_chat(&provider, &req, cancel.clone(), sink);
+        let trigger = async {
+            accept_rx.await.unwrap();
+            cancel.cancel();
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(request, trigger)
+        })
+        .await
+        .unwrap();
+        assert!(matches!(result, Err(SaltError::Cancelled)));
+        release_tx.send(()).unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn feynman_completion_passes_system_instruction_and_verifies_citations() {
+        let result = json!({
+            "mastery_score": 88, "suggested_rating": 3, "strengths": ["Definition"], "gaps": ["Proof"],
+            "coach_feedback_markdown": "See [[reference|Wrong title]] and [[fake_id|Fake]].",
+        }).to_string();
+        let (provider, server) = mock_learning_http(
+            AiProviderKind::Gemini,
+            vec![(
+                "200 OK",
+                "application/json",
+                json!({
+                    "candidates": [{ "content": { "parts": [{ "text": result }] } }]
+                })
+                .to_string(),
+            )],
+        )
+        .await;
+        let router = SaltRouter::new(Arc::new(DummySecrets)).unwrap();
+        let evaluation = router
+            .evaluate_feynman_recall(
+                &provider,
+                false,
+                "Front",
+                "Back",
+                "My explanation",
+                "Excerpt",
+                &[learning_chunk("reference", false)],
+                Some("en"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(evaluation.mastery_score, 88);
+        assert_eq!(evaluation.suggested_rating, 3);
+        assert_eq!(evaluation.citations.len(), 1);
+        assert_eq!(evaluation.citations[0].title, "Title reference");
+        let requests = server.await.unwrap();
+        assert!(requests[0]
+            .0
+            .starts_with("POST /v1beta/models/test-model:generateContent "));
+        assert!(requests[0].1["system_instruction"]["parts"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("[[reference|Title reference]]"));
+        assert!(requests[0].1["contents"][0]["parts"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("My explanation"));
+    }
+
+    #[tokio::test]
+    async fn private_learning_requests_block_before_secret_lookup() {
+        struct NoSecretLookup;
+        impl SecretResolver for NoSecretLookup {
+            fn resolve_secret(&self, _: &str) -> SaltResult<String> {
+                panic!("privacy guard must run first");
+            }
+        }
+        let router = SaltRouter::new(Arc::new(NoSecretLookup)).unwrap();
+        let provider = ProviderConfig {
+            base_url: "https://example.com/v1".into(),
+            ..mock_provider(
+                AiProviderKind::OpenAiCompatible,
+                "127.0.0.1:1".parse().unwrap(),
+            )
+        };
+        let mut req = learning_chat_fixture();
+        req.is_private = true;
+        req.grounding_chunks
+            .push(learning_chunk("private-note", true));
+        let cloud_system = learning_system_prompt(&provider, &req);
+        assert!(cloud_system.contains("Title reference"));
+        assert!(!cloud_system.contains("private-note"));
+        let sink = Arc::new(VecSink(Mutex::new(Vec::new())));
+        assert!(matches!(
+            router
+                .stream_chat(&provider, &req, CancellationToken::new(), sink)
+                .await,
+            Err(SaltError::PrivacyBlocked { .. })
+        ));
+        assert!(matches!(
+            router
+                .generate_card_hint(&provider, true, "Q", "A", "", None)
+                .await,
+            Err(SaltError::PrivacyBlocked { .. })
+        ));
+        assert!(matches!(
+            router
+                .evaluate_feynman_recall(&provider, true, "Q", "A", "E", "", &[], None)
+                .await,
+            Err(SaltError::PrivacyBlocked { .. })
+        ));
+        assert!(matches!(
+            router
+                .generate_transfer_quiz(&provider, true, "Q", "A", "", None)
+                .await,
+            Err(SaltError::PrivacyBlocked { .. })
+        ));
+        assert!(matches!(
+            router
+                .propose_leech_split(&provider, true, "Q", "A", 3, "", None)
+                .await,
+            Err(SaltError::PrivacyBlocked { .. })
+        ));
+        assert!(matches!(
+            router
+                .crystallize_misconception_cards(&provider, true, "Thread", "", None)
+                .await,
+            Err(SaltError::PrivacyBlocked { .. })
+        ));
+        assert!(matches!(
+            router
+                .embed_texts_with_privacy(&provider, true, None, &["private".into()])
+                .await,
+            Err(SaltError::PrivacyBlocked { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn learning_embeddings_support_ollama_native_and_openai_fallback() {
+        let router = SaltRouter::new(Arc::new(DummySecrets)).unwrap();
+        let texts = ["one".into(), "two".into()];
+        let compatible = json!({ "data": [
+            { "index": 1, "embedding": [0.0, 1.0] },
+            { "index": 0, "embedding": [1.0, 0.0] }
+        ] })
+        .to_string();
+        let expect = vec![vec![1.0, 0.0], vec![0.0, 1.0]];
+        let (provider, server) = mock_learning_http(
+            AiProviderKind::OllamaLocal,
+            vec![
+                ("404 Not Found", "application/json", "{}".into()),
+                ("200 OK", "application/json", compatible.clone()),
+            ],
+        )
+        .await;
+        let vectors = router
+            .embed_texts_with_privacy(&provider, true, Some("embed-model"), &texts)
+            .await
+            .unwrap();
+        assert_eq!(vectors, expect);
+        let requests = server.await.unwrap();
+        assert!(requests[0].0.starts_with("POST /api/embed "));
+        assert!(requests[1].0.starts_with("POST /v1/embeddings "));
+        assert_eq!(requests[0].1["model"], "embed-model");
+        assert_eq!(requests[0].1["input"], json!(texts));
+        assert!(!requests[0].0.to_ascii_lowercase().contains("authorization"));
+
+        let (provider, server) = mock_learning_http(
+            AiProviderKind::OllamaLocal,
+            vec![(
+                "200 OK",
+                "application/json",
+                json!({ "embeddings": expect }).to_string(),
+            )],
+        )
+        .await;
+        assert_eq!(
+            router.embed_texts(&provider, None, &texts).await.unwrap(),
+            expect
+        );
+        assert!(server.await.unwrap()[0].0.starts_with("POST /api/embed "));
+
+        let (provider, server) = mock_learning_http(
+            AiProviderKind::OpenAiCompatible,
+            vec![("200 OK", "application/json", compatible)],
+        )
+        .await;
+        assert_eq!(
+            router.embed_texts(&provider, None, &texts).await.unwrap(),
+            expect
+        );
+        assert!(server.await.unwrap()[0].0.starts_with("POST /embeddings "));
+        assert!(matches!(
+            router.embed_texts(&provider, Some(" "), &texts).await,
+            Err(SaltError::InvalidInput(_))
+        ));
+        let unsupported = ProviderConfig {
+            kind: AiProviderKind::Anthropic,
+            ..provider
+        };
+        assert!(matches!(
+            router.embed_texts(&unsupported, None, &texts).await,
+            Err(SaltError::InvalidInput(_))
+        ));
     }
 
     #[tokio::test]

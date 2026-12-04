@@ -288,7 +288,10 @@ pub fn tessellate_stroke(
             BrushKind::Pen => (base * (0.35 + 0.95 * pressure.clamp(0.05, 1.0))).max(0.6),
             BrushKind::Highlighter => (base * 2.4).max(4.0),
             BrushKind::Eraser => (base * 2.0).max(4.0),
-            BrushKind::HaloAmber | BrushKind::HaloGlacier | BrushKind::HaloMineral => {
+            BrushKind::HaloAmber
+            | BrushKind::HaloGlacier
+            | BrushKind::HaloMineral
+            | BrushKind::HaloEmerald => {
                 (base * 1.15).max(1.5)
             }
         }

@@ -35,6 +35,8 @@ import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Style
+import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -65,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.saltnote.ui.i18n.LocalSaltStrings
+import com.saltnote.ui.i18n.SaltStrings
 import com.saltnote.ui.state.EditorViewMode
 import com.saltnote.ui.state.NavTab
 import com.saltnote.ui.state.SaltAppState
@@ -91,6 +94,12 @@ internal fun filterCommandPaletteItems(
     }
 }
 
+internal fun learningCommandPaletteItems(strings: SaltStrings): List<CommandPaletteAction> = listOf(
+    CommandPaletteAction("action:socratic_tutor", strings.cmdSocraticTutor, strings.navNotes),
+    CommandPaletteAction("action:weakness_briefing", strings.cmdWeaknessBriefing, strings.masteryRadarTitle),
+    CommandPaletteAction("action:focused_weak_review", strings.cmdFocusedWeakReview, strings.navReview),
+)
+
 @Composable
 fun SaltCommandPaletteDialog(
     state: SaltAppState,
@@ -111,6 +120,7 @@ fun SaltCommandPaletteDialog(
             add(CommandPaletteAction("action:toggle_sidebar", strings.cmdToggleSidebar, strings.navNotes, "Ctrl+\\"))
             add(CommandPaletteAction("action:toggle_tray", strings.cmdToggleSaltTray, strings.saltTrayTitle, "Ctrl+Shift+I"))
             add(CommandPaletteAction("action:start_review", strings.cmdStartMicroReview, "${state.dueCards.size} ${strings.todayPulseDue}", "Ctrl+3"))
+            addAll(learningCommandPaletteItems(strings))
             add(CommandPaletteAction("action:sync_now", strings.cmdTriggerSync, strings.syncTitle))
             add(CommandPaletteAction("nav:home", strings.navHome, "", "Ctrl+1"))
             add(CommandPaletteAction("nav:notes", strings.navNotes, "", "Ctrl+2"))
@@ -181,6 +191,31 @@ fun SaltCommandPaletteDialog(
             action.id == "action:start_review" -> {
                 state.selectedTab = NavTab.Review
                 state.startMicroReviewSession(budgetSeconds = state.microSessionBudgetSecs)
+            }
+            action.id == "action:socratic_tutor" -> {
+                if (state.activePage == null) {
+                    state.notifyMessage(strings.recentNotesEmpty)
+                } else {
+                    state.selectedTab = NavTab.Notes
+                    if (state.editorMode == EditorViewMode.Canvas) {
+                        state.selectTool("halo_emerald")
+                    } else {
+                        state.triggerTextHalo("builtin.emerald_tutor", state.editableBody.takeLast(320))
+                    }
+                }
+            }
+            action.id == "action:weakness_briefing" ->
+                state.startWeaknessBriefing("global", "", strings.weaknessBriefingTitle)
+            action.id == "action:focused_weak_review" -> {
+                val insights = state.learningInsights
+                val topic = (insights?.weakestPages.orEmpty() + insights?.weakestTags.orEmpty())
+                    .filter { it.dueCount > 0 }
+                    .minByOrNull { it.avgRetrievability }
+                if (topic == null) {
+                    state.notifyMessage(strings.hubNoCardsDue)
+                } else {
+                    state.startFocusedMicroReview(topic.pageId, topic.key.takeIf { topic.isTag }, topic.label)
+                }
             }
             action.id == "action:sync_now" -> state.triggerManualAutoSync()
             action.id == "action:shortcuts" -> state.showShortcutCheatsheet = true
@@ -364,7 +399,9 @@ private fun commandActionIcon(item: CommandPaletteAction): ImageVector = when {
     item.id == "action:toggle_theme" -> Icons.Rounded.DarkMode
     item.id == "action:toggle_mode" -> Icons.Rounded.SwapHoriz
     item.id == "action:toggle_sidebar" || item.id == "action:toggle_tray" -> Icons.AutoMirrored.Rounded.ViewSidebar
-    item.id == "action:start_review" -> Icons.Rounded.Bolt
+    item.id == "action:socratic_tutor" -> Icons.Rounded.Psychology
+    item.id == "action:weakness_briefing" -> Icons.Rounded.Insights
+    item.id == "action:start_review" || item.id == "action:focused_weak_review" -> Icons.Rounded.Bolt
     item.id == "action:sync_now" || item.id == "nav:sync" -> Icons.Rounded.CloudSync
     item.id == "action:shortcuts" -> Icons.Rounded.Keyboard
     item.id == "nav:home" -> Icons.Rounded.AutoStories

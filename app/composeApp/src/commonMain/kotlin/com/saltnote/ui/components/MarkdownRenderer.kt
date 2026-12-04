@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lightbulb
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Style
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.ZoomIn
@@ -63,6 +64,7 @@ import androidx.compose.ui.unit.sp
 import com.saltnote.bridge.FlashcardDraftDto
 import com.saltnote.ui.i18n.LocalSaltStrings
 import com.saltnote.ui.platform.loadImageBitmapFromVault
+import com.saltnote.ui.theme.SaltTheme
 import com.saltnote.ui.theme.SaltHaloAmber
 import com.saltnote.ui.theme.SaltHaloGlacier
 import com.saltnote.ui.theme.SaltHaloMineral
@@ -119,7 +121,7 @@ fun MarkdownContent(
 /**
  * Full-featured Material Design 3 Markdown + LaTeX renderer supporting:
  * - Headings H1..H6, paragraphs, nested unordered/ordered/task lists
- * - Recursive blockquotes & semantic 3-color Salt Halo callouts (both new `[!salt-*]` and legacy `Salt Halo (builtin.*)`)
+ * - Recursive blockquotes & semantic Salt Halo callouts (both new `[!salt-*]` and legacy `Salt Halo (builtin.*)`)
  * - Legacy glacier flashcard JSON auto-recovery inside fused callouts
  * - Display LaTeX (`$$...$$`, `\[...\]`, ```latex / ```math) and inline LaTeX (`$...$`, `\(...\)`)
  * - GFM pipe tables, fenced code blocks with language badges, horizontal rules
@@ -579,6 +581,11 @@ private fun CalloutBlockCard(callout: MdBlock.Callout) {
             icon = Icons.Rounded.DocumentScanner
             defaultTitle = strings.calloutMineralTitle
         }
+        CalloutKind.SaltEmerald -> {
+            accent = SaltTheme.colors.haloEmerald
+            icon = Icons.Rounded.Psychology
+            defaultTitle = strings.calloutEmeraldTitle
+        }
         CalloutKind.Tip -> {
             accent = Color(0xFF2E7D32)
             icon = Icons.Rounded.Lightbulb
@@ -598,7 +605,7 @@ private fun CalloutBlockCard(callout: MdBlock.Callout) {
     val displayTitle = if (callout.hasCustomTitle && callout.title.isNotBlank()) callout.title else defaultTitle
 
     Surface(
-        color = accent.copy(alpha = 0.08f),
+        color = if (callout.kind == CalloutKind.SaltEmerald) SaltTheme.colors.haloEmeraldSoft else accent.copy(alpha = 0.08f),
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
         modifier = Modifier.fillMaxWidth(),
@@ -735,6 +742,7 @@ internal enum class CalloutKind {
     SaltAmber,
     SaltGlacier,
     SaltMineral,
+    SaltEmerald,
     Note,
     Tip,
     Warning,
@@ -1023,6 +1031,7 @@ private fun buildQuoteOrCallout(quoteLines: List<String>): MdBlock {
             "salt-amber", "amber" -> CalloutKind.SaltAmber to "琥珀黄 · 概念扩充"
             "salt-glacier", "glacier" -> CalloutKind.SaltGlacier to "冰川蓝 · 提炼闪卡"
             "salt-mineral", "mineral" -> CalloutKind.SaltMineral to "矿石灰 · 笔迹清洗 OCR"
+            "salt-emerald", "emerald" -> CalloutKind.SaltEmerald to "翡翠绿 · 苏格拉底诊断"
             "tip" -> CalloutKind.Tip to "提示"
             "warning", "caution" -> CalloutKind.Warning to "注意"
             else -> CalloutKind.Note to "批注"
@@ -1045,11 +1054,13 @@ private fun buildQuoteOrCallout(quoteLines: List<String>): MdBlock {
     val legacyMatch = legacyHaloHeaderRegex.find(firstLine)
     if (legacyMatch != null) {
         val presetId = legacyMatch.groupValues[1].trim().lowercase()
-        val isBuiltin = presetId.contains("amber") || presetId.contains("glacier") || presetId.contains("mineral")
+        val isBuiltin = presetId.contains("amber") || presetId.contains("glacier") ||
+            presetId.contains("mineral") || presetId.contains("emerald")
         val (kind, title) = when {
             presetId.contains("amber") -> CalloutKind.SaltAmber to "琥珀黄 · 概念扩充"
             presetId.contains("glacier") -> CalloutKind.SaltGlacier to "冰川蓝 · 提炼闪卡"
             presetId.contains("mineral") -> CalloutKind.SaltMineral to "矿石灰 · 笔迹清洗 OCR"
+            presetId.contains("emerald") -> CalloutKind.SaltEmerald to "翡翠绿 · 苏格拉底诊断"
             else -> CalloutKind.SaltAmber to "Salt Halo · $presetId"
         }
         val legacyCards = if (kind == CalloutKind.SaltGlacier) {

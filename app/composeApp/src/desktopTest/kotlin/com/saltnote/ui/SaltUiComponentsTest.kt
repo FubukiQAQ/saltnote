@@ -13,6 +13,7 @@ import com.saltnote.ui.components.StrokeGeometry
 import com.saltnote.ui.components.colorToHexString
 import com.saltnote.ui.components.colorToHsv
 import com.saltnote.ui.components.filterCommandPaletteItems
+import com.saltnote.ui.components.learningCommandPaletteItems
 import com.saltnote.ui.components.hsvToColor
 import com.saltnote.ui.components.normalizeVaultImageRelPath
 import com.saltnote.ui.components.parseDocumentOutlineHeadings
@@ -81,6 +82,109 @@ class SaltUiComponentsTest {
         assertEquals(CalloutKind.SaltMineral, mineral.kind)
         assertEquals("矿石灰 · 笔迹清洗 OCR", mineral.title)
         assertTrue(mineral.children.any { it is MdBlock.MathBlock && it.latex.contains("\\varepsilon_0") })
+    }
+
+    @Test
+    fun parsesEmeraldTagsAndLegacyTutorCallouts() {
+        listOf("[!salt-emerald]", "[!emerald]", "**Salt Halo (builtin.emerald_tutor)**").forEach { marker ->
+            val callout = parseMarkdownBlocks(listOf("> $marker", ">", "> ### Try a smaller example"))
+                .filterIsInstance<MdBlock.Callout>().single()
+            assertEquals(CalloutKind.SaltEmerald, callout.kind)
+            assertEquals("翡翠绿 · 苏格拉底诊断", callout.title)
+            assertTrue(callout.children.single() is MdBlock.Heading)
+        }
+    }
+
+    @Test
+    fun v05StringsCoverAllFiveLocales() {
+        AppLanguage.entries.forEach { language ->
+            val s = stringsFor(language).v05Strings
+            val values = listOf(
+                s.haloEmeraldShort,
+                s.haloEmeraldHint,
+                s.calloutEmeraldTitle,
+                s.socraticTutorChip,
+                s.haloFollowUpPlaceholder,
+                s.haloSendDesc,
+                s.haloQuickNextHint,
+                s.haloQuickRevealSolution,
+                s.haloQuickExample,
+                s.haloQuickSimplify,
+                s.haloQuickQuiz,
+                s.crystallizeMisconceptionCards,
+                s.crystallizingCards,
+                s.haloCitationsTitle,
+                s.haloUserTurnLabel,
+                s.activeRecallHintAction,
+                s.activeRecallHintTitle,
+                s.activeRecallFeynmanAction,
+                s.activeRecallFeynmanPlaceholder,
+                s.activeRecallFeynmanSubmit,
+                s.activeRecallFeynmanScorePrefix,
+                s.activeRecallAdoptRatingPrefix,
+                s.activeRecallStrengths,
+                s.activeRecallGaps,
+                s.activeRecallTransferQuizAction,
+                s.activeRecallTransferReveal,
+                s.leechBadgeLabel,
+                s.leechRemediateAction,
+                s.leechDialogTitle,
+                s.leechDiagnosisLabel,
+                s.leechMnemonicLabel,
+                s.leechApplySplit,
+                s.leechAppliedToast,
+                s.focusedReviewPrefix,
+                s.clearFocusAction,
+                s.masteryRadarTitle,
+                s.masteryAvgRetention,
+                s.masteryReviewed7d,
+                s.masteryCriticalCount,
+                s.masteryLeechCount,
+                s.masteryEmptyHint,
+                s.weakestTopicsTitle,
+                s.startFocusedReview,
+                s.openWeaknessBriefing,
+                s.weaknessBriefingTitle,
+                s.saveAsSubDocument,
+                s.savedAsSubDocumentToast,
+                s.relatedSparksTitle,
+                s.relatedSparksEmpty,
+                s.inboxSuggestedPagePrefix,
+                s.inboxConsumeSuggested,
+                s.cmdSocraticTutor,
+                s.cmdWeaknessBriefing,
+                s.cmdFocusedWeakReview,
+                s.vaultGroundingTitle,
+                s.vaultGroundingSubtitle,
+                s.embeddingSectionTitle,
+                s.embeddingProviderLabel,
+                s.embeddingModelLabel,
+                s.embeddingSyncAction,
+                s.embeddingSyncing,
+                s.embeddingSyncedToast,
+                s.embeddingNoneOption,
+                s.embeddingIndexedLabel,
+                s.embeddingSkippedLabel,
+                s.embeddingFailedLabel,
+            )
+            assertTrue(values.all { it.isNotBlank() }, "Missing v0.5 translation for $language")
+        }
+        assertEquals(5, AppLanguage.entries.map { stringsFor(it).v05Strings.cmdSocraticTutor }.distinct().size)
+        assertEquals("Tutor", stringsFor(AppLanguage.En).haloEmeraldShort)
+        assertEquals("诊断", stringsFor(AppLanguage.ZhCn).haloEmeraldShort)
+    }
+
+    @Test
+    fun commandPaletteFindsAllThreeLearningActions() {
+        val actions = learningCommandPaletteItems(stringsFor(AppLanguage.En))
+        val queries = mapOf(
+            "socratic tutor" to "action:socratic_tutor",
+            "AI weakness briefing" to "action:weakness_briefing",
+            "review weakest topic" to "action:focused_weak_review",
+        )
+        queries.forEach { (query, id) ->
+            assertEquals(id, filterCommandPaletteItems(query, actions).single().id)
+        }
     }
 
     @Test

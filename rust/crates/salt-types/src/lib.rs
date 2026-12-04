@@ -205,13 +205,17 @@ pub enum BrushKind {
     HaloAmber,
     HaloGlacier,
     HaloMineral,
+    HaloEmerald,
 }
 
 impl BrushKind {
     pub fn is_halo(self) -> bool {
         matches!(
             self,
-            BrushKind::HaloAmber | BrushKind::HaloGlacier | BrushKind::HaloMineral
+            BrushKind::HaloAmber
+                | BrushKind::HaloGlacier
+                | BrushKind::HaloMineral
+                | BrushKind::HaloEmerald
         )
     }
 
@@ -220,6 +224,7 @@ impl BrushKind {
             BrushKind::HaloAmber => Some("builtin.amber_expand"),
             BrushKind::HaloGlacier => Some("builtin.glacier_card"),
             BrushKind::HaloMineral => Some("builtin.mineral_ocr"),
+            BrushKind::HaloEmerald => Some("builtin.emerald_tutor"),
             _ => None,
         }
     }
@@ -531,6 +536,7 @@ pub enum HaloOutputMode {
     MarkdownExpand,
     FlashcardJson,
     OcrMarkdown,
+    SocraticTutor,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -572,6 +578,15 @@ pub fn default_halo_presets() -> Vec<HaloPreset> {
             vision_policy: VisionPolicy::ForceWebpSlice,
             output_mode: HaloOutputMode::OcrMarkdown,
             system_prompt: "You are a strict verbatim OCR transcriber. Output ONLY the exact text and mathematical formulas visible in the image, formatted cleanly in Markdown with standard LaTeX delimiters ($...$ for inline math, $$...$$ on separate lines for display math). Preserve the original language. NEVER add explanations, commentary, solutions, interpretations, summaries, greetings, or closing remarks.".into(),
+        },
+        HaloPreset {
+            preset_id: "builtin.emerald_tutor".into(),
+            name: "翡翠绿 · 苏格拉底诊断".into(),
+            color_hex: "#2A9D8F".into(),
+            color_argb: 0xFF2A9D8F,
+            vision_policy: VisionPolicy::TextShortCircuitIfClean,
+            output_mode: HaloOutputMode::SocraticTutor,
+            system_prompt: "You are a Socratic learning coach. Inspect the circled handwriting, derivation, or excerpt carefully. Never give the full final answer on the first turn. Pinpoint the exact step, assumption, or concept that is sound or diverges. Give one focused Level-1 conceptual hint, then ask one guiding question so the learner can discover the fix. Use standard LaTeX delimiters ($...$ / $$...$$). Cite genuinely relevant Vault references as [[page_id|Title]] when supplied.".into(),
         },
     ]
 }
@@ -640,6 +655,33 @@ pub fn parse_flashcard_drafts(raw_output: &str) -> Vec<FlashcardDraft> {
     drafts
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HaloTurnRole {
+    User,
+    Assistant,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HaloCitation {
+    pub page_id: String,
+    pub title: String,
+    pub heading: String,
+    pub excerpt: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HaloTurn {
+    pub turn_id: String,
+    pub role: HaloTurnRole,
+    pub content: String,
+    #[serde(default)]
+    pub hint_level: u8,
+    #[serde(default)]
+    pub citations: Vec<HaloCitation>,
+    pub created_at_utc: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HaloAnnotation {
     pub halo_id: String,
@@ -659,6 +701,12 @@ pub struct HaloAnnotation {
     pub slice_asset_rel_path: Option<String>,
     pub context_excerpt: String,
     pub response_markdown: String,
+    #[serde(default)]
+    pub source_is_private: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thread: Vec<HaloTurn>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub citations: Vec<HaloCitation>,
     pub collapsed: bool,
     pub fused: bool,
     pub created_at_utc: i64,
@@ -724,6 +772,12 @@ pub struct RouterConfig {
     pub ui_language: String,
     #[serde(default = "default_ai_output_language")]
     pub ai_output_language: String,
+    #[serde(default = "default_true")]
+    pub vault_grounding_enabled: bool,
+    #[serde(default)]
+    pub default_embedding_provider: String,
+    #[serde(default)]
+    pub embedding_model: String,
     pub providers: Vec<ProviderConfig>,
 }
 
@@ -737,6 +791,9 @@ impl Default for RouterConfig {
             salt_relay_enabled: false,
             ui_language: default_ui_language(),
             ai_output_language: default_ai_output_language(),
+            vault_grounding_enabled: true,
+            default_embedding_provider: String::new(),
+            embedding_model: String::new(),
             providers: vec![
                 ProviderConfig {
                     id: "ollama-local".into(),
@@ -1075,6 +1132,12 @@ pub struct FlashCard {
     pub back: String,
     pub created_at_utc: i64,
     pub archived: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub card_kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub misconception_note: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1162,6 +1225,216 @@ pub struct MicroSessionPlan {
     pub estimated_seconds: u32,
     pub cards: Vec<ReviewCardView>,
     pub total_due_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GroundingChunk {
+    pub chunk_id: String,
+    pub page_id: String,
+    pub doc_id: String,
+    pub title: String,
+    pub heading: String,
+    pub excerpt: String,
+    pub score: f64,
+    pub is_private: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RelatedNoteSpark {
+    pub page_id: String,
+    pub title: String,
+    pub reason: String,
+    pub shared_tags: Vec<String>,
+    pub due_card_count: u32,
+    pub score: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InboxPageSuggestion {
+    pub page_id: String,
+    pub title: String,
+    pub reason: String,
+    pub score: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeynmanEvaluation {
+    pub mastery_score: u8,
+    pub suggested_rating: u8,
+    pub strengths: Vec<String>,
+    pub gaps: Vec<String>,
+    pub coach_feedback_markdown: String,
+    pub mnemonic_hook: Option<String>,
+    #[serde(default)]
+    pub citations: Vec<HaloCitation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransferQuizItem {
+    #[serde(alias = "question")]
+    pub question_markdown: String,
+    #[serde(alias = "hint")]
+    pub hint_markdown: String,
+    #[serde(alias = "answer")]
+    pub answer_markdown: String,
+    pub key_concept: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeechSplitProposal {
+    pub diagnosis: String,
+    pub mnemonic: String,
+    pub replacement_cards: Vec<FlashcardDraft>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TopicMasteryStat {
+    pub key: String,
+    pub label: String,
+    pub is_tag: bool,
+    pub page_id: Option<String>,
+    pub card_count: u32,
+    pub due_count: u32,
+    pub leech_count: u32,
+    pub critical_count: u32,
+    pub avg_retrievability: f64,
+    pub avg_difficulty: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LearningInsightsSummary {
+    pub total_cards: u32,
+    pub due_count: u32,
+    pub leech_count: u32,
+    pub critical_rescue_count: u32,
+    pub reviewed_last_7d: u32,
+    pub avg_retrievability: f64,
+    pub weakest_pages: Vec<TopicMasteryStat>,
+    pub weakest_tags: Vec<TopicMasteryStat>,
+    pub leech_cards: Vec<ReviewCardView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmbeddingSyncReport {
+    pub indexed_chunks: u32,
+    pub skipped_chunks: u32,
+    pub failed_chunks: u32,
+    pub model_id: String,
+}
+
+pub fn extract_verified_citations(markdown: &str, allowed: &[HaloCitation]) -> Vec<HaloCitation> {
+    let mut citations = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut rest = markdown;
+    while let Some((_, candidate)) = rest.split_once("[[") {
+        let Some((reference, tail)) = candidate.split_once("]]") else {
+            break;
+        };
+        rest = tail;
+        let reference = reference.rsplit("[[").next().unwrap_or(reference);
+        let page_id = reference.split('|').next().unwrap_or("").trim();
+        if let Some(citation) = allowed.iter().find(|c| c.page_id == page_id) {
+            if seen.insert(page_id) {
+                citations.push(citation.clone());
+            }
+        }
+    }
+    citations
+}
+
+fn parse_learning_json<T: serde::de::DeserializeOwned>(raw: &str) -> Option<T> {
+    let raw = raw.trim();
+    if let Ok(parsed) = serde_json::from_str(raw) {
+        return Some(parsed);
+    }
+    let (_, fenced) = raw.split_once("```")?;
+    let (language, content) = fenced.split_once('\n')?;
+    if !language.trim().is_empty() && !language.trim().eq_ignore_ascii_case("json") {
+        return None;
+    }
+    serde_json::from_str(content.split_once("```")?.0.trim()).ok()
+}
+
+pub fn parse_feynman_evaluation(
+    raw: &str,
+    allowed_citations: &[HaloCitation],
+) -> FeynmanEvaluation {
+    #[derive(Deserialize)]
+    struct RawEvaluation {
+        mastery_score: Option<i64>,
+        suggested_rating: Option<i64>,
+        #[serde(default)]
+        strengths: Vec<String>,
+        #[serde(default)]
+        gaps: Vec<String>,
+        coach_feedback_markdown: String,
+        mnemonic_hook: Option<String>,
+    }
+
+    if let Some(parsed) = parse_learning_json::<RawEvaluation>(raw) {
+        let mastery_score = parsed.mastery_score.unwrap_or_default().clamp(0, 100) as u8;
+        let suggested_rating = parsed.suggested_rating.map_or_else(
+            || match parsed.mastery_score.map(|_| mastery_score) {
+                Some(0..=39) => 1,
+                Some(65..=89) => 3,
+                Some(90..=100) => 4,
+                _ => 2,
+            },
+            |rating| rating.clamp(1, 4) as u8,
+        );
+        let citations =
+            extract_verified_citations(&parsed.coach_feedback_markdown, allowed_citations);
+        FeynmanEvaluation {
+            mastery_score,
+            suggested_rating,
+            strengths: parsed.strengths,
+            gaps: parsed.gaps,
+            coach_feedback_markdown: parsed.coach_feedback_markdown,
+            mnemonic_hook: parsed.mnemonic_hook,
+            citations,
+        }
+    } else {
+        FeynmanEvaluation {
+            mastery_score: 0,
+            suggested_rating: 2,
+            strengths: Vec::new(),
+            gaps: Vec::new(),
+            coach_feedback_markdown: raw.trim().into(),
+            mnemonic_hook: None,
+            citations: extract_verified_citations(raw, allowed_citations),
+        }
+    }
+}
+
+pub fn parse_transfer_quiz(raw: &str) -> Option<TransferQuizItem> {
+    let quiz: TransferQuizItem = parse_learning_json(raw)?;
+    [
+        &quiz.question_markdown,
+        &quiz.hint_markdown,
+        &quiz.answer_markdown,
+        &quiz.key_concept,
+    ]
+    .iter()
+    .all(|field| !field.trim().is_empty())
+    .then_some(quiz)
+}
+
+pub fn parse_leech_split_proposal(raw: &str) -> Option<LeechSplitProposal> {
+    let mut proposal: LeechSplitProposal = parse_learning_json(raw)?;
+    proposal
+        .replacement_cards
+        .retain(|c| !c.front.trim().is_empty() && !c.back.trim().is_empty());
+    proposal.replacement_cards.truncate(3);
+    (!proposal.replacement_cards.is_empty()).then_some(proposal)
+}
+
+// Reuse the shared JSON dependency when persisting tag metadata in the local index.
+pub fn encode_page_tags(tags: &[String]) -> SaltResult<String> {
+    serde_json::to_string(tags).map_err(|e| SaltError::InvalidInput(e.to_string()))
+}
+
+pub fn decode_page_tags(json: &str) -> SaltResult<Vec<String>> {
+    serde_json::from_str(json).map_err(|e| SaltError::InvalidInput(e.to_string()))
 }
 
 // ============================================================================
@@ -1301,6 +1574,119 @@ pub fn content_addressed_asset_rel_path(bytes: &[u8], ext: &str) -> (String, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_learning_records_deserialize_with_defaults() {
+        let halo: HaloAnnotation = serde_json::from_value(serde_json::json!({
+            "halo_id": "h1", "page_id": "p1", "preset_id": "builtin.amber_expand",
+            "context_excerpt": "note", "response_markdown": "reply", "collapsed": false,
+            "fused": false, "created_at_utc": 1,
+        }))
+        .unwrap();
+        assert!(halo.thread.is_empty() && halo.citations.is_empty());
+        let card: FlashCard = serde_json::from_value(serde_json::json!({
+            "card_id": "c1", "page_id": "p1", "front": "Q", "back": "A",
+            "created_at_utc": 1, "archived": false,
+        }))
+        .unwrap();
+        assert!(card.card_kind.is_empty());
+        assert_eq!((card.hint_text, card.misconception_note), (None, None));
+        let config: RouterConfig = serde_json::from_value(serde_json::json!({
+            "default_text_provider": "text", "default_vision_provider": "vision", "providers": [],
+        }))
+        .unwrap();
+        assert!(config.vault_grounding_enabled);
+        assert!(config.default_embedding_provider.is_empty() && config.embedding_model.is_empty());
+        assert!(RouterConfig::default().vault_grounding_enabled);
+
+        let turn: HaloTurn = serde_json::from_value(serde_json::json!({
+            "turn_id": "t1", "role": "assistant", "content": "Think again", "created_at_utc": 1,
+        }))
+        .unwrap();
+        assert_eq!(turn.hint_level, 0);
+        assert!(turn.citations.is_empty());
+    }
+
+    #[test]
+    fn emerald_brush_uses_socratic_tutor_preset() {
+        assert!(BrushKind::HaloEmerald.is_halo());
+        assert_eq!(
+            serde_json::to_value(BrushKind::HaloEmerald).unwrap(),
+            "halo_emerald"
+        );
+        let presets = default_halo_presets();
+        let preset = presets
+            .iter()
+            .find(|preset| {
+                Some(preset.preset_id.as_str()) == BrushKind::HaloEmerald.halo_preset_id()
+            })
+            .unwrap();
+        assert_eq!(preset.output_mode, HaloOutputMode::SocraticTutor);
+        assert_eq!(preset.color_argb, 0xFF2A9D8F);
+        assert_eq!(preset.color_hex, "#2A9D8F");
+        assert_eq!(preset.vision_policy, VisionPolicy::TextShortCircuitIfClean);
+    }
+
+    #[test]
+    fn citations_use_vault_metadata_and_first_mention_order() {
+        let allowed: Vec<_> = ["p1", "p2"]
+            .into_iter()
+            .map(|id| HaloCitation {
+                page_id: id.into(),
+                title: format!("Vault {id}"),
+                heading: "Definition".into(),
+                excerpt: "Note".into(),
+            })
+            .collect();
+        let markdown = "[[fake_id|X]] [[p2|Invented title]] [[p1]] [[p2]]";
+        assert_eq!(
+            extract_verified_citations(markdown, &allowed),
+            vec![allowed[1].clone(), allowed[0].clone()]
+        );
+
+        let raw = r#"```json
+        {"mastery_score":110,"suggested_rating":0,"strengths":["Definition"],"gaps":["Example"],
+         "coach_feedback_markdown":"Review [[p1|X]] and [[fake_id]].","mnemonic_hook":"Cue"}
+        ```"#;
+        let evaluation = parse_feynman_evaluation(raw, &allowed);
+        assert_eq!(
+            (evaluation.mastery_score, evaluation.suggested_rating),
+            (100, 1)
+        );
+        assert_eq!(evaluation.citations, vec![allowed[0].clone()]);
+        assert_eq!(evaluation.mnemonic_hook.as_deref(), Some("Cue"));
+        let implicit = parse_feynman_evaluation(
+            r#"{"mastery_score":85,"coach_feedback_markdown":"Good"}"#,
+            &[],
+        );
+        assert_eq!(implicit.suggested_rating, 3);
+        let fallback = parse_feynman_evaluation(markdown, &allowed);
+        assert_eq!(fallback.suggested_rating, 2);
+        assert_eq!(fallback.coach_feedback_markdown, markdown);
+        assert_eq!(fallback.citations.len(), 2);
+    }
+
+    #[test]
+    fn learning_parsers_validate_quiz_and_split_drafts() {
+        let quiz = parse_transfer_quiz("```json\n{\"question\":\"New scenario?\",\"hint\":\"Recall the definition\",\"answer\":\"Apply the definition\",\"key_concept\":\"Transfer\"}\n```").unwrap();
+        assert_eq!(quiz.question_markdown, "New scenario?");
+        assert!(parse_transfer_quiz(
+            r#"{"question":"","hint":"H","answer":"A","key_concept":"C"}"#
+        )
+        .is_none());
+        let proposal = parse_leech_split_proposal(
+            r#"{"diagnosis":"Compound prompt","mnemonic":"One step",
+            "replacement_cards":[{"front":" ","back":"Empty"},{"front":"Q1","back":"A1"},
+            {"front":"Q2","back":"A2"},{"front":"Q3","back":"A3"},{"front":"Q4","back":"A4"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(proposal.replacement_cards.len(), 3);
+        assert_eq!(proposal.replacement_cards[0].front, "Q1");
+        assert!(parse_leech_split_proposal(
+            r#"{"diagnosis":"D","mnemonic":"M","replacement_cards":[]}"#
+        )
+        .is_none());
+    }
 
     #[test]
     fn raw_stroke_binary_roundtrip_16_bytes() {

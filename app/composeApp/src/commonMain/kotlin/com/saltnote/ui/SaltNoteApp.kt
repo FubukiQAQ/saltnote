@@ -120,6 +120,7 @@ import com.saltnote.ui.state.EditorViewMode
 import com.saltnote.ui.state.LaunchRoute
 import com.saltnote.ui.state.NavTab
 import com.saltnote.ui.state.SaltAppState
+import com.saltnote.ui.components.WeaknessBriefingDialog
 import com.saltnote.ui.state.WindowTier
 import com.saltnote.ui.state.resolveWindowTier
 import com.saltnote.ui.theme.SaltNoteTheme
@@ -722,6 +723,18 @@ fun SaltNoteApp(state: SaltAppState) {
                             state.captureInboxText(text, isPrivate)
                         },
                         onDismiss = { state.showQuickTextCaptureModal = false },
+                    )
+                }
+
+                state.weaknessBriefing?.let { briefing ->
+                    WeaknessBriefingDialog(
+                        briefing = briefing,
+                        onOpenCitation = { pageId ->
+                            state.cancelAndCloseWeaknessBriefing()
+                            state.openPage(pageId)
+                        },
+                        onSaveAsSubDoc = state::saveWeaknessBriefingAsSubDocument,
+                        onCloseAndCancel = state::cancelAndCloseWeaknessBriefing,
                     )
                 }
 

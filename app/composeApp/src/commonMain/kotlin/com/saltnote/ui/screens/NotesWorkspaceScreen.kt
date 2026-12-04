@@ -95,6 +95,7 @@ import com.saltnote.bridge.PageSummaryDto
 import com.saltnote.ui.components.CompactCanvasPreview
 import com.saltnote.ui.components.DocumentEditorView
 import com.saltnote.ui.components.DualCanvasView
+import com.saltnote.ui.components.RelatedSparksStrip
 import com.saltnote.ui.components.SaltAssistChip
 import com.saltnote.ui.components.SaltCompactSurface
 import com.saltnote.ui.components.SaltFilterChip
@@ -605,6 +606,10 @@ fun NotesWorkspaceScreen(
                     onFuseIntoBody = { state.fuseActiveCrystalIntoBody() },
                     onImportCards = { state.importCrystalDraftCardsToFsrs() },
                     onRemoveDraftCard = { idx -> state.removeCrystalDraftCard(idx) },
+                    onSendFollowUp = { state.sendHaloFollowUp(it) },
+                    onQuickAction = { state.sendHaloFollowUp("", quickAction = it) },
+                    onCrystallizeCards = state::crystallizeMisconceptionCards,
+                    onOpenCitation = { state.openPage(it) },
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(
@@ -693,6 +698,10 @@ fun NotesWorkspaceScreen(
                                 onFuseIntoBody = { state.fuseActiveCrystalIntoBody() },
                                 onImportCards = { state.importCrystalDraftCardsToFsrs() },
                                 onRemoveDraftCard = { idx -> state.removeCrystalDraftCard(idx) },
+                                onSendFollowUp = { state.sendHaloFollowUp(it) },
+                                onQuickAction = { state.sendHaloFollowUp("", quickAction = it) },
+                                onCrystallizeCards = state::crystallizeMisconceptionCards,
+                                onOpenCitation = { state.openPage(it) },
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
                                     .padding(top = 72.dp, end = 16.dp),
@@ -1216,6 +1225,9 @@ private fun VaultSidebar(
                     }
                 }
             }
+        }
+        if (state.searchQuery.isBlank() && state.relatedSparks.isNotEmpty()) {
+            RelatedSparksStrip(state.relatedSparks, onPageSelected)
         }
     }
 }

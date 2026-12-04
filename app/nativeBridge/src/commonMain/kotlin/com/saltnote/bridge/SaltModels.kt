@@ -186,6 +186,24 @@ data class HaloPresetDto(
 )
 
 @Serializable
+data class HaloCitationDto(
+    @SerialName("page_id") val pageId: String,
+    val title: String,
+    val heading: String,
+    val excerpt: String,
+)
+
+@Serializable
+data class HaloTurnDto(
+    @SerialName("turn_id") val turnId: String,
+    val role: String,
+    val content: String,
+    @SerialName("hint_level") val hintLevel: Int = 0,
+    val citations: List<HaloCitationDto> = emptyList(),
+    @SerialName("created_at_utc") val createdAtUtc: Long,
+)
+
+@Serializable
 data class HaloAnnotationDto(
     @SerialName("halo_id") val haloId: String,
     @SerialName("page_id") val pageId: String,
@@ -200,9 +218,12 @@ data class HaloAnnotationDto(
     @SerialName("slice_asset_rel_path") val sliceAssetRelPath: String? = null,
     @SerialName("context_excerpt") val contextExcerpt: String = "",
     @SerialName("response_markdown") val responseMarkdown: String = "",
+    @SerialName("source_is_private") val sourceIsPrivate: Boolean = false,
     val collapsed: Boolean = false,
     val fused: Boolean = false,
     @SerialName("created_at_utc") val createdAtUtc: Long = 0L,
+    val thread: List<HaloTurnDto> = emptyList(),
+    val citations: List<HaloCitationDto> = emptyList(),
 )
 
 @Serializable
@@ -214,6 +235,9 @@ data class FlashCardDto(
     val back: String,
     @SerialName("created_at_utc") val createdAtUtc: Long = 0L,
     val archived: Boolean = false,
+    @SerialName("card_kind") val cardKind: String = "standard",
+    @SerialName("hint_text") val hintText: String? = null,
+    @SerialName("misconception_note") val misconceptionNote: String? = null,
 )
 
 @Serializable
@@ -268,6 +292,9 @@ data class RouterConfigDto(
     @SerialName("ui_language") val uiLanguage: String = "system",
     @SerialName("ai_output_language") val aiOutputLanguage: String = "follow_ui",
     val providers: List<ProviderConfigDto>,
+    @SerialName("vault_grounding_enabled") val vaultGroundingEnabled: Boolean = true,
+    @SerialName("default_embedding_provider") val defaultEmbeddingProvider: String = "",
+    @SerialName("embedding_model") val embeddingModel: String = "",
 )
 
 @Serializable
@@ -403,10 +430,11 @@ data class InboxItemViewDto(
     val consumedBlockId: String? = null,
 )
 
+@Serializable
 data class ReviewCardViewDto(
-    val cardId: String,
-    val pageId: String,
-    val anchorHaloId: String? = null,
+    @SerialName("card_id") val cardId: String,
+    @SerialName("page_id") val pageId: String,
+    @SerialName("anchor_halo_id") val anchorHaloId: String? = null,
     val front: String,
     val back: String,
     val stability: Double = 0.0,
@@ -414,12 +442,97 @@ data class ReviewCardViewDto(
     val reps: Int = 0,
     val lapses: Int = 0,
     val state: Int = 0,
-    val lastReviewUtc: Long? = null,
-    val dueAtUtc: Long = 0L,
+    @SerialName("last_review_utc") val lastReviewUtc: Long? = null,
+    @SerialName("due_at_utc") val dueAtUtc: Long = 0L,
     val retrievability: Double = 0.0,
-    val sourcePageTitle: String = "",
-    val sliceAssetPath: String? = null,
-    val contextExcerpt: String? = null,
+    @SerialName("source_page_title") val sourcePageTitle: String = "",
+    @SerialName("slice_asset_path") val sliceAssetPath: String? = null,
+    @SerialName("context_excerpt") val contextExcerpt: String? = null,
+)
+
+@Serializable
+data class RelatedNoteSparkDto(
+    @SerialName("page_id") val pageId: String,
+    val title: String,
+    val reason: String,
+    @SerialName("shared_tags") val sharedTags: List<String>,
+    @SerialName("due_card_count") val dueCardCount: Int,
+    val score: Double,
+)
+
+@Serializable
+data class InboxPageSuggestionDto(
+    @SerialName("page_id") val pageId: String,
+    val title: String,
+    val reason: String,
+    val score: Double,
+)
+
+@Serializable
+data class FeynmanEvaluationDto(
+    @SerialName("mastery_score") val masteryScore: Int,
+    @SerialName("suggested_rating") val suggestedRating: Int,
+    val strengths: List<String>,
+    val gaps: List<String>,
+    @SerialName("coach_feedback_markdown") val coachFeedbackMarkdown: String,
+    @SerialName("mnemonic_hook") val mnemonicHook: String? = null,
+    val citations: List<HaloCitationDto> = emptyList(),
+)
+
+@Serializable
+data class TransferQuizItemDto(
+    @SerialName("question_markdown") val questionMarkdown: String,
+    @SerialName("hint_markdown") val hintMarkdown: String,
+    @SerialName("answer_markdown") val answerMarkdown: String,
+    @SerialName("key_concept") val keyConcept: String,
+)
+
+@Serializable
+data class LeechSplitProposalDto(
+    val diagnosis: String,
+    val mnemonic: String,
+    @SerialName("replacement_cards") val replacementCards: List<FlashcardDraftDto>,
+)
+
+@Serializable
+data class TopicMasteryStatDto(
+    val key: String,
+    val label: String,
+    @SerialName("is_tag") val isTag: Boolean,
+    @SerialName("page_id") val pageId: String? = null,
+    @SerialName("card_count") val cardCount: Int,
+    @SerialName("due_count") val dueCount: Int,
+    @SerialName("leech_count") val leechCount: Int,
+    @SerialName("critical_count") val criticalCount: Int,
+    @SerialName("avg_retrievability") val avgRetrievability: Double,
+    @SerialName("avg_difficulty") val avgDifficulty: Double,
+)
+
+@Serializable
+data class LearningInsightsSummaryDto(
+    @SerialName("total_cards") val totalCards: Int,
+    @SerialName("due_count") val dueCount: Int,
+    @SerialName("leech_count") val leechCount: Int,
+    @SerialName("critical_rescue_count") val criticalRescueCount: Int,
+    @SerialName("reviewed_last_7d") val reviewedLast7d: Int,
+    @SerialName("avg_retrievability") val avgRetrievability: Double,
+    @SerialName("weakest_pages") val weakestPages: List<TopicMasteryStatDto>,
+    @SerialName("weakest_tags") val weakestTags: List<TopicMasteryStatDto>,
+    @SerialName("leech_cards") val leechCards: List<ReviewCardViewDto>,
+)
+
+@Serializable
+data class CardHintResultDto(
+    @SerialName("hint_text") val hintText: String,
+    val cached: Boolean,
+)
+
+@Serializable
+data class EmbeddingSyncReportDto(
+    @SerialName("indexed_chunks") val indexedChunks: Int,
+    @SerialName("skipped_chunks") val skippedChunks: Int,
+    @SerialName("failed_chunks") val failedChunks: Int,
+    @SerialName("model_id") val modelId: String,
 )
 
 data class MicroSessionPlanDto(

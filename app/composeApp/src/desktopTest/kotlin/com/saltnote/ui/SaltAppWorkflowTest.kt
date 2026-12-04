@@ -1,6 +1,8 @@
 package com.saltnote.ui
 
+import com.saltnote.bridge.FlashcardDraftDto
 import com.saltnote.bridge.FsrsCardStateDto
+import com.saltnote.bridge.InboxCaptureInputDto
 import com.saltnote.bridge.InboxKindDto
 import com.saltnote.bridge.LocalSyncPrefsDto
 import com.saltnote.bridge.SaltNoteClient
@@ -146,6 +148,63 @@ class SaltAppWorkflowTest {
             assertTrue(reopened.listDueCards().none { it.cardId == card.cardId })
             assertEquals(card.cardId, reopened.getUiPrefs().recentCards.first().cardId)
         }
+    }
+
+    @Test
+    fun offlineLearningStateAndLeechSplitSurviveVaultReopen() = withWorkflowVault { vault ->
+        val initial = vault.open()
+        val notes = initial.createPage(
+            "Linear Algebra", "study", false, listOf("math"),
+            "# Eigenvalues\nCompute the characteristic polynomial.",
+        )
+        val related = initial.createPage(
+            "Orthogonal Matrices", "study", false, listOf("math"),
+            "# Spectral theorem\nOrthogonal diagonalization uses an orthonormal eigenbasis.",
+        )
+        val original = initial.createEnrichedFlashcard(
+            notes.pageId, null, "Explain the entire eigenvalue derivation.", "Start with the determinant.",
+            hintText = "Think of the characteristic polynomial.",
+        )
+        initial.createFlashcard(related.pageId, null, "What is an eigenbasis?", "A basis of eigenvectors.")
+        val inboxId = initial.captureInboxItem(
+            InboxCaptureInputDto(kind = InboxKindDto.QuickText, textNote = "Orthogonal diagonalization"),
+        )
+        val drafts = listOf(
+            FlashcardDraftDto("What equation defines an eigenvector?", "Av = lambda v."),
+            FlashcardDraftDto("What polynomial finds the eigenvalues?", "det(A - lambda I)."),
+        )
+        val misconception = "Separate the eigenvector equation from the determinant."
+
+        vault.withState(initial) {
+            awaitState {
+                haloPresets.any { it.presetId == "builtin.emerald_tutor" } &&
+                    learningInsights?.totalCards == 2 && inboxSuggestions[inboxId]?.pageId == related.pageId
+            }
+            onAppThread { openPage(notes.pageId) }
+            awaitState { activePage?.meta?.pageId == notes.pageId && relatedSparks.any { it.pageId == related.pageId } }
+            onAppThread { startFocusedMicroReview(notes.pageId, "math", notes.title) }
+            awaitState { !isBuildingReviewSession && microSessionPlan?.cards?.singleOrNull()?.cardId == original.cardId }
+            assertEquals(notes.title, onAppThread { activeReviewFocusLabel })
+            assertEquals(NavTab.Review, onAppThread { selectedTab })
+
+            val card = onAppThread { requireNotNull(microSessionPlan).cards.single() }
+            onAppThread { requestCurrentCardHint(card) }
+            awaitState { activeCardHint == "Think of the characteristic polynomial." }
+            onAppThread { applyLeechSplit(card, drafts, misconception) }
+            awaitState {
+                isMicroSessionFinished && activeCardHint == null && learningInsights?.totalCards == 3 &&
+                    allCards.none { it.cardId == original.cardId }
+            }
+        }
+
+        val reopened = vault.open()
+        val replacementCards = reopened.getPageSnapshot(notes.pageId).cards
+            .filter { it.cardKind == "atomic_split" }
+        assertEquals(drafts.map { it.front }.toSet(), replacementCards.map { it.front }.toSet())
+        assertTrue(replacementCards.all { it.misconceptionNote == misconception })
+        assertTrue(reopened.listAllCards().none { it.cardId == original.cardId })
+        assertEquals(3, reopened.getLearningInsights().totalCards)
+        assertEquals(related.pageId, reopened.suggestInboxTargetPage(inboxId)?.pageId)
     }
 
     @Tag("review-regression")

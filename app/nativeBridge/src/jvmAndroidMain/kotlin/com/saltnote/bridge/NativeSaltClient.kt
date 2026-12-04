@@ -10,6 +10,7 @@ import uniffi.saltnote_ffi.InboxItemView
 import uniffi.saltnote_ffi.InboxKind
 import uniffi.saltnote_ffi.InboxService
 import uniffi.saltnote_ffi.IntelService
+import uniffi.saltnote_ffi.MicroSessionPlan
 import uniffi.saltnote_ffi.PlatformSecretStore
 import uniffi.saltnote_ffi.ReviewCardView
 import uniffi.saltnote_ffi.SaltEngine
@@ -316,6 +317,27 @@ private class NativeSaltNoteClient(
         return NativeCancelHandle(handle)
     }
 
+    override fun replyHaloThread(
+        pageId: String,
+        haloId: String,
+        userMessage: String,
+        quickAction: String?,
+        providerId: String?,
+        outputLanguageHint: String?,
+        listener: HaloStreamListener,
+    ): CancelHandle = NativeCancelHandle(
+        engine.replyHaloThread(pageId, haloId, userMessage, quickAction, providerId, outputLanguageHint, wrapCallback(listener)),
+    )
+
+    override fun crystallizeHaloMisconceptionCards(
+        pageId: String,
+        haloId: String,
+        providerId: String?,
+        outputLanguageHint: String?,
+    ): List<FlashcardDraftDto> = saltJson.decodeFromString(
+        engine.crystallizeHaloMisconceptionCardsJson(pageId, haloId, providerId, outputLanguageHint),
+    )
+
     override fun updateHaloPin(pageId: String, haloId: String, pinX: Float, pinY: Float): HaloAnnotationDto =
         saltJson.decodeFromString(engine.updateHaloPin(pageId, haloId, pinX, pinY))
 
@@ -349,6 +371,25 @@ private class NativeSaltNoteClient(
     override fun searchNotes(query: String, limit: Int): List<SearchHitDto> =
         saltJson.decodeFromString(engine.searchNotesJson(query, limit.toUInt()))
 
+    override fun getRelatedNotes(pageId: String, limit: Int): List<RelatedNoteSparkDto> =
+        saltJson.decodeFromString(engine.getRelatedNotesJson(pageId, limit.coerceIn(1, 20).toUInt()))
+
+    override fun getLearningInsights(): LearningInsightsSummaryDto =
+        saltJson.decodeFromString(engine.getLearningInsightsJson())
+
+    override fun streamWeaknessBriefing(
+        scopeType: String,
+        scopeKey: String,
+        providerId: String?,
+        outputLanguageHint: String?,
+        listener: HaloStreamListener,
+    ): CancelHandle = NativeCancelHandle(
+        engine.streamWeaknessBriefing(scopeType, scopeKey, providerId, outputLanguageHint, wrapCallback(listener)),
+    )
+
+    override fun syncVaultEmbeddings(providerId: String?): EmbeddingSyncReportDto =
+        saltJson.decodeFromString(engine.syncVaultEmbeddingsJson(providerId))
+
     override fun createFlashcard(
         pageId: String,
         anchorHaloId: String?,
@@ -356,6 +397,65 @@ private class NativeSaltNoteClient(
         back: String,
     ): FlashCardDto = saltJson.decodeFromString(
         engine.createFlashcard(pageId, anchorHaloId, front, back),
+    )
+
+    override fun createEnrichedFlashcard(
+        pageId: String,
+        anchorHaloId: String?,
+        front: String,
+        back: String,
+        cardKind: String,
+        hintText: String?,
+        misconceptionNote: String?,
+    ): FlashCardDto = saltJson.decodeFromString(
+        engine.createEnrichedFlashcard(pageId, anchorHaloId, front, back, cardKind, hintText, misconceptionNote),
+    )
+
+    override fun requestCardHint(
+        pageId: String,
+        cardId: String,
+        forceRefresh: Boolean,
+        providerId: String?,
+        outputLanguageHint: String?,
+    ): CardHintResultDto = saltJson.decodeFromString(
+        engine.requestCardHintJson(pageId, cardId, forceRefresh, providerId, outputLanguageHint),
+    )
+
+    override fun evaluateFeynmanAnswer(
+        pageId: String,
+        cardId: String,
+        userExplanation: String,
+        providerId: String?,
+        outputLanguageHint: String?,
+    ): FeynmanEvaluationDto = saltJson.decodeFromString(
+        engine.evaluateFeynmanAnswerJson(pageId, cardId, userExplanation, providerId, outputLanguageHint),
+    )
+
+    override fun generateTransferQuiz(
+        pageId: String,
+        cardId: String,
+        providerId: String?,
+        outputLanguageHint: String?,
+    ): TransferQuizItemDto = saltJson.decodeFromString(
+        engine.generateTransferQuizJson(pageId, cardId, providerId, outputLanguageHint),
+    )
+
+    override fun proposeLeechRemediation(
+        pageId: String,
+        cardId: String,
+        providerId: String?,
+        outputLanguageHint: String?,
+    ): LeechSplitProposalDto = saltJson.decodeFromString(
+        engine.proposeLeechRemediationJson(pageId, cardId, providerId, outputLanguageHint),
+    )
+
+    override fun applyLeechSplit(
+        pageId: String,
+        originalCardId: String,
+        drafts: List<FlashcardDraftDto>,
+        misconceptionNote: String?,
+    ): List<FlashCardDto> = saltJson.decodeFromString(
+        engine.applyLeechSplitJson(pageId, originalCardId, saltJson.encodeToString(drafts), misconceptionNote),
     )
 
     override fun updateFlashcard(
@@ -481,24 +581,34 @@ private class NativeSaltNoteClient(
         inboxService.deleteItem(inboxId)
     }
 
+    override fun suggestInboxTargetPage(inboxId: String): InboxPageSuggestionDto? =
+        saltJson.decodeFromString(engine.suggestInboxTargetPageJson(inboxId))
+
     override suspend fun buildMicroReviewSession(
         budgetSeconds: Int,
         energyLevel: Int,
         rescueMode: Boolean,
-    ): MicroSessionPlanDto {
-        val plan = intelService.buildMicroReviewSession(
+    ): MicroSessionPlanDto =
+        intelService.buildMicroReviewSession(
             budgetSeconds = budgetSeconds.coerceAtLeast(60).toUInt(),
             energyLevel = energyLevel.coerceIn(1, 3).toUByte(),
             rescueMode = rescueMode,
-        )
-        return MicroSessionPlanDto(
-            sessionId = plan.sessionId,
-            budgetSeconds = plan.budgetSeconds.toInt(),
-            estimatedSeconds = plan.estimatedSeconds.toInt(),
-            cards = plan.cards.map { it.toDto() },
-            totalDueCount = plan.totalDueCount.toInt(),
-        )
-    }
+        ).toDto()
+
+    override suspend fun buildFocusedMicroReviewSession(
+        budgetSeconds: Int,
+        energyLevel: Int,
+        rescueMode: Boolean,
+        focusPageId: String?,
+        focusTag: String?,
+    ): MicroSessionPlanDto =
+        intelService.buildFocusedMicroReviewSession(
+            budgetSeconds = budgetSeconds.coerceAtLeast(60).toUInt(),
+            energyLevel = energyLevel.coerceIn(1, 3).toUByte(),
+            rescueMode = rescueMode,
+            focusPageId = focusPageId,
+            focusTag = focusTag,
+        ).toDto()
 
     override fun redactLogText(raw: String): String = engine.redactLogText(raw)
 
@@ -556,6 +666,14 @@ private fun InboxItemView.toDto(): InboxItemViewDto = InboxItemViewDto(
     audioDurationMs = audioDurationMs.toInt(),
     consumedPageId = consumedPageId,
     consumedBlockId = consumedBlockId,
+)
+
+private fun MicroSessionPlan.toDto(): MicroSessionPlanDto = MicroSessionPlanDto(
+    sessionId = sessionId,
+    budgetSeconds = budgetSeconds.toInt(),
+    estimatedSeconds = estimatedSeconds.toInt(),
+    cards = cards.map { it.toDto() },
+    totalDueCount = totalDueCount.toInt(),
 )
 
 private fun ReviewCardView.toDto(): ReviewCardViewDto = ReviewCardViewDto(

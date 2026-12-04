@@ -4,27 +4,31 @@ use salt_canvas::{
     build_render_stroke, extract_markdown_context, ingest_raw_stroke_bytes,
     prepare_image_asset_webp, render_canvas_slice_webp, tessellate_stroke, CanvasSpatialIndex,
 };
-use salt_crdt::{combine_documents_for_search, VaultStore, MAIN_DOC_ID};
-use salt_intel::IntelEngine;
+use salt_crdt::{VaultStore, MAIN_DOC_ID};
+use salt_intel::{compute_retrievability, is_leech_card, IntelEngine};
 use salt_router::{
-    parse_flashcard_drafts, HaloInferenceRequest, InboxEnrichmentRequest, SaltRouter,
-    SecretResolver, StreamSink,
+    parse_flashcard_drafts, ChatMessagePayload, HaloInferenceRequest, InboxEnrichmentRequest,
+    LearningChatRequest, SaltRouter, SecretResolver, StreamSink,
 };
 use salt_sync::{
     BackoffSchedule, LanP2pNode, RelayEnrichRequest, RemoteSyncScope, SaltRelayHandler,
     WebDavSyncClient,
 };
 use salt_types::{
-    content_addressed_asset_rel_path, decode_raw_points_le, is_local_or_rfc1918_endpoint,
-    new_ulid, now_utc_ms, redact_sensitive_text, AiProviderKind, BrushKind, CanvasImageNode,
-    CanvasSnapshot, FlashCard, HaloAnnotation, InboxItem, LocalSyncPrefs, LocalUiPrefs, PageMode,
-    ProviderConfig, RectF, ReviewLog, ReviewRating, RouterConfig, SaltError, SaltResult,
-    StrokeTransform, SyncNetworkPolicy, TranscriptStatus, VisionPolicy, WebDavConfig,
+    content_addressed_asset_rel_path, decode_raw_points_le, extract_verified_citations,
+    is_local_or_rfc1918_endpoint, new_ulid, now_utc_ms, redact_sensitive_text, AiProviderKind,
+    BrushKind, CanvasImageNode, CanvasSnapshot, EmbeddingSyncReport, FlashCard, FlashcardDraft,
+    GroundingChunk, HaloAnnotation, HaloCitation, HaloOutputMode, HaloTurn, HaloTurnRole,
+    InboxItem, LocalSyncPrefs, LocalUiPrefs, PageMode, PageSnapshot, ProviderConfig, RectF,
+    ReviewLog, ReviewRating, RouterConfig, SaltError, SaltResult, StrokeTransform,
+    SyncNetworkPolicy, TranscriptStatus, VisionPolicy, WebDavConfig,
 };
 use serde::Serialize;
+use serde_json::json;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 use thiserror::Error;
 use tokio::runtime::{Builder as RtBuilder, Runtime};
 use tokio_util::sync::CancellationToken;
@@ -102,7 +106,50 @@ impl SecretResolver for FfiSecretBridge {
 struct FfiStreamBridge {
     callback: Box<dyn HaloStreamCallback>,
     vault: Arc<VaultStore>,
-    base_halo: Mutex<HaloAnnotation>,
+    page_id: String,
+    halo_id: String,
+    user_turn_content: Option<String>,
+    allowed_citations: Vec<HaloCitation>,
+    hint_level: u8,
+    append_mode: bool,
+}
+
+impl FfiStreamBridge {
+    fn persist_completion(&self, full_text: &str) -> SaltResult<HaloAnnotation> {
+        let verified = extract_verified_citations(full_text, &self.allowed_citations);
+        let user_turn = self
+            .user_turn_content
+            .as_ref()
+            .map(|content| halo_turn(HaloTurnRole::User, content.clone()));
+        let assistant_turn = HaloTurn {
+            hint_level: self.hint_level,
+            citations: verified.clone(),
+            ..halo_turn(HaloTurnRole::Assistant, full_text.to_owned())
+        };
+        if self.append_mode {
+            return self.vault.append_halo_turns(
+                &self.page_id,
+                &self.halo_id,
+                user_turn,
+                assistant_turn,
+            );
+        }
+
+        let mut halo = self
+            .vault
+            .get_page_snapshot(&self.page_id)?
+            .halos
+            .into_iter()
+            .find(|halo| halo.halo_id == self.halo_id)
+            .ok_or_else(|| SaltError::InvalidInput(format!("Halo {} not found", self.halo_id)))?;
+        halo.response_markdown = full_text.to_owned();
+        halo.citations = verified;
+        if let Some(user_turn) = user_turn {
+            halo.thread = vec![user_turn, assistant_turn];
+        }
+        self.vault.upsert_halo(&halo)?;
+        Ok(halo)
+    }
 }
 
 impl StreamSink for FfiStreamBridge {
@@ -111,23 +158,59 @@ impl StreamSink for FfiStreamBridge {
     }
 
     fn on_complete(&self, full_text: &str) {
-        let mut halo = self.base_halo.lock().clone();
-        halo.response_markdown = full_text.to_string();
-        let _ = self.vault.upsert_halo(&halo);
-        let halo_json = serde_json::to_string(&halo).unwrap_or_else(|_| "{}".into());
-        self.callback.on_complete(full_text.to_string(), halo_json);
+        match self.persist_completion(full_text).and_then(|halo| {
+            serde_json::to_string(&halo).map_err(|err| SaltError::Io(err.to_string()))
+        }) {
+            Ok(halo_json) => self.callback.on_complete(full_text.to_owned(), halo_json),
+            Err(err) => self.on_error(&err),
+        }
     }
 
     fn on_error(&self, err: &SaltError) {
-        let code = match err {
-            SaltError::PrivacyBlocked { .. } => "PRIVACY_BLOCKED",
-            SaltError::Cancelled => "CANCELLED",
-            SaltError::SecretNotFound(_) => "SECRET_NOT_FOUND",
-            _ => "ROUTER_ERROR",
-        };
-        self.callback
-            .on_error(code.to_string(), redact_sensitive_text(&err.to_string()));
+        forward_stream_error(self.callback.as_ref(), err);
     }
+}
+
+struct FfiBriefingStreamBridge {
+    callback: Box<dyn HaloStreamCallback>,
+    page_id: String,
+    allowed_citations: Vec<HaloCitation>,
+}
+
+impl StreamSink for FfiBriefingStreamBridge {
+    fn on_delta(&self, text_chunk: &str) {
+        self.callback.on_delta(text_chunk.to_owned());
+    }
+
+    fn on_complete(&self, full_text: &str) {
+        let halo_json = json!({
+            "halo_id": "weakness_briefing",
+            "page_id": self.page_id,
+            "preset_id": "builtin.emerald_tutor",
+            "context_excerpt": "",
+            "response_markdown": full_text,
+            "citations": extract_verified_citations(full_text, &self.allowed_citations),
+            "collapsed": false,
+            "fused": false,
+            "created_at_utc": now_utc_ms(),
+        });
+        self.callback
+            .on_complete(full_text.to_owned(), halo_json.to_string());
+    }
+
+    fn on_error(&self, err: &SaltError) {
+        forward_stream_error(self.callback.as_ref(), err);
+    }
+}
+
+fn forward_stream_error(callback: &dyn HaloStreamCallback, err: &SaltError) {
+    let code = match err {
+        SaltError::PrivacyBlocked { .. } => "PRIVACY_BLOCKED",
+        SaltError::Cancelled => "CANCELLED",
+        SaltError::SecretNotFound(_) => "SECRET_NOT_FOUND",
+        _ => "ROUTER_ERROR",
+    };
+    callback.on_error(code.into(), redact_sensitive_text(&err.to_string()));
 }
 
 /// Handle returned to UI for immediately cancelling an active Salt Halo AI stream.
@@ -404,11 +487,37 @@ impl IntelService {
         energy_level: u8,
         rescue_mode: bool,
     ) -> Result<MicroSessionPlan, FfiError> {
+        self.build_focused_micro_review_session(
+            budget_seconds,
+            energy_level,
+            rescue_mode,
+            None,
+            None,
+        )
+        .await
+    }
+
+    pub async fn build_focused_micro_review_session(
+        &self,
+        budget_seconds: u32,
+        energy_level: u8,
+        rescue_mode: bool,
+        focus_page_id: Option<String>,
+        focus_tag: Option<String>,
+    ) -> Result<MicroSessionPlan, FfiError> {
         let vault = Arc::clone(&self.vault);
         let intel = Arc::clone(&self.intel);
         GLOBAL_RUNTIME
             .spawn_blocking(move || {
-                intel.build_micro_review_plan(&vault, budget_seconds, energy_level, rescue_mode, None)
+                intel.build_focused_micro_review_plan(
+                    &vault,
+                    budget_seconds,
+                    energy_level,
+                    rescue_mode,
+                    focus_page_id.as_deref(),
+                    focus_tag.as_deref(),
+                    None,
+                )
             })
             .await
             .map_err(|e| FfiError::Internal {
@@ -514,7 +623,7 @@ impl SaltEngine {
         let meta = self
             .vault
             .create_page(title, page_mode, is_private, tags, &initial_markdown)?;
-        let _ = self.intel.index_page(&meta, &initial_markdown);
+        self.reindex_page_in_intel(&meta.page_id);
         Ok(serde_json::to_string(&meta).unwrap_or_else(|_| "{}".into()))
     }
 
@@ -1045,13 +1154,14 @@ impl SaltEngine {
             slice_asset_rel_path,
             context_excerpt: context_markdown.clone(),
             response_markdown: String::new(),
+            source_is_private: snap.meta.is_private,
             collapsed: false,
             fused: false,
             created_at_utc: now_utc_ms(),
+            thread: Vec::new(),
+            citations: Vec::new(),
         };
-        let _ = self.vault.upsert_halo(&base_halo);
-
-        let cancel_token = CancellationToken::new();
+        let query_text = context_markdown.clone();
         let req = HaloInferenceRequest {
             page_is_private: snap.meta.is_private,
             preset,
@@ -1060,23 +1170,7 @@ impl SaltEngine {
             webp_slice,
             output_language,
         };
-
-        let sink = Arc::new(FfiStreamBridge {
-            callback,
-            vault: Arc::clone(&self.vault),
-            base_halo: Mutex::new(base_halo),
-        });
-        let router = Arc::clone(&self.router);
-        let token_clone = cancel_token.clone();
-        GLOBAL_RUNTIME.spawn(async move {
-            let _ = router
-                .stream_halo(&provider, &req, token_clone, sink)
-                .await;
-        });
-
-        Ok(Arc::new(HaloCancelHandle {
-            token: cancel_token,
-        }))
+        self.stream_initial_halo(base_halo, provider, req, &query_text, callback)
     }
 
     pub fn trigger_text_halo(
@@ -1155,13 +1249,13 @@ impl SaltEngine {
             slice_asset_rel_path: None,
             context_excerpt: selected_text.clone(),
             response_markdown: String::new(),
+            source_is_private: snap.meta.is_private,
             collapsed: false,
             fused: false,
             created_at_utc: now_utc_ms(),
+            thread: Vec::new(),
+            citations: Vec::new(),
         };
-        let _ = self.vault.upsert_halo(&base_halo);
-
-        let cancel_token = CancellationToken::new();
         let req = HaloInferenceRequest {
             page_is_private: snap.meta.is_private,
             preset,
@@ -1170,23 +1264,7 @@ impl SaltEngine {
             webp_slice: None,
             output_language,
         };
-
-        let sink = Arc::new(FfiStreamBridge {
-            callback,
-            vault: Arc::clone(&self.vault),
-            base_halo: Mutex::new(base_halo),
-        });
-        let router = Arc::clone(&self.router);
-        let token_clone = cancel_token.clone();
-        GLOBAL_RUNTIME.spawn(async move {
-            let _ = router
-                .stream_halo(&provider, &req, token_clone, sink)
-                .await;
-        });
-
-        Ok(Arc::new(HaloCancelHandle {
-            token: cancel_token,
-        }))
+        self.stream_initial_halo(base_halo, provider, req, &selected_text, callback)
     }
 
     /// Directly triggers a Salt Halo preset (OCR / Flashcard / Expand) on a Salt Inbox photo
@@ -1240,13 +1318,14 @@ impl SaltEngine {
             slice_asset_rel_path: img_rel,
             context_excerpt: context_markdown.clone(),
             response_markdown: String::new(),
+            source_is_private: effective_private,
             collapsed: false,
             fused: false,
             created_at_utc: now_utc_ms(),
+            thread: Vec::new(),
+            citations: Vec::new(),
         };
-        let _ = self.vault.upsert_halo(&base_halo);
-
-        let cancel_token = CancellationToken::new();
+        let query_text = context_markdown.clone();
         let req = HaloInferenceRequest {
             page_is_private: effective_private,
             preset,
@@ -1255,23 +1334,7 @@ impl SaltEngine {
             webp_slice,
             output_language,
         };
-
-        let sink = Arc::new(FfiStreamBridge {
-            callback,
-            vault: Arc::clone(&self.vault),
-            base_halo: Mutex::new(base_halo),
-        });
-        let router = Arc::clone(&self.router);
-        let token_clone = cancel_token.clone();
-        GLOBAL_RUNTIME.spawn(async move {
-            let _ = router
-                .stream_halo(&provider, &req, token_clone, sink)
-                .await;
-        });
-
-        Ok(Arc::new(HaloCancelHandle {
-            token: cancel_token,
-        }))
+        self.stream_initial_halo(base_halo, provider, req, &query_text, callback)
     }
 
     pub fn update_halo_pin(
@@ -1283,6 +1346,178 @@ impl SaltEngine {
     ) -> Result<String, FfiError> {
         let updated = self.vault.update_halo_pin(&page_id, &halo_id, pin_x, pin_y)?;
         Ok(serde_json::to_string(&updated).unwrap_or_else(|_| "{}".into()))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn reply_halo_thread(
+        &self,
+        page_id: String,
+        halo_id: String,
+        user_message: String,
+        quick_action: Option<String>,
+        provider_id: Option<String>,
+        output_language_hint: Option<String>,
+        callback: Box<dyn HaloStreamCallback>,
+    ) -> Result<Arc<HaloCancelHandle>, FfiError> {
+        let snap = self.vault.get_page_snapshot(&page_id)?;
+        let halo = find_halo(&snap, &halo_id)?;
+        let effective_private = snap.meta.is_private || halo.source_is_private;
+        let action = quick_action.as_deref().map(str::trim);
+        let effective_prompt = match action {
+            Some("next_hint") => "Give the next progressive conceptual hint. Build on the previous hints without jumping to the full final answer.",
+            Some("reveal_solution") => "Show the complete step-by-step worked solution and state the final conclusion.",
+            Some("example") => "Give one concrete, intuitive example or analogy.",
+            Some("simplify") => "Explain the same point in simpler, beginner-friendly terms.",
+            Some("quiz") => "Ask one short verification question to test my understanding.",
+            _ => user_message.trim(),
+        };
+        if effective_prompt.is_empty() {
+            return Err(FfiError::InvalidInput {
+                detail: "A message or a recognized quick action is required".into(),
+            });
+        }
+
+        let webp_slice = halo
+            .slice_asset_rel_path
+            .as_deref()
+            .and_then(|path| self.vault.asset_abs_path_checked(path).ok())
+            .and_then(|path| std::fs::read(path).ok())
+            .or_else(|| {
+                let path = std::fs::canonicalize(halo.slice_cache_path.as_deref()?).ok()?;
+                let cache = std::fs::canonicalize(self.vault.paths().slices_cache_dir()).ok()?;
+                if !path.starts_with(cache) {
+                    return None;
+                }
+                std::fs::read(path).ok()
+            });
+        let provider = self.resolve_provider(provider_id.as_deref(), webp_slice.is_some())?;
+        SaltRouter::enforce_privacy_guard(effective_private, &provider)?;
+        let mut messages = Vec::new();
+        let initialized_halo;
+        let halo = if halo.thread.is_empty() {
+            if halo.response_markdown.is_empty() {
+                return Err(FfiError::InvalidInput {
+                    detail: "The initial Halo response is not available yet".into(),
+                });
+            }
+            // The existing Halo ID makes legacy initialization idempotent across concurrent replies.
+            initialized_halo = self.vault.append_halo_turns(
+                &page_id,
+                &halo_id,
+                Some(halo_turn(HaloTurnRole::User, halo.context_excerpt.clone())),
+                HaloTurn {
+                    turn_id: halo.halo_id.clone(),
+                    role: HaloTurnRole::Assistant,
+                    content: halo.response_markdown.clone(),
+                    hint_level: 0,
+                    citations: halo.citations.clone(),
+                    created_at_utc: halo.created_at_utc,
+                },
+            )?;
+            &initialized_halo
+        } else {
+            halo
+        };
+        let mut webp_slice = webp_slice;
+        messages.extend(halo.thread.iter().map(|turn| ChatMessagePayload {
+            role: turn.role,
+            text: turn.content.clone(),
+            image_webp: if turn.role == HaloTurnRole::User {
+                webp_slice.take()
+            } else {
+                None
+            },
+        }));
+        messages.push(ChatMessagePayload {
+            role: HaloTurnRole::User,
+            text: effective_prompt.to_owned(),
+            image_webp: webp_slice,
+        });
+
+        let hint_level = if action == Some("next_hint") {
+            halo.thread
+                .iter()
+                .map(|turn| turn.hint_level)
+                .max()
+                .unwrap_or(0)
+                .saturating_add(1)
+        } else {
+            0
+        };
+        let cfg = self.vault.load_router_config()?;
+        let query_text = format!("{}\n{}", user_message.trim(), halo.context_excerpt);
+        let grounding_chunks = self.grounding_for_query(
+            &cfg,
+            &query_text,
+            Some(&page_id),
+            effective_private,
+            &provider,
+        )?;
+        let sink = FfiStreamBridge {
+            callback,
+            vault: Arc::clone(&self.vault),
+            page_id,
+            halo_id,
+            user_turn_content: Some(
+                if user_message.trim().is_empty() {
+                    effective_prompt
+                } else {
+                    user_message.trim()
+                }
+                .to_owned(),
+            ),
+            allowed_citations: allowed_citations(&grounding_chunks),
+            hint_level,
+            append_mode: true,
+        };
+        let req = LearningChatRequest {
+            is_private: effective_private,
+            system_prompt: "Continue the tutoring thread. Address the learner's latest request, use their earlier reasoning, and show a full worked solution when requested. Use standard Markdown and LaTeX.".into(),
+            messages,
+            grounding_chunks,
+            output_language: self.resolve_effective_output_language(output_language_hint.as_deref()),
+            max_tokens: 2048,
+        };
+        Ok(self.spawn_learning_chat(provider, req, Arc::new(sink)))
+    }
+
+    pub fn crystallize_halo_misconception_cards_json(
+        &self,
+        page_id: String,
+        halo_id: String,
+        provider_id: Option<String>,
+        output_language_hint: Option<String>,
+    ) -> Result<String, FfiError> {
+        let snap = self.vault.get_page_snapshot(&page_id)?;
+        let halo = find_halo(&snap, &halo_id)?;
+        let effective_private = snap.meta.is_private || halo.source_is_private;
+        let provider = self.resolve_provider(provider_id.as_deref(), false)?;
+        SaltRouter::enforce_privacy_guard(effective_private, &provider)?;
+        let thread_markdown = if halo.thread.is_empty() {
+            halo.response_markdown.clone()
+        } else {
+            halo.thread
+                .iter()
+                .map(|turn| {
+                    let role = match turn.role {
+                        HaloTurnRole::User => "Learner",
+                        HaloTurnRole::Assistant => "Tutor",
+                    };
+                    format!("### {role}\n{}", turn.content)
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        };
+        let output_language =
+            self.resolve_effective_output_language(output_language_hint.as_deref());
+        let drafts = GLOBAL_RUNTIME.block_on(self.router.crystallize_misconception_cards(
+            &provider,
+            effective_private,
+            &thread_markdown,
+            &halo.context_excerpt,
+            output_language.as_deref(),
+        ))?;
+        to_ffi_json(&drafts)
     }
 
     pub fn fuse_halo_into_body(&self, page_id: String, halo_id: String) -> Result<String, FfiError> {
@@ -1381,6 +1616,28 @@ impl SaltEngine {
         front: String,
         back: String,
     ) -> Result<String, FfiError> {
+        self.create_enriched_flashcard(
+            page_id,
+            anchor_halo_id,
+            front,
+            back,
+            String::new(),
+            None,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_enriched_flashcard(
+        &self,
+        page_id: String,
+        anchor_halo_id: Option<String>,
+        front: String,
+        back: String,
+        card_kind: String,
+        hint_text: Option<String>,
+        misconception_note: Option<String>,
+    ) -> Result<String, FfiError> {
         let card = FlashCard {
             card_id: new_ulid(),
             page_id,
@@ -1389,11 +1646,18 @@ impl SaltEngine {
             back,
             created_at_utc: now_utc_ms(),
             archived: false,
+            card_kind: if card_kind.trim().is_empty() {
+                "standard".into()
+            } else {
+                card_kind
+            },
+            hint_text,
+            misconception_note,
         };
         self.vault.upsert_card(&card)?;
         let (cards, logs) = self.vault.get_all_cards_and_logs();
-        let _ = self.intel.replay_and_store_fsrs(&cards, &logs);
-        Ok(serde_json::to_string(&card).unwrap_or_else(|_| "{}".into()))
+        self.intel.replay_and_store_fsrs(&cards, &logs)?;
+        to_ffi_json(&card)
     }
 
     pub fn update_flashcard(
@@ -1453,6 +1717,392 @@ impl SaltEngine {
                 detail: "Card state not found after review".into(),
             })?;
         Ok(serde_json::to_string(&updated).unwrap_or_else(|_| "{}".into()))
+    }
+
+    pub fn get_related_notes_json(&self, page_id: String, limit: u32) -> Result<String, FfiError> {
+        let notes =
+            self.intel
+                .find_related_notes(&self.vault, &page_id, limit.clamp(1, 20) as usize)?;
+        to_ffi_json(&notes)
+    }
+
+    pub fn get_learning_insights_json(&self) -> Result<String, FfiError> {
+        to_ffi_json(&self.intel.compute_learning_insights(&self.vault, None)?)
+    }
+
+    pub fn request_card_hint_json(
+        &self,
+        page_id: String,
+        card_id: String,
+        force_refresh: bool,
+        provider_id: Option<String>,
+        output_language_hint: Option<String>,
+    ) -> Result<String, FfiError> {
+        let snap = self.vault.get_page_snapshot(&page_id)?;
+        let card = find_card(&snap, &card_id)?;
+        let effective_private = card_source_is_private(&snap, card);
+        if !force_refresh {
+            if let Some(hint) = card
+                .hint_text
+                .as_deref()
+                .filter(|hint| !hint.trim().is_empty())
+            {
+                return Ok(json!({"hint_text": hint, "cached": true}).to_string());
+            }
+        }
+        let provider = self.resolve_provider(provider_id.as_deref(), false)?;
+        SaltRouter::enforce_privacy_guard(effective_private, &provider)?;
+        let output_language =
+            self.resolve_effective_output_language(output_language_hint.as_deref());
+        let context = card_context_excerpt(&snap, card);
+        let hint = GLOBAL_RUNTIME.block_on(self.router.generate_card_hint(
+            &provider,
+            effective_private,
+            &card.front,
+            &card.back,
+            &context,
+            output_language.as_deref(),
+        ))?;
+        self.vault
+            .update_card_hint(&page_id, &card_id, hint.clone())?;
+        Ok(json!({"hint_text": hint, "cached": false}).to_string())
+    }
+
+    pub fn evaluate_feynman_answer_json(
+        &self,
+        page_id: String,
+        card_id: String,
+        user_explanation: String,
+        provider_id: Option<String>,
+        output_language_hint: Option<String>,
+    ) -> Result<String, FfiError> {
+        let user_explanation = user_explanation.trim();
+        if user_explanation.is_empty() {
+            return Err(FfiError::InvalidInput {
+                detail: "A learner explanation is required".into(),
+            });
+        }
+        let snap = self.vault.get_page_snapshot(&page_id)?;
+        let card = find_card(&snap, &card_id)?;
+        let effective_private = card_source_is_private(&snap, card);
+        let provider = self.resolve_provider(provider_id.as_deref(), false)?;
+        SaltRouter::enforce_privacy_guard(effective_private, &provider)?;
+        let output_language =
+            self.resolve_effective_output_language(output_language_hint.as_deref());
+        let context = card_context_excerpt(&snap, card);
+        let cfg = self.vault.load_router_config()?;
+        let query_text = format!("{}\n{user_explanation}", card.front);
+        let grounding_chunks = self.grounding_for_query(
+            &cfg,
+            &query_text,
+            Some(&page_id),
+            effective_private,
+            &provider,
+        )?;
+        let evaluation = GLOBAL_RUNTIME.block_on(self.router.evaluate_feynman_recall(
+            &provider,
+            effective_private,
+            &card.front,
+            &card.back,
+            user_explanation,
+            &context,
+            &grounding_chunks,
+            output_language.as_deref(),
+        ))?;
+        to_ffi_json(&evaluation)
+    }
+
+    pub fn generate_transfer_quiz_json(
+        &self,
+        page_id: String,
+        card_id: String,
+        provider_id: Option<String>,
+        output_language_hint: Option<String>,
+    ) -> Result<String, FfiError> {
+        let snap = self.vault.get_page_snapshot(&page_id)?;
+        let card = find_card(&snap, &card_id)?;
+        let effective_private = card_source_is_private(&snap, card);
+        let provider = self.resolve_provider(provider_id.as_deref(), false)?;
+        SaltRouter::enforce_privacy_guard(effective_private, &provider)?;
+        let output_language =
+            self.resolve_effective_output_language(output_language_hint.as_deref());
+        let context = card_context_excerpt(&snap, card);
+        let quiz = GLOBAL_RUNTIME.block_on(self.router.generate_transfer_quiz(
+            &provider,
+            effective_private,
+            &card.front,
+            &card.back,
+            &context,
+            output_language.as_deref(),
+        ))?;
+        to_ffi_json(&quiz)
+    }
+
+    pub fn propose_leech_remediation_json(
+        &self,
+        page_id: String,
+        card_id: String,
+        provider_id: Option<String>,
+        output_language_hint: Option<String>,
+    ) -> Result<String, FfiError> {
+        let snap = self.vault.get_page_snapshot(&page_id)?;
+        let card = find_card(&snap, &card_id)?;
+        let effective_private = card_source_is_private(&snap, card);
+        let provider = self.resolve_provider(provider_id.as_deref(), false)?;
+        SaltRouter::enforce_privacy_guard(effective_private, &provider)?;
+        let lapses = self
+            .intel
+            .list_all_cards()?
+            .into_iter()
+            .find(|state| state.page_id == page_id && state.card_id == card_id)
+            .map_or(0, |state| state.lapses);
+        let output_language =
+            self.resolve_effective_output_language(output_language_hint.as_deref());
+        let context = card_context_excerpt(&snap, card);
+        let proposal = GLOBAL_RUNTIME.block_on(self.router.propose_leech_split(
+            &provider,
+            effective_private,
+            &card.front,
+            &card.back,
+            lapses,
+            &context,
+            output_language.as_deref(),
+        ))?;
+        to_ffi_json(&proposal)
+    }
+
+    pub fn apply_leech_split_json(
+        &self,
+        page_id: String,
+        original_card_id: String,
+        drafts_json: String,
+        misconception_note: Option<String>,
+    ) -> Result<String, FfiError> {
+        let drafts: Vec<FlashcardDraft> =
+            serde_json::from_str(&drafts_json).map_err(|err| FfiError::InvalidInput {
+                detail: err.to_string(),
+            })?;
+        let replacements = self.vault.replace_leech_card_with_splits(
+            &page_id,
+            &original_card_id,
+            &drafts,
+            misconception_note,
+        )?;
+        let (cards, logs) = self.vault.get_all_cards_and_logs();
+        self.intel.replay_and_store_fsrs(&cards, &logs)?;
+        to_ffi_json(&replacements)
+    }
+
+    pub fn stream_weakness_briefing(
+        &self,
+        scope_type: String,
+        scope_key: String,
+        provider_id: Option<String>,
+        output_language_hint: Option<String>,
+        callback: Box<dyn HaloStreamCallback>,
+    ) -> Result<Arc<HaloCancelHandle>, FfiError> {
+        if !matches!(scope_type.as_str(), "page" | "tag" | "global") {
+            return Err(FfiError::InvalidInput {
+                detail: format!("Unknown briefing scope {scope_type}"),
+            });
+        }
+        let provider = self.resolve_provider(provider_id.as_deref(), false)?;
+        let provider_is_local = is_local_or_rfc1918_endpoint(&provider.base_url);
+        let page_id = if scope_type == "page" {
+            let meta = self.vault.get_page_meta(&scope_key)?;
+            SaltRouter::enforce_privacy_guard(meta.is_private, &provider)?;
+            Some(scope_key.as_str())
+        } else {
+            None
+        };
+        let scope_tag = normalize_tag(&scope_key);
+        let insights = self.intel.compute_learning_insights(&self.vault, None)?;
+        if insights.total_cards == 0 {
+            return Err(no_briefing_cards());
+        }
+        let pages: HashMap<_, _> = self
+            .vault
+            .list_pages()
+            .into_iter()
+            .map(|page| (page.meta.page_id.clone(), page.meta))
+            .collect();
+        let now = now_utc_ms();
+        let mut private_cards_excluded = false;
+        let mut candidates = Vec::new();
+        for card in self.intel.list_all_cards()? {
+            let leech = is_leech_card(card.reps, card.lapses, card.difficulty);
+            if card.last_review_utc.is_none() && !leech {
+                continue;
+            }
+            let Some(meta) = pages.get(&card.page_id) else {
+                continue;
+            };
+            let in_scope = match scope_type.as_str() {
+                "page" => meta.page_id == scope_key,
+                "tag" => {
+                    !scope_tag.is_empty()
+                        && meta.tags.iter().any(|tag| normalize_tag(tag) == scope_tag)
+                }
+                _ => true,
+            };
+            if !in_scope {
+                continue;
+            }
+            if meta.is_private && !provider_is_local {
+                private_cards_excluded = true;
+                continue;
+            }
+            let retrievability = compute_retrievability(card.stability, card.last_review_utc, now);
+            candidates.push((card, leech, retrievability));
+        }
+        candidates.sort_by(|(a, a_leech, a_r), (b, b_leech, b_r)| {
+            b_leech
+                .cmp(a_leech)
+                .then_with(|| a_r.total_cmp(b_r))
+                .then_with(|| b.lapses.cmp(&a.lapses))
+                .then_with(|| a.card_id.cmp(&b.card_id))
+        });
+
+        let mut excerpts = Vec::new();
+        let mut query_terms = Vec::new();
+        let mut is_private = false;
+        let mut snapshots = HashMap::new();
+        for (state, leech, retrievability) in candidates {
+            let snap = snapshots
+                .entry(state.page_id.clone())
+                .or_insert_with(|| self.vault.get_page_snapshot(&state.page_id).ok());
+            let Some(snap) = snap.as_ref().filter(|snap| !snap.meta.is_deleted) else {
+                continue;
+            };
+            let Ok(card) = find_card(snap, &state.card_id) else {
+                continue;
+            };
+            let card_is_private = card_source_is_private(snap, card);
+            if card_is_private && !provider_is_local {
+                private_cards_excluded = true;
+                continue;
+            }
+            is_private |= card_is_private;
+            query_terms.push(card.front.clone());
+            let context = card_context_excerpt(snap, card);
+            let context: String = context.chars().take(450).collect();
+            excerpts.push(format!(
+                "### {}\nQuestion: {}\nAnswer: {}\nLapses: {}\nLeech: {leech}\nRetrievability: {retrievability:.0}%\nSource excerpt: {context}",
+                snap.meta.title, card.front, card.back, state.lapses, retrievability = retrievability * 100.0,
+            ));
+            if excerpts.len() == 6 {
+                break;
+            }
+        }
+        if excerpts.is_empty() {
+            SaltRouter::enforce_privacy_guard(private_cards_excluded, &provider)?;
+            return Err(no_briefing_cards());
+        }
+        SaltRouter::enforce_privacy_guard(is_private, &provider)?;
+        let cfg = self.vault.load_router_config()?;
+        let grounding_chunks = self.grounding_for_query(
+            &cfg,
+            &query_terms.join("\n"),
+            page_id,
+            is_private,
+            &provider,
+        )?;
+        let sink = FfiBriefingStreamBridge {
+            callback,
+            page_id: page_id.unwrap_or_default().to_owned(),
+            allowed_citations: allowed_citations(&grounding_chunks),
+        };
+        let req = LearningChatRequest {
+            is_private,
+            system_prompt: "Write a concise study briefing. Identify the weakest concepts in these reviews, explain what to revisit, and suggest a small sequence of practice steps. Cite relevant supplied Vault notes.".into(),
+            messages: vec![ChatMessagePayload {
+                role: HaloTurnRole::User,
+                text: excerpts.join("\n\n"),
+                image_webp: None,
+            }],
+            grounding_chunks,
+            output_language: self.resolve_effective_output_language(output_language_hint.as_deref()),
+            max_tokens: 2048,
+        };
+        Ok(self.spawn_learning_chat(provider, req, Arc::new(sink)))
+    }
+
+    pub fn suggest_inbox_target_page_json(&self, inbox_id: String) -> Result<String, FfiError> {
+        let item = self.vault.get_inbox_item(&inbox_id)?;
+        let query = [
+            item.payload.text_note.as_deref(),
+            item.ai_enrichment.transcript_text.as_deref(),
+            item.ai_enrichment.summary_text.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .chain(item.ai_enrichment.auto_tags.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join("\n");
+        to_ffi_json(&self.intel.suggest_target_page_for_text(&query, true)?)
+    }
+
+    pub fn sync_vault_embeddings_json(
+        &self,
+        provider_id: Option<String>,
+    ) -> Result<String, FfiError> {
+        let cfg = self.vault.load_router_config()?;
+        let provider_id = provider_id
+            .as_deref()
+            .unwrap_or(&cfg.default_embedding_provider)
+            .trim();
+        if provider_id.is_empty() {
+            return Err(FfiError::InvalidInput {
+                detail: "An embedding provider is required".into(),
+            });
+        }
+        let provider = cfg
+            .providers
+            .iter()
+            .find(|p| p.id == provider_id)
+            .ok_or_else(|| FfiError::NotFound {
+                detail: format!("AI provider '{provider_id}' is not configured"),
+            })?;
+        let model = embedding_model(&cfg, provider);
+        if model.is_empty() {
+            return Err(FfiError::InvalidInput {
+                detail: "An embedding model is required".into(),
+            });
+        }
+        let allow_private = is_local_or_rfc1918_endpoint(&provider.base_url);
+        let chunks = self
+            .intel
+            .list_chunks_needing_embedding(model, allow_private, 64)?;
+        let mut report = EmbeddingSyncReport {
+            indexed_chunks: 0,
+            skipped_chunks: 0,
+            failed_chunks: 0,
+            model_id: model.to_owned(),
+        };
+        for batch in chunks.chunks(16) {
+            let texts: Vec<_> = batch.iter().map(|(_, text, _)| text.clone()).collect();
+            let embeddings = GLOBAL_RUNTIME.block_on(self.router.embed_texts_with_privacy(
+                provider,
+                false,
+                Some(model),
+                &texts,
+            ));
+            let Ok(embeddings) = embeddings else {
+                report.failed_chunks += batch.len() as u32;
+                continue;
+            };
+            for ((chunk_id, _, hash), vector) in batch.iter().zip(embeddings) {
+                match self
+                    .intel
+                    .upsert_chunk_embedding(chunk_id, model, hash, &vector)
+                {
+                    Ok(()) => report.indexed_chunks += 1,
+                    Err(SaltError::InvalidInput(_)) => report.skipped_chunks += 1,
+                    Err(_) => report.failed_chunks += 1,
+                }
+            }
+        }
+        to_ffi_json(&report)
     }
 
     // ------------------------------------------------------------------------
@@ -1654,13 +2304,155 @@ impl SaltEngine {
 impl SaltEngine {
     fn reindex_page_in_intel(&self, page_id: &str) {
         if let Ok(snap) = self.vault.get_page_snapshot(page_id) {
-            let search_body = if snap.documents.is_empty() {
-                snap.body_markdown.clone()
-            } else {
-                combine_documents_for_search(&snap.documents)
-            };
-            let _ = self.intel.index_page(&snap.meta, &search_body);
+            let _ = self.intel.index_page_snapshot(&snap);
         }
+    }
+
+    fn ensure_embeddings_for_query(
+        &self,
+        cfg: &RouterConfig,
+        query_text: &str,
+        is_private_scope: bool,
+    ) -> Option<(String, Vec<f32>)> {
+        let provider_id = cfg.default_embedding_provider.trim();
+        if provider_id.is_empty() || query_text.trim().is_empty() {
+            return None;
+        }
+        let provider = cfg.providers.iter().find(|p| p.id == provider_id)?;
+        SaltRouter::enforce_privacy_guard(is_private_scope, provider).ok()?;
+        let model = embedding_model(cfg, provider);
+        if model.is_empty() {
+            return None;
+        }
+        let texts = [query_text.to_owned()];
+        let vector = GLOBAL_RUNTIME.block_on(async {
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                self.router.embed_texts_with_privacy(
+                    provider,
+                    is_private_scope,
+                    Some(model),
+                    &texts,
+                ),
+            )
+            .await
+            .ok()?
+            .ok()?
+            .into_iter()
+            .next()
+        })?;
+        Some((model.to_owned(), vector))
+    }
+
+    fn grounding_for_query(
+        &self,
+        cfg: &RouterConfig,
+        query_text: &str,
+        exclude_page_id: Option<&str>,
+        is_private_scope: bool,
+        provider: &ProviderConfig,
+    ) -> Result<Vec<GroundingChunk>, FfiError> {
+        if !cfg.vault_grounding_enabled {
+            return Ok(Vec::new());
+        }
+        let provider_is_local = is_local_or_rfc1918_endpoint(&provider.base_url);
+        let embedding = self.ensure_embeddings_for_query(cfg, query_text, is_private_scope);
+        Ok(self.intel.query_grounding_chunks(
+            query_text,
+            exclude_page_id,
+            provider_is_local,
+            embedding
+                .as_ref()
+                .map(|(model, vector)| (model.as_str(), vector.as_slice())),
+            3,
+            1200,
+        )?)
+    }
+
+    fn stream_initial_halo(
+        &self,
+        halo: HaloAnnotation,
+        provider: ProviderConfig,
+        req: HaloInferenceRequest,
+        query_text: &str,
+        callback: Box<dyn HaloStreamCallback>,
+    ) -> Result<Arc<HaloCancelHandle>, FfiError> {
+        let mut sink = FfiStreamBridge {
+            callback,
+            vault: Arc::clone(&self.vault),
+            page_id: halo.page_id.clone(),
+            halo_id: halo.halo_id.clone(),
+            user_turn_content: None,
+            allowed_citations: Vec::new(),
+            hint_level: u8::from(req.preset.output_mode == HaloOutputMode::SocraticTutor),
+            append_mode: false,
+        };
+        if req.preset.output_mode == HaloOutputMode::OcrMarkdown {
+            self.vault.upsert_halo(&halo)?;
+            let token = CancellationToken::new();
+            let stream_token = token.clone();
+            let router = Arc::clone(&self.router);
+            GLOBAL_RUNTIME.spawn(async move {
+                let _ = router
+                    .stream_halo(&provider, &req, stream_token, Arc::new(sink))
+                    .await;
+            });
+            return Ok(Arc::new(HaloCancelHandle { token }));
+        }
+
+        let cfg = self.vault.load_router_config()?;
+        let grounding_chunks = self.grounding_for_query(
+            &cfg,
+            query_text,
+            Some(&halo.page_id),
+            req.page_is_private,
+            &provider,
+        )?;
+        let instruction = req
+            .user_prompt_extra
+            .as_deref()
+            .unwrap_or("Apply this preset to the selected region.");
+        let user_content = if req.context_markdown.trim().is_empty() {
+            instruction.to_owned()
+        } else {
+            format!(
+                "{instruction}\n\n### Note Context\n{}",
+                req.context_markdown
+            )
+        };
+        sink.user_turn_content = Some(user_content.clone());
+        sink.allowed_citations = allowed_citations(&grounding_chunks);
+        let chat = LearningChatRequest {
+            is_private: req.page_is_private,
+            system_prompt: req.preset.system_prompt,
+            messages: vec![ChatMessagePayload {
+                role: HaloTurnRole::User,
+                text: user_content,
+                image_webp: req.webp_slice,
+            }],
+            grounding_chunks,
+            output_language: req.output_language,
+            max_tokens: 2048,
+        };
+        self.vault.upsert_halo(&halo)?;
+        Ok(self.spawn_learning_chat(provider, chat, Arc::new(sink)))
+    }
+
+    fn spawn_learning_chat(
+        &self,
+        provider: ProviderConfig,
+        req: LearningChatRequest,
+        sink: Arc<dyn StreamSink>,
+    ) -> Arc<HaloCancelHandle> {
+        let token = CancellationToken::new();
+        let stream_token = token.clone();
+        let router = Arc::clone(&self.router);
+        GLOBAL_RUNTIME.spawn(async move {
+            let _ = router
+                .stream_chat(&provider, &req, stream_token, sink)
+                .await;
+        });
+        Arc::new(HaloCancelHandle { token })
     }
 
     fn ensure_lan_p2p_node(&self, enable_discovery: bool) -> Result<Arc<LanP2pNode>, FfiError> {
@@ -1805,6 +2597,105 @@ impl SaltEngine {
     }
 }
 
+fn halo_turn(role: HaloTurnRole, content: String) -> HaloTurn {
+    HaloTurn {
+        turn_id: new_ulid(),
+        role,
+        content,
+        hint_level: 0,
+        citations: Vec::new(),
+        created_at_utc: now_utc_ms(),
+    }
+}
+
+fn find_halo<'a>(snap: &'a PageSnapshot, halo_id: &str) -> Result<&'a HaloAnnotation, FfiError> {
+    snap.halos
+        .iter()
+        .find(|halo| halo.halo_id == halo_id)
+        .ok_or_else(|| FfiError::NotFound {
+            detail: format!("Halo {halo_id} not found"),
+        })
+}
+
+fn find_card<'a>(snap: &'a PageSnapshot, card_id: &str) -> Result<&'a FlashCard, FfiError> {
+    snap.cards
+        .iter()
+        .find(|card| card.card_id == card_id && !card.archived)
+        .ok_or_else(|| FfiError::NotFound {
+            detail: format!("Flashcard {card_id} not found"),
+        })
+}
+
+fn card_source_is_private(snap: &PageSnapshot, card: &FlashCard) -> bool {
+    snap.meta.is_private
+        || card.anchor_halo_id.as_deref().is_some_and(|halo_id| {
+            snap.halos
+                .iter()
+                .any(|halo| halo.halo_id == halo_id && halo.source_is_private)
+        })
+}
+
+fn card_context_excerpt(snap: &PageSnapshot, card: &FlashCard) -> String {
+    let halo = card
+        .anchor_halo_id
+        .as_deref()
+        .and_then(|id| find_halo(snap, id).ok());
+    if let Some(halo) = halo {
+        if !halo.context_excerpt.trim().is_empty() {
+            return halo.context_excerpt.clone();
+        }
+        let body = halo
+            .doc_id
+            .as_deref()
+            .and_then(|id| snap.documents.iter().find(|doc| doc.doc_id == id))
+            .map_or(snap.body_markdown.as_str(), |doc| {
+                doc.body_markdown.as_str()
+            });
+        return extract_markdown_context(
+            body,
+            halo.anchor_text_offset.map(|offset| offset as usize),
+        );
+    }
+    snap.body_markdown.trim().chars().take(240).collect()
+}
+
+fn allowed_citations(chunks: &[GroundingChunk]) -> Vec<HaloCitation> {
+    chunks
+        .iter()
+        .map(|chunk| HaloCitation {
+            page_id: chunk.page_id.clone(),
+            title: chunk.title.clone(),
+            heading: chunk.heading.clone(),
+            excerpt: chunk.excerpt.clone(),
+        })
+        .collect()
+}
+
+fn embedding_model<'a>(cfg: &'a RouterConfig, provider: &'a ProviderConfig) -> &'a str {
+    let model = cfg.embedding_model.trim();
+    if model.is_empty() {
+        provider.model.trim()
+    } else {
+        model
+    }
+}
+
+fn to_ffi_json<T: Serialize>(value: &T) -> Result<String, FfiError> {
+    serde_json::to_string(value).map_err(|err| FfiError::Internal {
+        detail: err.to_string(),
+    })
+}
+
+fn normalize_tag(tag: &str) -> String {
+    tag.trim().trim_start_matches('#').to_lowercase()
+}
+
+fn no_briefing_cards() -> FfiError {
+    FfiError::NotFound {
+        detail: "No struggling cards or review data found for this scope".into(),
+    }
+}
+
 fn pick_non_overlapping_pin(
     bbox: RectF,
     existing_halos: &[HaloAnnotation],
@@ -1852,6 +2743,7 @@ fn parse_brush_kind(raw: &str) -> BrushKind {
         "halo_amber" => BrushKind::HaloAmber,
         "halo_glacier" => BrushKind::HaloGlacier,
         "halo_mineral" => BrushKind::HaloMineral,
+        "halo_emerald" => BrushKind::HaloEmerald,
         _ => BrushKind::Pen,
     }
 }
@@ -2158,12 +3050,590 @@ async fn enrich_inbox_item_impl(
 mod tests {
     use super::*;
     use salt_types::{encode_raw_points_le, RawStrokePoint};
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
 
     struct TestSecrets;
     impl PlatformSecretStore for TestSecrets {
         fn get_secret(&self, key_ref: String) -> Result<String, FfiError> {
             Ok(format!("test-secret-{key_ref}"))
         }
+    }
+
+    struct TestStream(std::sync::mpsc::Sender<Result<HaloAnnotation, String>>);
+
+    impl HaloStreamCallback for TestStream {
+        fn on_delta(&self, _chunk: String) {}
+
+        fn on_complete(&self, markdown: String, halo_json: String) {
+            let halo: HaloAnnotation = serde_json::from_str(&halo_json).unwrap();
+            assert_eq!(halo.response_markdown, markdown);
+            let _ = self.0.send(Ok(halo));
+        }
+
+        fn on_error(&self, code: String, message: String) {
+            let _ = self.0.send(Err(format!("{code} {message}")));
+        }
+    }
+
+    fn learning_page(engine: &SaltEngine, title: &str, body: &str, private: bool) -> String {
+        let page: salt_types::PageMeta = serde_json::from_str(
+            &engine
+                .create_page(
+                    title.into(),
+                    "study".into(),
+                    private,
+                    r#"["math"]"#.into(),
+                    body.into(),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        page.page_id
+    }
+
+    fn legacy_learning_halo(page_id: &str) -> HaloAnnotation {
+        HaloAnnotation {
+            halo_id: new_ulid(),
+            page_id: page_id.into(),
+            canvas_id: None,
+            doc_id: Some(MAIN_DOC_ID.into()),
+            preset_id: "builtin.emerald_tutor".into(),
+            anchor_bbox: None,
+            anchor_text_offset: Some(0),
+            pin_x: None,
+            pin_y: None,
+            slice_cache_path: None,
+            slice_asset_rel_path: None,
+            context_excerpt: "Eigenvalue derivation".into(),
+            response_markdown: "Start with the characteristic polynomial.".into(),
+            source_is_private: false,
+            collapsed: false,
+            fused: false,
+            created_at_utc: now_utc_ms(),
+            thread: Vec::new(),
+            citations: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn ffi_learning_tools_work_offline() {
+        let tmp = std::env::temp_dir().join(format!("saltnote_ffi_learning_{}", new_ulid()));
+        let engine = SaltEngine::open(
+            tmp.to_string_lossy().into_owned(),
+            "Learning".into(),
+            Box::new(TestSecrets),
+        )
+        .unwrap();
+        assert!(engine
+            .get_halo_presets_json()
+            .unwrap()
+            .contains("builtin.emerald_tutor"));
+        assert_eq!(parse_brush_kind("halo_emerald"), BrushKind::HaloEmerald);
+
+        let page = learning_page(&engine, "Linear Algebra", "# Eigenvalue derivation", false);
+        let related = learning_page(&engine, "Matrix Notes", "", false);
+        engine
+            .create_page_document(
+                related.clone(),
+                Some("Spectral theorem".into()),
+                "Orthogonal diagonalization".into(),
+            )
+            .unwrap();
+        let notes = engine.get_related_notes_json(page.clone(), 3).unwrap();
+        let notes: Vec<salt_types::RelatedNoteSpark> = serde_json::from_str(&notes).unwrap();
+        assert_eq!(notes[0].page_id, related);
+        assert_eq!(notes[0].shared_tags, ["math"]);
+
+        let inbox_id = engine
+            .inbox()
+            .capture_item(InboxCaptureInput {
+                kind: InboxKind::QuickText,
+                text_note: Some("Orthogonal diagonalization".into()),
+                primary_media_bytes: None,
+                primary_media_ext: None,
+                thumb_webp_bytes: None,
+                audio_duration_ms: 0,
+                is_private: true,
+            })
+            .unwrap();
+        let suggestion: salt_types::InboxPageSuggestion =
+            serde_json::from_str(&engine.suggest_inbox_target_page_json(inbox_id).unwrap())
+                .unwrap();
+        assert_eq!(suggestion.page_id, related);
+        let private = learning_page(
+            &engine,
+            "Private Math",
+            "# Orthogonal diagonalization",
+            true,
+        );
+        let cfg = engine.vault.load_router_config().unwrap();
+        let cloud = engine.resolve_provider(Some("openai-byok"), false).unwrap();
+        let chunks = engine
+            .grounding_for_query(&cfg, "diagonalization", None, false, &cloud)
+            .unwrap();
+        assert!(chunks
+            .iter()
+            .any(|chunk| chunk.page_id == related && chunk.doc_id != MAIN_DOC_ID));
+        assert!(chunks
+            .iter()
+            .all(|chunk| chunk.page_id != private && !chunk.is_private));
+
+        let old: FlashCard = serde_json::from_str(
+            &engine
+                .create_enriched_flashcard(
+                    page.clone(),
+                    None,
+                    "What is an eigenvalue?".into(),
+                    "A scaling factor.".into(),
+                    " ".into(),
+                    Some("Think of scaling.".into()),
+                    None,
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(old.card_kind, "standard");
+        assert_eq!(
+            engine
+                .request_card_hint_json(
+                    page.clone(),
+                    old.card_id.clone(),
+                    false,
+                    Some("missing".into()),
+                    None
+                )
+                .unwrap(),
+            json!({"hint_text": "Think of scaling.", "cached": true}).to_string(),
+        );
+        let drafts =
+            r#"[{"front":"What does multiplying by A do to an eigenvector?","back":"Scales it."}]"#;
+        let splits: Vec<FlashCard> = serde_json::from_str(
+            &engine
+                .apply_leech_split_json(
+                    page.clone(),
+                    old.card_id.clone(),
+                    drafts.into(),
+                    Some("Focus on a single transformation.".into()),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(splits[0].card_kind, "atomic_split");
+        assert_eq!(
+            splits[0].misconception_note.as_deref(),
+            Some("Focus on a single transformation.")
+        );
+        assert!(!engine.list_all_cards_json().unwrap().contains(&old.card_id));
+
+        engine
+            .create_flashcard(related, None, "Related card".into(), "Other answer".into())
+            .unwrap();
+        let insights: salt_types::LearningInsightsSummary =
+            serde_json::from_str(&engine.get_learning_insights_json().unwrap()).unwrap();
+        assert_eq!((insights.total_cards, insights.due_count), (2, 2));
+        assert_eq!(insights.weakest_tags[0].key, "math");
+        let plan = GLOBAL_RUNTIME
+            .block_on(engine.intel().build_focused_micro_review_session(
+                300,
+                2,
+                true,
+                Some(page),
+                Some("#MATH".into()),
+            ))
+            .unwrap();
+        assert_eq!(plan.total_due_count, 1);
+        assert_eq!(plan.cards[0].card_id, splits[0].card_id);
+        assert!(matches!(
+            engine.sync_vault_embeddings_json(None),
+            Err(FfiError::InvalidInput { .. })
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn ffi_learning_cloud_calls_block_private_sources_before_streaming() {
+        let tmp =
+            std::env::temp_dir().join(format!("saltnote_ffi_learning_privacy_{}", new_ulid()));
+        let engine = SaltEngine::open(
+            tmp.to_string_lossy().into_owned(),
+            "Learning Privacy".into(),
+            Box::new(TestSecrets),
+        )
+        .unwrap();
+        let page = learning_page(&engine, "Private Math", "# Private derivation", true);
+        let halo = legacy_learning_halo(&page);
+        engine.vault.upsert_halo(&halo).unwrap();
+        let card: FlashCard = serde_json::from_str(
+            &engine
+                .create_flashcard(
+                    page.clone(),
+                    Some(halo.halo_id.clone()),
+                    "Private question".into(),
+                    "Private answer".into(),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        let cloud = || Some("openai-byok".into());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let callback = || Box::new(TestStream(tx.clone()));
+        assert!(matches!(
+            engine.evaluate_feynman_answer_json(
+                page.clone(),
+                card.card_id.clone(),
+                "Private explanation".into(),
+                cloud(),
+                None
+            ),
+            Err(FfiError::PrivacyBlocked { .. })
+        ));
+        assert!(matches!(
+            engine.reply_halo_thread(
+                page.clone(),
+                halo.halo_id.clone(),
+                String::new(),
+                Some("next_hint".into()),
+                cloud(),
+                None,
+                callback()
+            ),
+            Err(FfiError::PrivacyBlocked { .. })
+        ));
+        assert!(matches!(
+            engine.crystallize_halo_misconception_cards_json(
+                page.clone(),
+                halo.halo_id,
+                cloud(),
+                None
+            ),
+            Err(FfiError::PrivacyBlocked { .. })
+        ));
+        assert!(matches!(
+            engine.request_card_hint_json(page.clone(), card.card_id.clone(), true, cloud(), None),
+            Err(FfiError::PrivacyBlocked { .. })
+        ));
+        assert!(matches!(
+            engine.generate_transfer_quiz_json(page.clone(), card.card_id.clone(), cloud(), None),
+            Err(FfiError::PrivacyBlocked { .. })
+        ));
+        assert!(matches!(
+            engine.propose_leech_remediation_json(
+                page.clone(),
+                card.card_id.clone(),
+                cloud(),
+                None
+            ),
+            Err(FfiError::PrivacyBlocked { .. })
+        ));
+        assert!(matches!(
+            engine.stream_weakness_briefing("page".into(), page.clone(), cloud(), None, callback()),
+            Err(FfiError::PrivacyBlocked { .. })
+        ));
+        assert!(matches!(
+            engine.stream_weakness_briefing(
+                "global".into(),
+                String::new(),
+                cloud(),
+                None,
+                callback()
+            ),
+            Err(FfiError::NotFound { .. })
+        ));
+        engine
+            .submit_card_review(page, card.card_id, 1, 1000)
+            .unwrap();
+        for (scope, key) in [("tag", "#MATH"), ("global", "")] {
+            assert!(matches!(
+                engine.stream_weakness_briefing(
+                    scope.into(),
+                    key.into(),
+                    cloud(),
+                    None,
+                    callback()
+                ),
+                Err(FfiError::PrivacyBlocked { .. })
+            ));
+        }
+        assert!(rx.try_recv().is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn private_inbox_halo_on_public_page_blocks_cloud_followups() {
+        let tmp = std::env::temp_dir().join(format!("saltnote_ffi_inbox_privacy_{}", new_ulid()));
+        let engine = SaltEngine::open(
+            tmp.to_string_lossy().into_owned(),
+            "Inbox Privacy".into(),
+            Box::new(TestSecrets),
+        )
+        .unwrap();
+        let page = learning_page(&engine, "Public Math", "# Public notes", false);
+        let inbox_id = engine.inbox().capture_item(InboxCaptureInput {
+            kind: InboxKind::QuickText,
+            text_note: Some("Private derivation".into()),
+            primary_media_bytes: None,
+            primary_media_ext: None,
+            thumb_webp_bytes: None,
+            audio_duration_ms: 0,
+            is_private: true,
+        }).unwrap();
+
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut config = engine.vault.load_router_config().unwrap();
+        config.vault_grounding_enabled = false;
+        config.providers.push(ProviderConfig {
+            id: "inbox-local-test".into(),
+            name: "Inbox local test".into(),
+            kind: AiProviderKind::OpenAiCompatible,
+            base_url: format!("http://{}/v1", server.local_addr().unwrap()),
+            model: "test-model".into(),
+            api_key_ref: String::new(),
+        });
+        engine.save_router_config_json(to_ffi_json(&config).unwrap()).unwrap();
+        let responder = std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut content_length = 0;
+            loop {
+                let mut line = String::new();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        content_length = value.trim().parse().unwrap();
+                    }
+                }
+            }
+            reader.read_exact(&mut vec![0; content_length]).unwrap();
+            let body = r#"{"choices":[{"message":{"content":"Try the determinant."}}]}"#;
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _initial = engine.trigger_inbox_halo(
+            inbox_id,
+            page.clone(),
+            "builtin.emerald_tutor".into(),
+            Some("inbox-local-test".into()),
+            None,
+            Box::new(TestStream(tx.clone())),
+        ).unwrap();
+        let halo = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        responder.join().unwrap();
+        let snapshot = engine.vault.get_page_snapshot(&page).unwrap();
+        assert!(!snapshot.meta.is_private);
+        assert!(find_halo(&snapshot, &halo.halo_id).unwrap().source_is_private);
+
+        assert!(matches!(engine.reply_halo_thread(
+            page.clone(), halo.halo_id.clone(), String::new(), Some("next_hint".into()),
+            Some("openai-byok".into()), None, Box::new(TestStream(tx)),
+        ), Err(FfiError::PrivacyBlocked { .. })));
+        assert!(matches!(engine.crystallize_halo_misconception_cards_json(
+            page.clone(), halo.halo_id.clone(), Some("openai-byok".into()), None,
+        ), Err(FfiError::PrivacyBlocked { .. })));
+        let card: FlashCard = serde_json::from_str(
+            &engine
+                .create_enriched_flashcard(
+                    page.clone(),
+                    Some(halo.halo_id),
+                    "What is the private derivation?".into(),
+                    "Use the determinant.".into(),
+                    "misconception".into(),
+                    None,
+                    None,
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(matches!(
+            engine.request_card_hint_json(
+                page,
+                card.card_id,
+                false,
+                Some("openai-byok".into()),
+                None,
+            ),
+            Err(FfiError::PrivacyBlocked { .. })
+        ));
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn ffi_legacy_reply_and_briefing_keep_fts_citations_when_embeddings_fail() {
+        let tmp = std::env::temp_dir().join(format!("saltnote_ffi_learning_stream_{}", new_ulid()));
+        let engine = SaltEngine::open(
+            tmp.to_string_lossy().into_owned(),
+            "Learning Stream".into(),
+            Box::new(TestSecrets),
+        )
+        .unwrap();
+        let page = learning_page(&engine, "Linear Algebra", "# Eigenvalue derivation", false);
+        let source = learning_page(
+            &engine,
+            "Matrix Notes",
+            "# Eigenvalue derivation\nUse the determinant.",
+            false,
+        );
+        let halo = legacy_learning_halo(&page);
+        engine.vault.upsert_halo(&halo).unwrap();
+        let card: FlashCard = serde_json::from_str(
+            &engine
+                .create_flashcard(
+                    page.clone(),
+                    Some(halo.halo_id.clone()),
+                    "Eigenvalue derivation?".into(),
+                    "Use the determinant.".into(),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        engine
+            .submit_card_review(page.clone(), card.card_id, 1, 1000)
+            .unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let provider = ProviderConfig {
+            id: "test-loopback".into(),
+            name: "Test loopback".into(),
+            kind: AiProviderKind::OpenAiCompatible,
+            base_url: format!("http://{}/v1", listener.local_addr().unwrap()),
+            model: "test-model".into(),
+            api_key_ref: String::new(),
+        };
+        let mut cfg = engine.vault.load_router_config().unwrap();
+        cfg.default_embedding_provider = provider.id.clone();
+        cfg.embedding_model = "test-embedding-model".into();
+        cfg.providers.push(provider.clone());
+        engine
+            .save_router_config_json(to_ffi_json(&cfg).unwrap())
+            .unwrap();
+
+        let reply = format!("Try the determinant. [[{source}|Wrong title]] [[invented|Unknown]]");
+        let sse = format!(
+            "data: {}\n\ndata: [DONE]\n\n",
+            json!({
+                "choices": [{ "delta": { "content": reply } }],
+            })
+        );
+        let (request_tx, request_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for (index, stream) in listener.incoming().take(5).enumerate() {
+                let mut stream = stream.unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut content_length = None;
+                loop {
+                    let mut line = String::new();
+                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':') {
+                        if name.eq_ignore_ascii_case("content-length") {
+                            content_length = Some(value.trim().parse::<usize>().unwrap());
+                        }
+                    }
+                }
+                let mut body = vec![0; content_length.unwrap()];
+                reader.read_exact(&mut body).unwrap();
+                let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                let (status, content_type, response) = match index {
+                    0 | 2 => (
+                        "503 Service Unavailable",
+                        "text/plain",
+                        "Embedding server offline".to_owned(),
+                    ),
+                    4 => {
+                        let input = request["input"].as_array().unwrap();
+                        let data: Vec<_> = input
+                            .iter()
+                            .enumerate()
+                            .map(|(index, _)| json!({"index": index, "embedding": [1.0, 0.0]}))
+                            .collect();
+                        (
+                            "200 OK",
+                            "application/json",
+                            json!({"data": data}).to_string(),
+                        )
+                    }
+                    _ => ("200 OK", "text/event-stream", sse.clone()),
+                };
+                request_tx.send(request).unwrap();
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{response}",
+                    response.len(),
+                ).unwrap();
+            }
+        });
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _reply_handle = engine
+            .reply_halo_thread(
+                page.clone(),
+                halo.halo_id.clone(),
+                String::new(),
+                Some("next_hint".into()),
+                Some(provider.id.clone()),
+                None,
+                Box::new(TestStream(tx.clone())),
+            )
+            .unwrap();
+        let updated = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        assert_eq!(updated.thread.len(), 4);
+        assert_eq!(updated.thread[0].content, halo.context_excerpt);
+        assert_eq!(updated.thread[1].content, halo.response_markdown);
+        assert!(updated.thread[2]
+            .content
+            .contains("next progressive conceptual hint"));
+        assert_eq!(updated.thread[3].hint_level, 1);
+        assert_eq!(updated.citations.len(), 1);
+        assert_eq!(updated.citations[0].page_id, source);
+        assert_eq!(updated.citations[0].title, "Matrix Notes");
+        let embedding = request_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(embedding["model"], "test-embedding-model");
+        let request = request_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(request["messages"].as_array().unwrap().len(), 4);
+
+        let _briefing_handle = engine
+            .stream_weakness_briefing(
+                "page".into(),
+                page.clone(),
+                Some(provider.id),
+                None,
+                Box::new(TestStream(tx)),
+            )
+            .unwrap();
+        let briefing = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        assert_eq!(briefing.halo_id, "weakness_briefing");
+        assert_eq!(briefing.page_id, page);
+        assert_eq!(briefing.citations, updated.citations);
+        assert_eq!(
+            engine.vault.get_page_snapshot(&page).unwrap().halos.len(),
+            1
+        );
+        let embedding = request_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(embedding["model"], "test-embedding-model");
+        let request = request_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(request["messages"].as_array().unwrap().len(), 2);
+
+        let sync: EmbeddingSyncReport =
+            serde_json::from_str(&engine.sync_vault_embeddings_json(None).unwrap()).unwrap();
+        assert_eq!(sync.model_id, "test-embedding-model");
+        assert_eq!(sync.indexed_chunks, 2);
+        assert_eq!(sync.failed_chunks, 0);
+        assert!(engine
+            .intel
+            .list_chunks_needing_embedding(&sync.model_id, true, 64)
+            .unwrap()
+            .is_empty());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -2272,9 +3742,12 @@ mod tests {
             slice_asset_rel_path: None,
             context_excerpt: String::new(),
             response_markdown: "hi".into(),
+            source_is_private: false,
             collapsed: false,
             fused: false,
             created_at_utc: now_utc_ms(),
+            thread: Vec::new(),
+            citations: Vec::new(),
         };
         engine.vault.upsert_halo(&halo).unwrap();
         let moved_json = engine

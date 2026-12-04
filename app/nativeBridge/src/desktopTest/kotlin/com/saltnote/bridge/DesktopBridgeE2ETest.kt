@@ -1,12 +1,17 @@
 package com.saltnote.bridge
 
+import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import uniffi.saltnote_ffi.FfiException
 import java.io.File
+import java.net.InetSocketAddress
 import java.nio.file.Files
 
 class DesktopBridgeE2ETest {
@@ -188,6 +193,97 @@ class DesktopBridgeE2ETest {
             assertEquals(1, plan.cards.size)
             assertEquals("高数复习", plan.cards[0].sourcePageTitle)
         } finally {
+            tempVault.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun learningFeaturesAndPrivacyOverUniFfi(): Unit = runBlocking {
+        val tempVault = Files.createTempDirectory("saltnote_kt_v05_").toFile()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        try {
+            val client = openSaltNoteClient(tempVault.absolutePath, "Kotlin-v05-Test", InMemorySecretVault())
+            assertTrue(client.getHaloPresets().any { it.presetId == "builtin.emerald_tutor" })
+            val page = client.createPage("Linear Algebra", "study", false, listOf("math"), "# Eigenvalues")
+            val related = client.createPage("Matrix Notes", "study", false, listOf("math"), "")
+            client.createPageDocument(related.pageId, "Diagonalization", "Characteristic polynomial factorization")
+
+            val card = client.createEnrichedFlashcard(
+                page.pageId, null, "How do you find an eigenvalue?", "Solve the characteristic equation.",
+                hintText = "Start with the determinant.",
+            )
+            client.createFlashcard(related.pageId, null, "What factors the polynomial?", "Its roots.")
+            assertEquals(2, client.getLearningInsights().totalCards)
+            assertEquals(listOf("math"), client.getRelatedNotes(page.pageId).first { it.pageId == related.pageId }.sharedTags)
+            val inboxId = client.captureInboxItem(
+                InboxCaptureInputDto(InboxKindDto.QuickText, textNote = "Characteristic polynomial factorization"),
+            )
+            assertEquals(related.pageId, client.suggestInboxTargetPage(inboxId)?.pageId)
+            assertEquals(CardHintResultDto("Start with the determinant.", true), client.requestCardHint(page.pageId, card.cardId))
+
+            val split = client.applyLeechSplit(
+                page.pageId, card.cardId,
+                listOf(FlashcardDraftDto("What equation gives eigenvalues?", "det(A − λI) = 0")),
+                misconceptionNote = "Distinguish eigenvectors from eigenvalues.",
+            ).single()
+            assertEquals("atomic_split", split.cardKind)
+            assertFalse(client.listAllCards().any { it.cardId == card.cardId })
+            val plan = client.buildFocusedMicroReviewSession(focusPageId = page.pageId, focusTag = "#MATH")
+            assertEquals(listOf(split.cardId), plan.cards.map { it.cardId })
+
+            val response = "data: {\"choices\":[{\"delta\":{\"content\":\"Start with the determinant.\"}}]}\n\ndata: [DONE]\n\n"
+            server.createContext("/v1/chat/completions") { exchange ->
+                exchange.requestBody.use { it.readBytes() }
+                val bytes = response.toByteArray()
+                exchange.responseHeaders.set("Content-Type", "text/event-stream")
+                exchange.sendResponseHeaders(200, bytes.size.toLong())
+                exchange.responseBody.use { it.write(bytes) }
+            }
+            server.start()
+            val router = client.getRouterConfig()
+            client.saveRouterConfig(
+                router.copy(
+                    providers = router.providers + ProviderConfigDto(
+                        "test-loopback", "Test loopback", "open_ai_compatible",
+                        "http://127.0.0.1:${server.address.port}/v1", "test-model", "",
+                    ),
+                ),
+            )
+            val completed = CompletableDeferred<HaloAnnotationDto>()
+            val listener = object : HaloStreamListener {
+                override fun onDelta(chunk: String) = Unit
+                override fun onComplete(fullMarkdown: String, halo: HaloAnnotationDto?) {
+                    if (halo == null) {
+                        completed.completeExceptionally(AssertionError("Missing Halo payload"))
+                    } else {
+                        completed.complete(halo)
+                    }
+                }
+
+                override fun onError(code: String, message: String) {
+                    completed.completeExceptionally(AssertionError("$code $message"))
+                }
+            }
+            client.triggerTextHalo(
+                page.pageId, "builtin.emerald_tutor", 0, "Eigenvalues",
+                providerId = "test-loopback", listener = listener,
+            )
+            val halo = withTimeout(5_000) { completed.await() }
+            assertEquals(listOf("user", "assistant"), halo.thread.map { it.role })
+            assertEquals(1, halo.thread.last().hintLevel)
+
+            client.updatePageMeta(page.pageId, isPrivate = true)
+            assertThrows(FfiException.PrivacyBlocked::class.java) {
+                client.evaluateFeynmanAnswer(page.pageId, split.cardId, "Private explanation", providerId = "openai-byok")
+            }
+            assertThrows(FfiException.PrivacyBlocked::class.java) {
+                client.replyHaloThread(page.pageId, halo.haloId, "", quickAction = "next_hint", providerId = "openai-byok", listener = listener)
+            }
+            assertThrows(FfiException.PrivacyBlocked::class.java) {
+                client.streamWeaknessBriefing("page", page.pageId, providerId = "openai-byok", listener = listener)
+            }
+        } finally {
+            server.stop(0)
             tempVault.deleteRecursively()
         }
     }
