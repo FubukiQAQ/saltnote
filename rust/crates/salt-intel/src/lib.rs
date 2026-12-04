@@ -894,6 +894,44 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "known issue: the cross-device dedup window also drops same-device reviews"]
+    fn review_regression_again_then_good_on_the_same_device_updates_the_schedule() {
+        let reviewed_at = 1_700_000_000_000;
+        let card = FlashCard {
+            card_id: "card-1".into(),
+            page_id: "lecture".into(),
+            anchor_halo_id: None,
+            front: "What is enthalpy?".into(),
+            back: "H = U + pV".into(),
+            created_at_utc: reviewed_at - 60_000,
+            archived: false,
+        };
+        let again = ReviewLog {
+            log_id: "again".into(),
+            card_id: card.card_id.clone(),
+            rating: ReviewRating::Again,
+            reviewed_at_utc: reviewed_at,
+            duration_ms: 4_000,
+            device_id: "tablet".into(),
+        };
+        let first_state = compute_fsrs_state_for_card(&card, &[&again]).unwrap();
+        assert_eq!(first_state.due_at_utc, reviewed_at + 10 * 60 * 1_000);
+
+        let good = ReviewLog {
+            log_id: "good".into(),
+            card_id: card.card_id.clone(),
+            rating: ReviewRating::Good,
+            reviewed_at_utc: first_state.due_at_utc,
+            duration_ms: 2_000,
+            device_id: again.device_id.clone(),
+        };
+        let after_retry = compute_fsrs_state_for_card(&card, &[&good, &again]).unwrap();
+        assert_eq!(after_retry.reps, 2);
+        assert_eq!(after_retry.last_review_utc, Some(good.reviewed_at_utc));
+        assert!(after_retry.due_at_utc > good.reviewed_at_utc);
+    }
+
+    #[test]
     fn fts5_cjk_and_english_search_works() {
         let tmp = std::env::temp_dir().join(format!("saltnote_fts_{}.sqlite", new_ulid()));
         let engine = IntelEngine::open(&tmp).unwrap();

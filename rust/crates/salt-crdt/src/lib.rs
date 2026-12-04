@@ -3872,6 +3872,40 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
     }
 
+    #[test]
+    #[ignore = "known issue: WAL appends after a truncated record are skipped on the next restart"]
+    fn review_regression_wal_recovers_edits_made_after_an_interrupted_write() {
+        let dir = std::env::temp_dir().join(format!("saltnote_wal_restart_{}", new_ulid()));
+        let (page_id, wal) = {
+            let vault = VaultStore::open(&dir, None).unwrap();
+            let page = vault
+                .create_page("Draft", PageMode::Study, false, vec![], "Before crash")
+                .unwrap();
+            (page.page_id, vault.paths().wal_path())
+        };
+        // Simulate a process dying after writing the next record's header and part of its payload.
+        {
+            let mut file = OpenOptions::new().append(true).open(wal).unwrap();
+            file.write_all(&(page_id.len() as u16).to_le_bytes()).unwrap();
+            file.write_all(page_id.as_bytes()).unwrap();
+            file.write_all(&4096u32.to_le_bytes()).unwrap();
+            file.write_all(&[1, 2, 3]).unwrap();
+        }
+
+        {
+            let vault = VaultStore::open(&dir, None).unwrap();
+            assert_eq!(vault.get_page_snapshot(&page_id).unwrap().body_markdown, "Before crash");
+            vault.update_page_body(&page_id, "Written after recovery").unwrap();
+        }
+
+        let recovered = {
+            let vault = VaultStore::open(&dir, None).unwrap();
+            vault.get_page_snapshot(&page_id).unwrap().body_markdown
+        };
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(recovered, "Written after recovery");
+    }
+
     /// MVP Section 6.2 Test 1: 3-device offline concurrent CRDT edit convergence test.
     #[test]
     fn three_device_offline_concurrent_edits_converge_bit_identically() {

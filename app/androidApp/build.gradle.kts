@@ -16,13 +16,20 @@ android {
         targetSdk = 36
         versionCode = 4
         versionName = "0.3.0-alpha"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
     }
 
+    testBuildType = "smoke"
     buildTypes {
+        create("smoke") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".smoke"
+            matchingFallbacks += "debug"
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -67,6 +74,8 @@ dependencies {
     implementation(libs.androidx.glance.appwidget)
     implementation(libs.androidx.glance.material3)
     implementation(libs.google.material)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.junit4)
 }
 
 tasks.matching { it.name.contains("JniLib", ignoreCase = true) || it.name.contains("NativeLibs", ignoreCase = true) }.configureEach {

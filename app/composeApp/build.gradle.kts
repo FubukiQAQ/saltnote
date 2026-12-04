@@ -53,6 +53,7 @@ kotlin {
         val desktopTest by getting {
             dependencies {
                 implementation(libs.junit.jupiter)
+                implementation("org.jetbrains.compose.ui:ui-test:${libs.versions.composeMultiplatform.get()}")
                 runtimeOnly(libs.junit.platform.launcher)
             }
         }
@@ -86,8 +87,16 @@ compose.desktop {
 }
 
 // Forward MVP documentation convenience tasks (`:app:composeApp:assembleDebug` / `installDebug`)
+val runReviewRegressions = providers.gradleProperty("saltnoteReviewRegressions").isPresent
+
 tasks.withType<Test>().configureEach {
-    useJUnitPlatform()
+    useJUnitPlatform {
+        if (runReviewRegressions) {
+            includeTags("review-regression")
+        } else {
+            excludeTags("review-regression")
+        }
+    }
 }
 
 tasks.register("assembleDebug") {

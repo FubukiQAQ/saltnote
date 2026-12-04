@@ -53,6 +53,23 @@ cargo test --workspace
 
 > **Windows 桌面端注意**：重新编译 `saltnote_ffi.dll` 前，请确保已关闭桌面端进程并执行 `./gradlew --stop` 以释放 DLL 文件句柄。
 
+### 5. 运行真实使用流程测试
+
+```bash
+./gradlew :app:nativeBridge:desktopTest :app:composeApp:desktopTest
+./gradlew :app:nativeBridge:buildRustAndroidArm64 :app:androidApp:connectedSmokeAndroidTest
+```
+
+桌面测试通过临时资料库覆盖首次启动、快速采集、文档切换、搜索、备份、画布和闪卡复习。Android 测试需要支持 `arm64-v8a` 的设备或模拟器，测试包使用独立应用 ID `com.saltnote.alpha.smoke`，覆盖系统分享文本、链接和照片。
+
+以下命令运行审查发现的缺陷回归用例。它们断言修复后的预期行为，在对应缺陷修复前会失败。
+
+```bash
+./gradlew :app:composeApp:desktopTest -PsaltnoteReviewRegressions
+cd rust
+cargo test --workspace --locked --no-fail-fast review_regression_ -- --ignored
+```
+
 ## 开源协议
 
 本项目采用 [Apache License 2.0](LICENSE)。

@@ -377,7 +377,7 @@ mod tests {
     use salt_crdt::DeltaPacket;
     use salt_types::{new_ulid, PageMode};
     use std::collections::HashMap;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -394,6 +394,7 @@ mod tests {
         storage_root: std::path::PathBuf,
         url: String,
         handle: tokio::task::JoinHandle<()>,
+        deny_manifest_listing: Arc<AtomicBool>,
     }
 
     impl ChaosWebDavServer {
@@ -405,6 +406,8 @@ mod tests {
             let addr = listener.local_addr().unwrap();
             let root = storage_root.clone();
             let put_counter = Arc::new(AtomicUsize::new(0));
+            let deny_manifest_listing = Arc::new(AtomicBool::new(false));
+            let deny_in_handler = deny_manifest_listing.clone();
 
             let handle = tokio::spawn(async move {
                 loop {
@@ -413,8 +416,9 @@ mod tests {
                     };
                     let root = root.clone();
                     let counter = put_counter.clone();
+                    let deny_listing = deny_in_handler.load(Ordering::SeqCst);
                     tokio::spawn(async move {
-                        let _ = handle_dav_conn(&mut stream, &root, inject_chaos, &counter).await;
+                        let _ = handle_dav_conn(&mut stream, &root, inject_chaos, &counter, deny_listing).await;
                     });
                 }
             });
@@ -423,6 +427,7 @@ mod tests {
                 storage_root,
                 url: format!("http://{addr}"),
                 handle,
+                deny_manifest_listing,
             }
         }
     }
@@ -439,6 +444,7 @@ mod tests {
         root: &Path,
         inject_chaos: bool,
         put_counter: &AtomicUsize,
+        deny_manifest_listing: bool,
     ) -> std::io::Result<()> {
         let mut buf = Vec::new();
         let mut tmp = [0u8; 4096];
@@ -482,6 +488,16 @@ mod tests {
         let body = &buf[header_end..buf.len().min(header_end + content_len)];
         let rel = path_part.trim_start_matches('/');
         let fs_path = root.join(rel);
+
+        if deny_manifest_listing
+            && method == "PROPFIND"
+            && rel.trim_end_matches('/').ends_with(".saltnote/sync/manifests")
+        {
+            stream
+                .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await?;
+            return Ok(());
+        }
 
         match method {
             "MKCOL" => {
@@ -714,6 +730,45 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    #[ignore = "known issue: permission errors while listing remote manifests yield a clean report"]
+    async fn review_regression_webdav_reports_a_blocked_manifest_listing_and_can_retry() {
+        let server = ChaosWebDavServer::start(false).await;
+        let base = std::env::temp_dir().join(format!("saltnote_dav_listing_{}", new_ulid()));
+        let sender = VaultStore::open(base.join("sender"), None).unwrap();
+        let receiver = VaultStore::open(base.join("receiver"), None).unwrap();
+        let page = sender
+            .create_page("Peer notebook", PageMode::Study, false, vec![], "Waiting to sync")
+            .unwrap();
+        let cfg = WebDavConfig {
+            endpoint: server.url.clone(),
+            root_path: "/vault".into(),
+            username: "tester".into(),
+            password_key_ref: "vault://webdav_pw".into(),
+            enabled: true,
+        };
+        let client = WebDavSyncClient::from_config(
+            &cfg,
+            &StaticSecret("test-password".into()),
+            BackoffSchedule::fast_for_tests(),
+        )
+        .unwrap();
+        assert_eq!(client.sync_once(&sender).await.unwrap().uploaded_deltas, 1);
+
+        server.deny_manifest_listing.store(true, Ordering::SeqCst);
+        let blocked = client.sync_once(&receiver).await;
+        assert!(receiver.get_page_snapshot(&page.page_id).is_err());
+
+        server.deny_manifest_listing.store(false, Ordering::SeqCst);
+        assert_eq!(client.sync_once(&receiver).await.unwrap().downloaded_deltas, 1);
+        let received = receiver.get_page_snapshot(&page.page_id).unwrap().body_markdown;
+        fs::remove_dir_all(&base).unwrap();
+        assert_eq!(received, "Waiting to sync");
+        if let Ok(report) = blocked {
+            assert!(!report.errors.is_empty(), "A blocked manifest listing must be surfaced to the caller");
+        }
     }
 
     #[tokio::test]

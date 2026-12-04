@@ -6,6 +6,7 @@ coroutines = "1.10.2"
 serialization = "1.8.1"
 jna = "5.16.0"
 junit = "5.11.4"
+androidxTestRunner = "1.6.2"
 latex = "1.6.3"
 zxing = "3.5.3"
 camerax = "1.4.2"
@@ -45,6 +46,8 @@ google-material = { module = "com.google.android.material:material", version.ref
 
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit" }
 junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher", version = "1.11.4" }
+junit4 = { module = "junit:junit", version = "4.13.2" }
+androidx-test-runner = { module = "androidx.test:runner", version.ref = "androidxTestRunner" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
