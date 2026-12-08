@@ -53,6 +53,7 @@ import com.google.zxing.BinaryBitmap
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.HybridBinarizer
+import com.saltnote.bridge.MaterialItemViewDto
 import com.saltnote.bridge.SaltNoteClient
 import com.saltnote.bridge.StrokeSample
 import com.saltnote.ui.components.SaltFilterChip
@@ -144,7 +145,7 @@ private fun resolveSafeVaultFile(vaultPath: String, relPath: String): File? {
     return runCatching {
         val root = File(vaultPath).canonicalFile
         val target = File(root, cleanRel).canonicalFile
-        if (target.path.startsWith(root.path)) target else null
+        target.takeIf { it != root && it.toPath().startsWith(root.toPath()) }
     }.getOrNull()
 }
 
@@ -173,6 +174,79 @@ actual fun pickLocalImageBytes(): ByteArray? {
     } else {
         null
     }
+}
+
+actual fun pickMaterialFile(
+    strings: SaltStrings,
+    onPicked: (PickedMaterialFile) -> Unit,
+    onError: (String) -> Unit,
+) {
+    val picked = runCatching {
+        val chooser = JFileChooser().apply {
+            dialogTitle = strings.v05BetaStrings.cmdAddMaterial
+            fileFilter = FileNameExtensionFilter(
+                "Documents & Media (PDF, PPT, DOCX, XLSX, ...)",
+                "pdf", "ppt", "pptx", "doc", "docx", "xls", "xlsx", "csv", "odp", "odt", "ods", "rtf", "txt", "md", "zip",
+            )
+            isAcceptAllFileFilterUsed = true
+            fileSelectionMode = JFileChooser.FILES_ONLY
+        }
+        if (chooser.showOpenDialog(null) != JFileChooser.APPROVE_OPTION) return
+        val file = chooser.selectedFile
+        require(file.isFile)
+        val ext = file.extension.lowercase()
+        PickedMaterialFile(file.name, ext, materialMimeType(ext), file.length(), file.absolutePath)
+    }.getOrElse {
+        onError(strings.v05BetaStrings.materialFileMissingHint)
+        return
+    }
+    onPicked(picked)
+}
+
+actual fun stageMaterialSourceFile(localUriOrPath: String, fileExt: String): Pair<String, Boolean>? =
+    File(localUriOrPath).takeIf { it.isFile }?.let { it.absolutePath to false }
+
+internal actual fun deleteStagedMaterialFile(localPath: String) = Unit
+
+private fun resolveMaterialFile(vaultPath: String, material: MaterialItemViewDto): File? =
+    if (material.material.storageMode == VAULT_MATERIAL_STORAGE) {
+        material.material.assetRelPath?.let { resolveSafeVaultFile(vaultPath, it) }
+    } else {
+        material.localUriOrPath?.takeIf { it.isNotBlank() }?.let(::File)
+    }
+
+actual fun openMaterialExternally(
+    vaultPath: String,
+    material: MaterialItemViewDto,
+    strings: SaltStrings,
+    onError: (String) -> Unit,
+) {
+    val file = resolveMaterialFile(vaultPath, material)?.takeIf { it.isFile }
+    if (file == null) {
+        onError(materialMissingMessage(material, strings))
+        return
+    }
+    runCatching { Desktop.getDesktop().open(file) }
+        .onFailure { onError(strings.v05BetaStrings.materialOpenFailedPrefix) }
+}
+
+actual fun revealMaterialInFolder(vaultPath: String, material: MaterialItemViewDto, onError: (String) -> Unit) {
+    val strings = com.saltnote.ui.i18n.stringsFor(
+        com.saltnote.ui.i18n.resolveAppLanguage("system", systemLanguageTag()),
+    )
+    val file = resolveMaterialFile(vaultPath, material)?.takeIf { it.isFile }
+    if (file == null) {
+        onError(materialMissingMessage(material, strings))
+        return
+    }
+    runCatching {
+        val os = System.getProperty("os.name").orEmpty().lowercase()
+        when {
+            os.startsWith("windows") -> ProcessBuilder("explorer.exe", "/select,${file.absolutePath}").start()
+            os.startsWith("mac") -> ProcessBuilder("open", "-R", file.absolutePath).start()
+            else -> Desktop.getDesktop().open(file.absoluteFile.parentFile)
+        }
+    }.onFailure { onError(strings.v05BetaStrings.materialOpenFailedPrefix) }
 }
 
 actual fun pickVaultDirectory(

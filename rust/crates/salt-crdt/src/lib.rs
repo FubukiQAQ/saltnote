@@ -1,22 +1,25 @@
 use chrono::{TimeZone, Utc};
-use loro::{ExportMode, LoroDoc, LoroList, LoroMap, LoroValue, UpdateOptions, VersionVector};
+use loro::{
+    ExportMode, LoroDoc, LoroList, LoroMap, LoroMapValue, LoroValue, UpdateOptions, VersionVector,
+};
 use parking_lot::{Mutex, RwLock};
 use salt_types::{
-    content_addressed_asset_rel_path, default_halo_presets, default_pen_palette_argb, new_ulid,
-    now_utc_ms, parse_flashcard_drafts, sha256_hex, validate_router_config_no_plaintext_keys,
-    CanvasImageNode, CanvasSnapshot, DeltaEntry, DeltaStroke, DeviceManifest, DeviceState,
-    FlashCard, FlashcardDraft, HaloAnnotation, HaloPreset, HaloTurn, HaloTurnRole,
-    InboxAiEnrichment, InboxConsumption, InboxItem, InboxKind, InboxPayload, InboxState,
-    LocalSyncPrefs, LocalUiPrefs, PageCanvasSummary, PageDocumentSnapshot, PageDocumentSummary,
-    PageMeta, PageMode, PageSnapshot, PageSummary, PairedPeer, RecentCardVisit, RecentPageVisit,
-    ReviewLog, RouterConfig, SaltError, SaltResult, StrokeTransform, TranscriptStatus,
-    WebDavConfig,
+    content_addressed_asset_rel_path, default_halo_presets, default_pen_palette_argb,
+    mime_type_for_extension, new_ulid, now_utc_ms, parse_flashcard_drafts, sanitize_material_ext,
+    sha256_hex, validate_router_config_no_plaintext_keys, CanvasImageNode, CanvasSnapshot,
+    DeltaEntry, DeltaStroke, DeviceManifest, DeviceState, FlashCard, FlashcardDraft,
+    HaloAnnotation, HaloPreset, HaloTurn, HaloTurnRole, InboxAiEnrichment, InboxConsumption,
+    InboxItem, InboxKind, InboxPayload, InboxState, LocalMaterialBinding, LocalSyncPrefs,
+    LocalUiPrefs, MaterialItemView, MaterialKind, MaterialStorageMode, PageCanvasSummary,
+    PageDocumentSnapshot, PageDocumentSummary, PageMaterial, PageMaterialSummary, PageMeta,
+    PageMode, PageSnapshot, PageSummary, PairedPeer, RecentCardVisit, RecentPageVisit, ReviewLog,
+    RouterConfig, SaltError, SaltResult, StrokeTransform, TranscriptStatus, WebDavConfig,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::broadcast;
@@ -112,6 +115,10 @@ impl VaultPaths {
         self.local_dir().join("ui_prefs.json")
     }
 
+    pub fn material_links_path(&self) -> PathBuf {
+        self.local_dir().join("material_links.json")
+    }
+
     pub fn ensure_structure(&self) -> SaltResult<()> {
         for dir in [
             self.pages_dir(),
@@ -143,6 +150,7 @@ pub struct DeltaPacket {
 pub const VAULT_ROOT_DOC_ID: &str = "__vault_root__";
 pub const MAIN_CANVAS_ID: &str = "main";
 pub const MAIN_DOC_ID: &str = "main";
+pub const MAX_VAULT_MATERIAL_BYTES: u64 = 100 * 1024 * 1024;
 
 /// Events emitted on every local edit or remote CRDT import to drive `salt-intel` (FTS5 + FSRS).
 #[derive(Debug, Clone)]
@@ -170,6 +178,11 @@ struct PageEntry {
     markdown_file: Option<String>,
 }
 
+enum MaterialSource<'a> {
+    LocalLink(&'a str),
+    VaultAsset(&'a [u8]),
+}
+
 /// Thread-safe Loro CRDT Vault manager with local crash-safe WAL, `.md` projection,
 /// single-writer `.delta` export, and remote delta import.
 pub struct VaultStore {
@@ -185,6 +198,7 @@ pub struct VaultStore {
     wal_lock: Mutex<()>,
     paired_peers_lock: Mutex<()>,
     ui_prefs_lock: Mutex<()>,
+    material_links_lock: Mutex<()>,
 }
 
 impl VaultStore {
@@ -262,6 +276,7 @@ impl VaultStore {
             wal_lock: Mutex::new(()),
             paired_peers_lock: Mutex::new(()),
             ui_prefs_lock: Mutex::new(()),
+            material_links_lock: Mutex::new(()),
         };
 
         store.replay_all_deltas_from_disk()?;
@@ -309,7 +324,10 @@ impl VaultStore {
         let sanitized = sanitize_router_config(&parsed);
         if let Ok(clean_json) = serde_json::to_string_pretty(&sanitized) {
             if clean_json.trim() != raw.trim() {
-                let _ = atomic_write(&self.paths.router_config_path(), clean_json.as_bytes());
+                let _ = atomic_write_with_fallback(
+                    &self.paths.router_config_path(),
+                    clean_json.as_bytes(),
+                );
             }
         }
         Ok(sanitized)
@@ -320,7 +338,7 @@ impl VaultStore {
         validate_router_config_no_plaintext_keys(&sanitized)?;
         let json =
             serde_json::to_string_pretty(&sanitized).map_err(|e| SaltError::Io(e.to_string()))?;
-        atomic_write(&self.paths.router_config_path(), json.as_bytes())
+        atomic_write_with_fallback(&self.paths.router_config_path(), json.as_bytes())
     }
 
     pub fn load_halo_presets(&self) -> SaltResult<Vec<HaloPreset>> {
@@ -352,7 +370,7 @@ impl VaultStore {
         if migrated {
             let json =
                 serde_json::to_vec_pretty(&presets).map_err(|e| SaltError::Io(e.to_string()))?;
-            atomic_replace(&self.paths.halo_presets_path(), &json)?;
+            atomic_write(&self.paths.halo_presets_path(), &json)?;
         }
         Ok(presets)
     }
@@ -369,9 +387,8 @@ impl VaultStore {
                 "WebDAV password_key_ref must be a 'vault://' handle".into(),
             ));
         }
-        let json =
-            serde_json::to_string_pretty(cfg).map_err(|e| SaltError::Io(e.to_string()))?;
-        atomic_write(&self.paths.webdav_config_path(), json.as_bytes())
+        let json = serde_json::to_string_pretty(cfg).map_err(|e| SaltError::Io(e.to_string()))?;
+        atomic_write_with_fallback(&self.paths.webdav_config_path(), json.as_bytes())
     }
 
     // ------------------------------------------------------------------------
@@ -396,7 +413,7 @@ impl VaultStore {
 
     fn save_paired_peers_unlocked(&self, peers: &[PairedPeer]) -> SaltResult<()> {
         let json = serde_json::to_string_pretty(peers).map_err(|e| SaltError::Io(e.to_string()))?;
-        atomic_write(&self.paths.paired_peers_path(), json.as_bytes())
+        atomic_write_with_fallback(&self.paths.paired_peers_path(), json.as_bytes())
     }
 
     pub fn is_peer_paired(&self, cert_fingerprint: &str) -> bool {
@@ -510,7 +527,7 @@ impl VaultStore {
 
     pub fn save_sync_prefs(&self, prefs: &LocalSyncPrefs) -> SaltResult<()> {
         let json = serde_json::to_string_pretty(prefs).map_err(|e| SaltError::Io(e.to_string()))?;
-        atomic_write(&self.paths.sync_prefs_path(), json.as_bytes())
+        atomic_write_with_fallback(&self.paths.sync_prefs_path(), json.as_bytes())
     }
 
     pub fn load_ui_prefs(&self) -> LocalUiPrefs {
@@ -536,7 +553,7 @@ impl VaultStore {
         let clean = normalize_ui_prefs(prefs.clone());
         let json =
             serde_json::to_string_pretty(&clean).map_err(|e| SaltError::Io(e.to_string()))?;
-        atomic_write(&self.paths.ui_prefs_path(), json.as_bytes())
+        atomic_write_with_fallback(&self.paths.ui_prefs_path(), json.as_bytes())
     }
 
     pub fn record_page_visit(
@@ -576,7 +593,7 @@ impl VaultStore {
         let clean = normalize_ui_prefs(prefs);
         let json =
             serde_json::to_string_pretty(&clean).map_err(|e| SaltError::Io(e.to_string()))?;
-        atomic_write(&self.paths.ui_prefs_path(), json.as_bytes())?;
+        atomic_write_with_fallback(&self.paths.ui_prefs_path(), json.as_bytes())?;
         Ok(clean)
     }
 
@@ -600,7 +617,7 @@ impl VaultStore {
         let clean = normalize_ui_prefs(prefs);
         let json =
             serde_json::to_string_pretty(&clean).map_err(|e| SaltError::Io(e.to_string()))?;
-        atomic_write(&self.paths.ui_prefs_path(), json.as_bytes())?;
+        atomic_write_with_fallback(&self.paths.ui_prefs_path(), json.as_bytes())?;
         Ok(clean)
     }
 
@@ -1488,7 +1505,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
             fs::create_dir_all(parent).map_err(|e| SaltError::Io(e.to_string()))?;
         }
         if !abs.exists() {
-            atomic_write(&abs, bytes)?;
+            atomic_write_with_fallback(&abs, bytes)?;
         }
         Ok(abs)
     }
@@ -1584,7 +1601,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         }
         halo.thread.push(assistant_turn);
 
-        self.commit_learning_edit(page_id, entry, |doc| write_halo(doc, &halo))?;
+        self.commit_page_edit(page_id, entry, |doc| write_halo(doc, &halo))?;
         Ok(halo)
     }
 
@@ -1888,7 +1905,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         entry: &mut PageEntry,
         updates: &[FlashCard],
     ) -> SaltResult<()> {
-        self.commit_learning_edit(page_id, entry, |doc| {
+        self.commit_page_edit(page_id, entry, |doc| {
             let cards = doc.get_map("cards");
             for card in updates {
                 let encoded =
@@ -1907,27 +1924,28 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         Ok(())
     }
 
-    fn commit_learning_edit(
+    fn commit_page_edit<T>(
         &self,
         page_id: &str,
         entry: &mut PageEntry,
-        edit: impl FnOnce(&LoroDoc) -> SaltResult<()>,
-    ) -> SaltResult<()> {
+        edit: impl FnOnce(&LoroDoc) -> SaltResult<T>,
+    ) -> SaltResult<T> {
+        let _guard = self.wal_lock.lock();
         // Stage the operations so a failed WAL append leaves the live document untouched.
         let staged = entry.doc.fork();
         staged
             .set_peer_id(entry.doc.peer_id())
             .map_err(|e| SaltError::Crdt(e.to_string()))?;
-        edit(&staged)?;
+        let result = edit(&staged)?;
         touch_updated_at(&staged)?;
         staged.commit();
         let bytes = staged
             .export(ExportMode::updates(&entry.doc.oplog_vv()))
             .map_err(|e| SaltError::Crdt(e.to_string()))?;
-        self.append_wal(page_id, &bytes)?;
+        self.append_wal_unlocked(page_id, &bytes)?;
         entry.doc = staged;
         entry.dirty_since_export = true;
-        Ok(())
+        Ok(result)
     }
 
     pub fn append_review_log(&self, page_id: &str, log: &ReviewLog) -> SaltResult<()> {
@@ -2297,7 +2315,333 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         })
     }
 
-    /// Collects all asset relative paths referenced by active pages, Markdown docs, Halo slices,
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_page_material_local_link(
+        &self,
+        page_id: &str,
+        title: Option<String>,
+        file_name: &str,
+        file_ext: &str,
+        mime_type: Option<String>,
+        file_size_bytes: u64,
+        local_uri_or_path: &str,
+        note: &str,
+    ) -> SaltResult<PageMaterial> {
+        validate_material_location(local_uri_or_path)?;
+        i64::try_from(file_size_bytes)
+            .map_err(|_| SaltError::InvalidInput("Material file size is out of range".into()))?;
+        let mut material =
+            self.new_page_material(page_id, title, file_name, file_ext, mime_type, note)?;
+        material.file_size_bytes = file_size_bytes;
+        self.create_page_material(material, MaterialSource::LocalLink(local_uri_or_path))
+    }
+
+    pub fn import_page_material_from_file(
+        &self,
+        page_id: &str,
+        source_file_path: &str,
+        title: Option<String>,
+        file_name: Option<String>,
+        mime_type: Option<String>,
+        note: &str,
+    ) -> SaltResult<PageMaterial> {
+        let source = Path::new(source_file_path);
+        let file_name = file_name
+            .as_deref()
+            .or_else(|| source.file_name()?.to_str())
+            .ok_or_else(|| SaltError::InvalidInput("Material file name cannot be empty".into()))?;
+        let file_ext = Path::new(material_basename(file_name))
+            .extension()
+            .or_else(|| source.extension())
+            .and_then(|ext| ext.to_str())
+            .unwrap_or_default();
+        let material =
+            self.new_page_material(page_id, title, file_name, file_ext, mime_type, note)?;
+        let bytes = read_material_file(source)?;
+        self.create_page_material(material, MaterialSource::VaultAsset(&bytes))
+    }
+
+    pub fn convert_material_to_vault_asset(
+        &self,
+        page_id: &str,
+        material_id: &str,
+        source_file_path: &str,
+    ) -> SaltResult<PageMaterial> {
+        let bytes = read_material_file(Path::new(source_file_path))?;
+        self.mutate_page_material(page_id, material_id, false, |map, material| {
+            self.store_material_asset(material, &bytes)?;
+            write_material_asset_fields(map, material)
+        })
+    }
+
+    pub fn rebind_local_material_link(
+        &self,
+        material_id: &str,
+        local_uri_or_path: &str,
+    ) -> SaltResult<()> {
+        validate_material_location(local_uri_or_path)?;
+        let pages = self.pages.read();
+        if !pages.iter().any(|(page_id, entry)| {
+            read_meta_from_doc(&entry.doc, page_id).is_ok_and(|meta| !meta.is_deleted)
+                && find_page_material(&entry.doc, page_id, material_id, false).is_ok()
+        }) {
+            return Err(material_not_found(material_id));
+        }
+        self.update_material_binding(material_id, Some(local_uri_or_path))
+    }
+
+    pub fn update_page_material(
+        &self,
+        page_id: &str,
+        material_id: &str,
+        title: Option<String>,
+        note: Option<String>,
+    ) -> SaltResult<PageMaterial> {
+        self.mutate_page_material(page_id, material_id, false, |map, material| {
+            if let Some(title) = title {
+                material.title = material_title(Some(title), &material.file_name);
+                map.insert("title", material.title.as_str())
+                    .map_err(|e| SaltError::Crdt(e.to_string()))?;
+            }
+            if let Some(note) = note {
+                material.note = note;
+                map.insert("note", material.note.as_str())
+                    .map_err(|e| SaltError::Crdt(e.to_string()))?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn delete_page_material(&self, page_id: &str, material_id: &str) -> SaltResult<()> {
+        self.mutate_page_material(page_id, material_id, true, |map, material| {
+            material.deleted = true;
+            map.insert("deleted", true)
+                .map_err(|e| SaltError::Crdt(e.to_string()))
+        })?;
+        self.update_material_binding(material_id, None)
+    }
+
+    pub fn list_page_materials(&self, page_id: &str) -> SaltResult<Vec<MaterialItemView>> {
+        let pages = self.pages.read();
+        let entry = pages
+            .get(page_id)
+            .ok_or_else(|| SaltError::PageNotFound(page_id.into()))?;
+        let meta = read_meta_from_doc(&entry.doc, page_id)?;
+        let bindings = self.load_material_links()?;
+        Ok(self.page_material_views(&entry.doc, &meta, &bindings))
+    }
+
+    pub fn list_all_materials(&self) -> Vec<MaterialItemView> {
+        let pages = self.pages.read();
+        let bindings = self.load_material_links().unwrap_or_default();
+        let mut views = Vec::new();
+        for (page_id, entry) in pages.iter() {
+            if let Ok(meta) = read_meta_from_doc(&entry.doc, page_id) {
+                views.extend(self.page_material_views(&entry.doc, &meta, &bindings));
+            }
+        }
+        views.sort_by(|a, b| {
+            b.material
+                .updated_at_utc
+                .cmp(&a.material.updated_at_utc)
+                .then(a.material.material_id.cmp(&b.material.material_id))
+        });
+        views
+    }
+
+    fn page_material_views(
+        &self,
+        doc: &LoroDoc,
+        meta: &PageMeta,
+        bindings: &BTreeMap<String, LocalMaterialBinding>,
+    ) -> Vec<MaterialItemView> {
+        if meta.is_deleted {
+            return Vec::new();
+        }
+        read_materials_from_doc(doc, &meta.page_id, false)
+            .into_iter()
+            .map(|material| {
+                let local_uri_or_path = bindings
+                    .get(&material.material_id)
+                    .map(|binding| binding.local_uri_or_path.clone());
+                let vault_asset_ready = material.storage_mode == MaterialStorageMode::VaultAsset
+                    && material
+                        .asset_rel_path
+                        .as_deref()
+                        .and_then(|rel| self.asset_abs_path_checked(rel).ok())
+                        .is_some_and(|path| path.is_file());
+                MaterialItemView {
+                    material,
+                    page_title: meta.title.clone(),
+                    page_is_private: meta.is_private,
+                    local_uri_or_path,
+                    vault_asset_ready,
+                }
+            })
+            .collect()
+    }
+
+    fn load_material_links(&self) -> SaltResult<BTreeMap<String, LocalMaterialBinding>> {
+        let _guard = self.material_links_lock.lock();
+        self.load_material_links_unlocked()
+    }
+
+    fn load_material_links_unlocked(&self) -> SaltResult<BTreeMap<String, LocalMaterialBinding>> {
+        match fs::read(self.paths.material_links_path()) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|_| SaltError::Io("Invalid material_links.json".into())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(e) => Err(SaltError::Io(e.to_string())),
+        }
+    }
+
+    fn update_material_binding(&self, material_id: &str, location: Option<&str>) -> SaltResult<()> {
+        let _guard = self.material_links_lock.lock();
+        let mut bindings = self.load_material_links_unlocked()?;
+        if let Some(location) = location {
+            bindings.insert(
+                material_id.into(),
+                LocalMaterialBinding {
+                    material_id: material_id.into(),
+                    local_uri_or_path: location.into(),
+                    updated_at_utc: now_utc_ms(),
+                },
+            );
+        } else if bindings.remove(material_id).is_none() {
+            return Ok(());
+        }
+        let json =
+            serde_json::to_vec_pretty(&bindings).map_err(|e| SaltError::Io(e.to_string()))?;
+        atomic_write(&self.paths.material_links_path(), &json)
+    }
+
+    fn new_page_material(
+        &self,
+        page_id: &str,
+        title: Option<String>,
+        file_name: &str,
+        file_ext: &str,
+        mime_type: Option<String>,
+        note: &str,
+    ) -> SaltResult<PageMaterial> {
+        let file_name = material_basename(file_name);
+        if file_name.is_empty() {
+            return Err(SaltError::InvalidInput(
+                "Material file name cannot be empty".into(),
+            ));
+        }
+        let file_ext = sanitize_material_ext(file_ext);
+        let device = self.device_state.read();
+        Ok(PageMaterial {
+            material_id: format!("mat_{}", new_ulid()),
+            page_id: page_id.into(),
+            title: material_title(title, file_name),
+            file_name: file_name.into(),
+            mime_type: mime_type
+                .filter(|mime| !mime.trim().is_empty())
+                .unwrap_or_else(|| mime_type_for_extension(&file_ext).into()),
+            kind: MaterialKind::from_extension(&file_ext),
+            file_ext,
+            storage_mode: MaterialStorageMode::LocalLink,
+            asset_rel_path: None,
+            asset_hash: None,
+            file_size_bytes: 0,
+            source_device_id: device.device_id.clone(),
+            source_device_name: device.device_name.clone(),
+            note: note.into(),
+            sort_order: 0,
+            created_at_utc: 0,
+            updated_at_utc: 0,
+            deleted: false,
+        })
+    }
+
+    fn store_material_asset(&self, material: &mut PageMaterial, bytes: &[u8]) -> SaltResult<()> {
+        let ext = sanitize_material_ext(&material.file_ext);
+        let (hash, rel_path) = content_addressed_asset_rel_path(bytes, &ext);
+        self.store_asset_bytes(&rel_path, bytes)?;
+        material.storage_mode = MaterialStorageMode::VaultAsset;
+        material.asset_rel_path = Some(rel_path);
+        material.asset_hash = Some(hash);
+        material.file_size_bytes = bytes.len() as u64;
+        Ok(())
+    }
+
+    fn create_page_material(
+        &self,
+        mut material: PageMaterial,
+        source: MaterialSource<'_>,
+    ) -> SaltResult<PageMaterial> {
+        let page_id = material.page_id.clone();
+        let material_id = material.material_id.clone();
+        let mut bound = false;
+        let result = self.edit_page_materials(&page_id, |doc| {
+            material.sort_order = read_materials_from_doc(doc, &page_id, false)
+                .last()
+                .map_or(0, |last| last.sort_order.saturating_add(1));
+            material.created_at_utc = now_utc_ms();
+            material.updated_at_utc = material.created_at_utc;
+            match source {
+                MaterialSource::LocalLink(location) => {
+                    self.update_material_binding(&material_id, Some(location))?;
+                    bound = true;
+                }
+                MaterialSource::VaultAsset(bytes) => {
+                    self.store_material_asset(&mut material, bytes)?
+                }
+            }
+            write_new_material(doc, &material)?;
+            Ok(material)
+        });
+        if result.is_err() && bound {
+            self.update_material_binding(&material_id, None)?;
+        }
+        result
+    }
+
+    fn mutate_page_material(
+        &self,
+        page_id: &str,
+        material_id: &str,
+        include_deleted: bool,
+        edit: impl FnOnce(&LoroMap, &mut PageMaterial) -> SaltResult<()>,
+    ) -> SaltResult<PageMaterial> {
+        self.edit_page_materials(page_id, |doc| {
+            let mut material = find_page_material(doc, page_id, material_id, include_deleted)?;
+            let map = material_map(doc, material_id)?;
+            edit(&map, &mut material)?;
+            material.updated_at_utc = now_utc_ms();
+            map.insert("updated_at_utc", material.updated_at_utc)
+                .map_err(|e| SaltError::Crdt(e.to_string()))?;
+            Ok(material)
+        })
+    }
+
+    fn edit_page_materials<T>(
+        &self,
+        page_id: &str,
+        edit: impl FnOnce(&LoroDoc) -> SaltResult<T>,
+    ) -> SaltResult<T> {
+        let mut pages = self.pages.write();
+        let entry = pages
+            .get_mut(page_id)
+            .ok_or_else(|| SaltError::PageNotFound(page_id.into()))?;
+        let mut meta = read_meta_from_doc(&entry.doc, page_id)?;
+        if meta.is_deleted {
+            return Err(SaltError::PageNotFound(page_id.into()));
+        }
+        let result = self.commit_page_edit(page_id, entry, edit)?;
+        meta = read_meta_from_doc(&entry.doc, page_id)?;
+        let docs = read_documents_from_doc(&entry.doc, &meta, false);
+        let _ = self.events_tx.send(DocChangeEvent::PageUpdated {
+            page_id: page_id.into(),
+            meta,
+            body_markdown: combine_documents_for_search(&docs),
+        });
+        Ok(result)
+    }
+
+    /// Collects all asset relative paths referenced by active pages, materials, Markdown docs, Halo slices,
     /// and Inbox items, returning `(rel_path, is_lightweight_mobile_priority)`.
     pub fn collect_referenced_assets(&self) -> Vec<(String, bool)> {
         let mut map: BTreeMap<String, bool> = BTreeMap::new();
@@ -2320,6 +2664,13 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
                 for doc in read_documents_from_doc(&entry.doc, &meta, false) {
                     for rel in extract_markdown_asset_paths(&doc.body_markdown) {
                         map.entry(rel).or_insert(false);
+                    }
+                }
+                for material in read_materials_from_doc(&entry.doc, page_id, false) {
+                    if material.storage_mode == MaterialStorageMode::VaultAsset {
+                        if let Some(rel) = material.asset_rel_path.filter(|rel| !rel.is_empty()) {
+                            map.entry(rel).or_insert(false);
+                        }
                     }
                 }
                 for h in read_halos_from_doc(&entry.doc) {
@@ -2440,6 +2791,19 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
                     markdown_file: entry.markdown_file.clone().unwrap_or_default(),
                     canvases: canvas_summaries,
                     documents: doc_summaries,
+                    materials: read_materials_from_doc(&entry.doc, page_id, false)
+                        .into_iter()
+                        .map(|material| PageMaterialSummary {
+                            material_id: material.material_id,
+                            title: material.title,
+                            file_name: material.file_name,
+                            file_ext: material.file_ext,
+                            kind: material.kind,
+                            storage_mode: material.storage_mode,
+                            sort_order: material.sort_order,
+                            updated_at_utc: material.updated_at_utc,
+                        })
+                        .collect(),
                 });
             }
         }
@@ -2468,6 +2832,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
             body_markdown,
             canvases,
             documents,
+            materials: read_materials_from_doc(&entry.doc, page_id, false),
             halos,
             cards,
         })
@@ -2499,7 +2864,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
 
     /// Canonical SHA-256 hash over normalized Loro document state for bit-level convergence verification.
     pub fn compute_page_state_hash(&self, page_id: &str) -> SaltResult<String> {
-        let (meta, canvases, documents, halos, cards, logs) = {
+        let (meta, canvases, documents, materials, halos, cards, logs) = {
             let pages = self.pages.read();
             let entry = pages
                 .get(page_id)
@@ -2507,10 +2872,11 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
             let meta = read_meta_from_doc(&entry.doc, page_id)?;
             let canvases = read_canvases_from_doc_all(&entry.doc, true);
             let documents = read_documents_from_doc(&entry.doc, &meta, true);
+            let materials = read_materials_from_doc(&entry.doc, page_id, true);
             let halos = read_halos_from_doc(&entry.doc);
             let cards = read_cards_from_doc(&entry.doc);
             let logs = read_review_logs_from_doc(&entry.doc);
-            (meta, canvases, documents, halos, cards, logs)
+            (meta, canvases, documents, materials, halos, cards, logs)
         };
         let body_markdown = documents
             .iter()
@@ -2522,6 +2888,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
             body_markdown,
             canvases,
             documents,
+            materials,
             halos,
             cards,
         };
@@ -2620,7 +2987,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         let delta_path = self.paths.device_deltas_dir(&device_id).join(&filename);
         fs::create_dir_all(self.paths.device_deltas_dir(&device_id))
             .map_err(|e| SaltError::Io(e.to_string()))?;
-        atomic_write(&delta_path, &payload)?;
+        atomic_write_with_fallback(&delta_path, &payload)?;
 
         let delta_entry = DeltaEntry {
             seq,
@@ -2644,12 +3011,15 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         manifest.deltas.push(delta_entry.clone());
         let manifest_json =
             serde_json::to_string_pretty(&manifest).map_err(|e| SaltError::Io(e.to_string()))?;
-        atomic_write(&self.paths.manifest_path(&device_id), manifest_json.as_bytes())?;
+        atomic_write_with_fallback(
+            &self.paths.manifest_path(&device_id),
+            manifest_json.as_bytes(),
+        )?;
 
         // Persist updated device_state.json
         let state_json = serde_json::to_string_pretty(&*self.device_state.read())
             .map_err(|e| SaltError::Io(e.to_string()))?;
-        atomic_write(&self.paths.device_state_path(), state_json.as_bytes())?;
+        atomic_write_with_fallback(&self.paths.device_state_path(), state_json.as_bytes())?;
 
         if is_root {
             let mut root = self.root_doc.write();
@@ -2853,7 +3223,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
             let fname = format!("{}_{:08}_{}.delta", packet.created_at_utc, packet.seq, short_hash);
             let p = peer_dir.join(fname);
             if !p.exists() {
-                atomic_write(&p, payload)?;
+                atomic_write_with_fallback(&p, payload)?;
             }
             self.bump_inbox_sync_revision();
             self.bump_sync_revision();
@@ -2891,7 +3261,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         let fname = format!("{}_{:08}_{}.delta", packet.created_at_utc, packet.seq, short_hash);
         let p = peer_dir.join(fname);
         if !p.exists() {
-            atomic_write(&p, payload)?;
+            atomic_write_with_fallback(&p, payload)?;
         }
 
         if meta.is_deleted {
@@ -2944,7 +3314,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
             }
             serde_json::to_string_pretty(&*st).map_err(|e| SaltError::Io(e.to_string()))?
         };
-        atomic_write(&self.paths.device_state_path(), json.as_bytes())
+        atomic_write_with_fallback(&self.paths.device_state_path(), json.as_bytes())
     }
 
     /// Exports all `.md` files and `assets/` into a standalone standard Markdown backup folder.
@@ -2984,6 +3354,10 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
 
     fn append_wal(&self, page_id: &str, loro_update: &[u8]) -> SaltResult<()> {
         let _guard = self.wal_lock.lock();
+        self.append_wal_unlocked(page_id, loro_update)
+    }
+
+    fn append_wal_unlocked(&self, page_id: &str, loro_update: &[u8]) -> SaltResult<()> {
         let path = self.paths.wal_path();
         let mut file = OpenOptions::new()
             .create(true)
@@ -3159,7 +3533,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
             }
         }
         let rendered = render_markdown_with_frontmatter(meta, body);
-        atomic_write(&self.paths.pages_dir().join(&filename), rendered.as_bytes())?;
+        atomic_write_with_fallback(&self.paths.pages_dir().join(&filename), rendered.as_bytes())?;
         Ok(filename)
     }
 }
@@ -3458,6 +3832,213 @@ fn read_documents_from_doc(
     out
 }
 
+fn validate_material_location(location: &str) -> SaltResult<()> {
+    if location.trim().is_empty() {
+        return Err(SaltError::InvalidInput(
+            "Material location cannot be empty".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn material_basename(file_name: &str) -> &str {
+    file_name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .trim()
+}
+
+fn material_title(title: Option<String>, file_name: &str) -> String {
+    title
+        .filter(|title| !title.trim().is_empty())
+        .unwrap_or_else(|| file_name.into())
+}
+
+fn read_material_file(path: &Path) -> SaltResult<Vec<u8>> {
+    let metadata = fs::metadata(path).map_err(|e| SaltError::Io(e.to_string()))?;
+    if !metadata.is_file() {
+        return Err(SaltError::InvalidInput(
+            "Material source must be a regular file".into(),
+        ));
+    }
+    let too_large = || SaltError::InvalidInput("Material exceeds the 100 MiB limit".into());
+    if metadata.len() > MAX_VAULT_MATERIAL_BYTES {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    File::open(path)
+        .map_err(|e| SaltError::Io(e.to_string()))?
+        .take(MAX_VAULT_MATERIAL_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| SaltError::Io(e.to_string()))?;
+    if bytes.len() as u64 > MAX_VAULT_MATERIAL_BYTES {
+        return Err(too_large());
+    }
+    Ok(bytes)
+}
+
+fn material_map(doc: &LoroDoc, material_id: &str) -> SaltResult<LoroMap> {
+    doc.get_map("materials")
+        .ensure_mergeable_map(material_id)
+        .map_err(|e| SaltError::Crdt(e.to_string()))
+}
+
+fn write_new_material(doc: &LoroDoc, material: &PageMaterial) -> SaltResult<()> {
+    let map = material_map(doc, &material.material_id)?;
+    write_material_fields(
+        &map,
+        [
+            ("title", material.title.as_str().into()),
+            ("file_name", material.file_name.as_str().into()),
+            ("file_ext", material.file_ext.as_str().into()),
+            ("mime_type", material.mime_type.as_str().into()),
+            ("kind", material.kind.as_str().into()),
+            (
+                "source_device_id",
+                material.source_device_id.as_str().into(),
+            ),
+            (
+                "source_device_name",
+                material.source_device_name.as_str().into(),
+            ),
+            ("note", material.note.as_str().into()),
+            ("sort_order", material.sort_order.into()),
+            ("created_at_utc", material.created_at_utc.into()),
+            ("updated_at_utc", material.updated_at_utc.into()),
+            ("deleted", material.deleted.into()),
+        ],
+    )?;
+    write_material_asset_fields(&map, material)
+}
+
+fn write_material_asset_fields(map: &LoroMap, material: &PageMaterial) -> SaltResult<()> {
+    write_material_fields(
+        map,
+        [
+            ("storage_mode", material.storage_mode.as_str().into()),
+            (
+                "asset_rel_path",
+                material
+                    .asset_rel_path
+                    .as_deref()
+                    .map_or(LoroValue::Null, Into::into),
+            ),
+            (
+                "asset_hash",
+                material
+                    .asset_hash
+                    .as_deref()
+                    .map_or(LoroValue::Null, Into::into),
+            ),
+            ("file_size_bytes", (material.file_size_bytes as i64).into()),
+        ],
+    )
+}
+
+fn write_material_fields(
+    map: &LoroMap,
+    fields: impl IntoIterator<Item = (&'static str, LoroValue)>,
+) -> SaltResult<()> {
+    for (key, value) in fields {
+        map.insert(key, value)
+            .map_err(|e| SaltError::Crdt(e.to_string()))?;
+    }
+    Ok(())
+}
+
+fn material_not_found(material_id: &str) -> SaltError {
+    SaltError::InvalidInput(format!("Material {material_id} not found"))
+}
+
+fn find_page_material(
+    doc: &LoroDoc,
+    page_id: &str,
+    material_id: &str,
+    include_deleted: bool,
+) -> SaltResult<PageMaterial> {
+    if let Some(value) = doc.get_map("materials").get(material_id) {
+        if let LoroValue::Map(map) = value.get_deep_value() {
+            let material = read_material(&map, page_id, material_id);
+            if include_deleted || !material.deleted {
+                return Ok(material);
+            }
+        }
+    }
+    Err(material_not_found(material_id))
+}
+
+fn read_materials_from_doc(
+    doc: &LoroDoc,
+    page_id: &str,
+    include_deleted: bool,
+) -> Vec<PageMaterial> {
+    let LoroValue::Map(root) = doc.get_map("materials").get_deep_value() else {
+        return Vec::new();
+    };
+    let mut materials: Vec<_> = root
+        .iter()
+        .filter_map(|(id, value)| {
+            let LoroValue::Map(map) = value else {
+                return None;
+            };
+            let material = read_material(map, page_id, id);
+            (include_deleted || !material.deleted).then_some(material)
+        })
+        .collect();
+    materials.sort_by(|a, b| {
+        (a.sort_order, a.created_at_utc, &a.material_id).cmp(&(
+            b.sort_order,
+            b.created_at_utc,
+            &b.material_id,
+        ))
+    });
+    materials
+}
+
+fn read_material(map: &LoroMapValue, page_id: &str, material_id: &str) -> PageMaterial {
+    let string = |key| match map.get(key) {
+        Some(LoroValue::String(s)) => Some(s.to_string()),
+        _ => None,
+    };
+    let integer = |key| match map.get(key) {
+        Some(LoroValue::I64(n)) => *n,
+        _ => 0,
+    };
+    let file_ext = string("file_ext").unwrap_or_else(|| "bin".into());
+    let kind = string("kind")
+        .and_then(|kind| serde_json::from_value(serde_json::Value::String(kind)).ok())
+        .unwrap_or_else(|| MaterialKind::from_extension(&file_ext));
+    let storage_mode = match map.get("storage_mode") {
+        Some(LoroValue::String(mode))
+            if mode.as_str() == MaterialStorageMode::VaultAsset.as_str() =>
+        {
+            MaterialStorageMode::VaultAsset
+        }
+        _ => MaterialStorageMode::LocalLink,
+    };
+    PageMaterial {
+        material_id: material_id.into(),
+        page_id: page_id.into(),
+        title: string("title").unwrap_or_default(),
+        file_name: string("file_name").unwrap_or_default(),
+        mime_type: string("mime_type").unwrap_or_else(|| mime_type_for_extension(&file_ext).into()),
+        file_ext,
+        kind,
+        storage_mode,
+        asset_rel_path: string("asset_rel_path"),
+        asset_hash: string("asset_hash"),
+        file_size_bytes: u64::try_from(integer("file_size_bytes")).unwrap_or_default(),
+        source_device_id: string("source_device_id").unwrap_or_default(),
+        source_device_name: string("source_device_name").unwrap_or_default(),
+        note: string("note").unwrap_or_default(),
+        sort_order: integer("sort_order"),
+        created_at_utc: integer("created_at_utc"),
+        updated_at_utc: integer("updated_at_utc"),
+        deleted: matches!(map.get("deleted"), Some(LoroValue::Bool(true))),
+    }
+}
+
 pub fn combine_documents_for_search(docs: &[PageDocumentSnapshot]) -> String {
     let mut parts = Vec::new();
     for d in docs.iter().filter(|d| !d.deleted) {
@@ -3547,6 +4128,12 @@ fn normalize_ui_prefs(mut prefs: LocalUiPrefs) -> LocalUiPrefs {
     }
     if prefs.recent_cards.len() > 20 {
         prefs.recent_cards.truncate(20);
+    }
+    if !matches!(
+        prefs.default_document_layout.as_str(),
+        "split" | "edit_only" | "preview_only"
+    ) {
+        prefs.default_document_layout = LocalUiPrefs::default().default_document_layout;
     }
     prefs
 }
@@ -3874,6 +4461,8 @@ struct CanonicalPageState {
     body_markdown: String,
     canvases: Vec<CanvasSnapshot>,
     documents: Vec<PageDocumentSnapshot>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    materials: Vec<PageMaterial>,
     halos: Vec<HaloAnnotation>,
     cards: Vec<FlashCard>,
     review_logs: Vec<ReviewLog>,
@@ -3886,6 +4475,7 @@ impl CanonicalPageState {
             body_markdown: snap.body_markdown,
             canvases: snap.canvases,
             documents: snap.documents,
+            materials: snap.materials,
             halos: snap.halos,
             cards: snap.cards,
             review_logs,
@@ -4023,7 +4613,7 @@ fn write_atomic_temp(path: &Path, bytes: &[u8]) -> SaltResult<PathBuf> {
     Ok(unique_tmp)
 }
 
-fn atomic_replace(path: &Path, bytes: &[u8]) -> SaltResult<()> {
+fn atomic_write(path: &Path, bytes: &[u8]) -> SaltResult<()> {
     let unique_tmp = write_atomic_temp(path, bytes)?;
     if let Err(e) = fs::rename(&unique_tmp, path) {
         let _ = fs::remove_file(&unique_tmp);
@@ -4032,7 +4622,7 @@ fn atomic_replace(path: &Path, bytes: &[u8]) -> SaltResult<()> {
     Ok(())
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) -> SaltResult<()> {
+fn atomic_write_with_fallback(path: &Path, bytes: &[u8]) -> SaltResult<()> {
     let unique_tmp = write_atomic_temp(path, bytes)?;
     if fs::rename(&unique_tmp, path).is_err() {
         // Windows fallback when destination is briefly scanned or already exists
@@ -5220,6 +5810,239 @@ mod tests {
             "Markdown embedded photo '{rel}' must still be referenced after inbox deletion"
         );
 
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn material_links_stay_local_while_material_metadata_converges() {
+        let base = std::env::temp_dir().join(format!("saltnote_material_sync_{}", new_ulid()));
+        let left = VaultStore::open(base.join("left"), Some("Left".into())).unwrap();
+        let right = VaultStore::open(base.join("right"), Some("Right".into())).unwrap();
+        let page_id = left
+            .create_page("Course", PageMode::Study, true, vec![], "Class notes")
+            .unwrap()
+            .page_id;
+        let mut events = left.subscribe();
+        let location = "content://private-material-provider/shared-token";
+        for (name, location) in [("", location), ("slides.pptx", " ")] {
+            assert!(left
+                .add_page_material_local_link(&page_id, None, name, "pptx", None, 7, location, "")
+                .is_err());
+        }
+        let material = left
+            .add_page_material_local_link(
+                &page_id,
+                None,
+                "slides.pptx",
+                ".PPTX",
+                None,
+                7,
+                location,
+                "Lecture",
+            )
+            .unwrap();
+        let id = &material.material_id;
+        assert!(id.starts_with("mat_"));
+        assert_eq!(material.storage_mode, MaterialStorageMode::LocalLink);
+        assert_eq!(material.kind, MaterialKind::Ppt);
+        assert_eq!(material.source_device_name, "Left");
+        assert_eq!(left.list_pages()[0].materials[0].material_id, *id);
+        assert!(matches!(
+            events.try_recv().unwrap(),
+            DocChangeEvent::PageUpdated { page_id: changed, meta, body_markdown }
+                if changed == page_id && meta.updated_at_utc >= material.updated_at_utc && body_markdown == "Class notes"
+        ));
+        assert_eq!(
+            left.paths.material_links_path(),
+            base.join("left/.saltnote/local/material_links.json")
+        );
+        let binding_json = fs::read_to_string(left.paths.material_links_path()).unwrap();
+        assert!(binding_json.contains(location));
+        assert!(!fs::read(left.paths.wal_path())
+            .unwrap()
+            .windows(location.len())
+            .any(|bytes| bytes == location.as_bytes()));
+        drop(left);
+        let left = VaultStore::open(base.join("left"), None).unwrap();
+        let local = left.list_page_materials(&page_id).unwrap();
+        assert_eq!(local[0].material, material);
+        assert_eq!(local[0].local_uri_or_path.as_deref(), Some(location));
+        assert_eq!(local[0].page_title, "Course");
+        assert!(local[0].page_is_private);
+
+        let sync = |source: &VaultStore, target: &VaultStore| {
+            let device = source.device_state().device_id;
+            let delta = source.flush_page_delta(&page_id).unwrap().unwrap();
+            let bytes = fs::read(
+                source
+                    .paths
+                    .device_deltas_dir(&device)
+                    .join(&delta.filename),
+            )
+            .unwrap();
+            let packet: DeltaPacket = serde_json::from_slice(&bytes).unwrap();
+            for data in [&bytes, &packet.loro_bytes] {
+                assert!(!data
+                    .windows(location.len())
+                    .any(|bytes| bytes == location.as_bytes()));
+            }
+            let doc = LoroDoc::new();
+            doc.import(&packet.loro_bytes).unwrap();
+            let materials = format!("{:?}", doc.get_map("materials").get_deep_value());
+            assert!(!materials.contains("local_uri_or_path"));
+            assert!(!materials.contains(location));
+            target.import_delta_packet_bytes(&bytes).unwrap();
+        };
+        sync(&left, &right);
+        assert!(!right.paths.material_links_path().exists());
+        let remote = right.list_page_materials(&page_id).unwrap();
+        assert_eq!(remote[0].material, material);
+        assert!(remote[0].local_uri_or_path.is_none());
+        assert!(!remote[0].vault_asset_ready);
+
+        let alternate = "D:/other-machine/lecture.pptx";
+        right.rebind_local_material_link(id, alternate).unwrap();
+        assert!(right.flush_page_delta(&page_id).unwrap().is_none());
+        assert_eq!(
+            right.list_all_materials()[0].local_uri_or_path.as_deref(),
+            Some(alternate)
+        );
+        left.update_page_material(&page_id, id, Some("Updated slides".into()), None)
+            .unwrap();
+        right
+            .update_page_material(&page_id, id, None, Some("Peer annotation".into()))
+            .unwrap();
+        sync(&left, &right);
+        sync(&right, &left);
+        let merged = left.get_page_snapshot(&page_id).unwrap().materials;
+        assert_eq!(merged, right.get_page_snapshot(&page_id).unwrap().materials);
+        assert_eq!(merged[0].title, "Updated slides");
+        assert_eq!(merged[0].note, "Peer annotation");
+        left.delete_page_material(&page_id, id).unwrap();
+        assert!(left.load_material_links().unwrap().is_empty());
+        sync(&left, &right);
+        for vault in [&left, &right] {
+            assert!(vault.list_all_materials().is_empty());
+            assert!(vault.list_page_materials(&page_id).unwrap().is_empty());
+            let pages = vault.pages.read();
+            let tombstones = read_materials_from_doc(&pages[&page_id].doc, &page_id, true);
+            assert_eq!(tombstones.len(), 1);
+            assert_eq!(tombstones[0].material_id, *id);
+            assert!(tombstones[0].deleted);
+        }
+        assert_eq!(
+            left.compute_page_state_hash(&page_id).unwrap(),
+            right.compute_page_state_hash(&page_id).unwrap()
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn material_assets_import_convert_and_follow_active_page_references() {
+        let base = std::env::temp_dir().join(format!("saltnote_material_assets_{}", new_ulid()));
+        let store = VaultStore::open(&base, None).unwrap();
+        let page = store
+            .create_page("Materials", PageMode::Study, false, vec![], "")
+            .unwrap()
+            .page_id;
+        let other = store
+            .create_page("Other", PageMode::Study, false, vec![], "")
+            .unwrap()
+            .page_id;
+        let source = base.join("handout.PDF");
+        let data = b"example handout";
+        fs::write(&source, data).unwrap();
+        let source_path = source.to_str().unwrap();
+        let imported = store
+            .import_page_material_from_file(&page, source_path, None, None, None, "Read first")
+            .unwrap();
+        let (hash, relative) = content_addressed_asset_rel_path(data, "pdf");
+        assert_eq!(imported.storage_mode, MaterialStorageMode::VaultAsset);
+        assert_eq!(imported.file_name, "handout.PDF");
+        assert_eq!(imported.file_ext, "pdf");
+        assert_eq!(imported.kind, MaterialKind::Pdf);
+        assert_eq!(imported.mime_type, "application/pdf");
+        assert_eq!(imported.asset_hash.as_deref(), Some(hash.as_str()));
+        assert_eq!(imported.asset_rel_path.as_deref(), Some(relative.as_str()));
+        assert_eq!(imported.file_size_bytes, data.len() as u64);
+        assert_eq!(fs::read(base.join(&relative)).unwrap(), data);
+        assert_eq!(
+            store.collect_referenced_assets(),
+            [(relative.clone(), false)]
+        );
+        assert!(store.list_page_materials(&page).unwrap()[0].vault_asset_ready);
+
+        let local = store
+            .add_page_material_local_link(
+                &other,
+                Some("Worksheet".into()),
+                "worksheet.docx",
+                "docx",
+                None,
+                0,
+                "content://local/worksheet",
+                "Practice",
+            )
+            .unwrap();
+        let converted = store
+            .convert_material_to_vault_asset(&other, &local.material_id, source_path)
+            .unwrap();
+        assert_eq!(converted.material_id, local.material_id);
+        assert_eq!(converted.created_at_utc, local.created_at_utc);
+        assert_eq!(converted.title, local.title);
+        assert_eq!(converted.note, local.note);
+        assert_eq!(converted.storage_mode, MaterialStorageMode::VaultAsset);
+        assert_eq!(converted.asset_hash, imported.asset_hash);
+        assert_eq!(converted.file_size_bytes, imported.file_size_bytes);
+        let converted_rel = converted.asset_rel_path.clone().unwrap();
+        assert_eq!(fs::read(base.join(&converted_rel)).unwrap(), data);
+        let all = store.list_all_materials();
+        assert_eq!(all.len(), 2);
+        assert!(all.iter().all(|view| view.vault_asset_ready));
+        assert!(all[0].material.updated_at_utc >= all[1].material.updated_at_utc);
+
+        let oversized = File::create(base.join("oversized.pdf")).unwrap();
+        oversized.set_len(MAX_VAULT_MATERIAL_BYTES + 1).unwrap();
+        let oversized_path = base.join("oversized.pdf");
+        assert!(matches!(
+            store.import_page_material_from_file(
+                &page,
+                oversized_path.to_str().unwrap(),
+                None,
+                None,
+                None,
+                ""
+            ),
+            Err(SaltError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            store.convert_material_to_vault_asset(
+                &other,
+                &local.material_id,
+                oversized_path.to_str().unwrap()
+            ),
+            Err(SaltError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            store.import_page_material_from_file(
+                &page,
+                base.to_str().unwrap(),
+                None,
+                None,
+                None,
+                ""
+            ),
+            Err(SaltError::InvalidInput(_))
+        ));
+        drop(oversized);
+        store
+            .delete_page_material(&page, &imported.material_id)
+            .unwrap();
+        assert_eq!(store.collect_referenced_assets(), [(converted_rel, false)]);
+        assert_eq!(store.list_all_materials().len(), 1);
+        store.delete_page(&other).unwrap();
+        assert!(store.collect_referenced_assets().is_empty());
+        assert!(store.list_all_materials().is_empty());
         let _ = fs::remove_dir_all(&base);
     }
 

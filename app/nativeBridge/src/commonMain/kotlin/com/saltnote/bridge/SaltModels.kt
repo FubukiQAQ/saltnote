@@ -44,6 +44,49 @@ data class PageDocumentSnapshotDto(
 )
 
 @Serializable
+data class PageMaterialDto(
+    @SerialName("material_id") val materialId: String,
+    @SerialName("page_id") val pageId: String,
+    val title: String,
+    @SerialName("file_name") val fileName: String,
+    @SerialName("file_ext") val fileExt: String,
+    @SerialName("mime_type") val mimeType: String,
+    val kind: String,
+    @SerialName("storage_mode") val storageMode: String = "local_link",
+    @SerialName("asset_rel_path") val assetRelPath: String? = null,
+    @SerialName("asset_hash") val assetHash: String? = null,
+    @SerialName("file_size_bytes") val fileSizeBytes: Long = 0L,
+    @SerialName("source_device_id") val sourceDeviceId: String = "",
+    @SerialName("source_device_name") val sourceDeviceName: String = "",
+    val note: String = "",
+    @SerialName("sort_order") val sortOrder: Long = 0L,
+    @SerialName("created_at_utc") val createdAtUtc: Long,
+    @SerialName("updated_at_utc") val updatedAtUtc: Long,
+    val deleted: Boolean = false,
+)
+
+@Serializable
+data class PageMaterialSummaryDto(
+    @SerialName("material_id") val materialId: String,
+    val title: String,
+    @SerialName("file_name") val fileName: String,
+    @SerialName("file_ext") val fileExt: String,
+    val kind: String,
+    @SerialName("storage_mode") val storageMode: String = "local_link",
+    @SerialName("sort_order") val sortOrder: Long = 0L,
+    @SerialName("updated_at_utc") val updatedAtUtc: Long,
+)
+
+@Serializable
+data class MaterialItemViewDto(
+    val material: PageMaterialDto,
+    @SerialName("page_title") val pageTitle: String,
+    @SerialName("page_is_private") val pageIsPrivate: Boolean,
+    @SerialName("local_uri_or_path") val localUriOrPath: String? = null,
+    @SerialName("vault_asset_ready") val vaultAssetReady: Boolean = false,
+)
+
+@Serializable
 data class PageSummaryDto(
     val meta: PageMetaDto,
     val snippet: String = "",
@@ -52,6 +95,7 @@ data class PageSummaryDto(
     @SerialName("markdown_file") val markdownFile: String = "",
     val canvases: List<PageCanvasSummaryDto> = emptyList(),
     val documents: List<PageDocumentSummaryDto> = emptyList(),
+    val materials: List<PageMaterialSummaryDto> = emptyList(),
 )
 
 val DEFAULT_PEN_PALETTE_ARGB: List<Long> = listOf(
@@ -84,6 +128,10 @@ data class LocalUiPrefsDto(
     @SerialName("recent_custom_colors_argb") val recentCustomColorsArgb: List<Long> = emptyList(),
     @SerialName("recent_pages") val recentPages: List<RecentPageVisitDto> = emptyList(),
     @SerialName("recent_cards") val recentCards: List<RecentCardVisitDto> = emptyList(),
+    @SerialName("editor_auto_pair_delimiters") val editorAutoPairDelimiters: Boolean = true,
+    @SerialName("default_material_storage_mode") val defaultMaterialStorageMode: String = "local_link",
+    @SerialName("default_stylus_only_mode") val defaultStylusOnlyMode: Boolean = false,
+    @SerialName("default_document_layout") val defaultDocumentLayout: String = "split",
 )
 
 @Serializable
@@ -270,6 +318,7 @@ data class PageSnapshotDto(
     val documents: List<PageDocumentSnapshotDto> = emptyList(),
     val halos: List<HaloAnnotationDto> = emptyList(),
     val cards: List<FlashCardDto> = emptyList(),
+    val materials: List<PageMaterialDto> = emptyList(),
 )
 
 @Serializable

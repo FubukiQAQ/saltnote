@@ -5,6 +5,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -41,9 +43,12 @@ import androidx.compose.material.icons.rounded.DoNotTouch
 import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FormatBold
+import androidx.compose.material.icons.rounded.FormatItalic
+import androidx.compose.material.icons.rounded.FormatStrikethrough
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Functions
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Preview
 import androidx.compose.material.icons.rounded.Title
@@ -81,12 +86,16 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.saltnote.bridge.MaterialItemViewDto
 import com.saltnote.bridge.PageDocumentSnapshotDto
 import com.saltnote.bridge.RenderStrokeDto
 import com.saltnote.bridge.SaltNoteClient
@@ -177,8 +186,14 @@ fun DocumentEditorView(
     onToggleStylusOnly: () -> Unit,
     onMarkdownChange: (String) -> Unit,
     onInsertInlineCanvas: () -> Unit,
-    onTriggerTextHalo: (presetId: String, excerpt: String) -> Unit,
+    onTriggerTextHalo: (presetId: String, selectedText: String, anchorOffset: Int) -> Unit,
     onInlineStrokePersisted: () -> Unit,
+    autoPairDelimiters: Boolean = true,
+    documentSelection: TextRange? = null,
+    onSelectionChanged: (TextRange) -> Unit = {},
+    pageMaterials: List<MaterialItemViewDto> = emptyList(),
+    onInsertMaterialLink: (MaterialItemViewDto) -> Unit = {},
+    onOpenMaterialsTab: () -> Unit = {},
     documents: List<PageDocumentSnapshotDto> = emptyList(),
     activeDocId: String = "main",
     onSwitchDoc: (String) -> Unit = {},
@@ -202,6 +217,34 @@ fun DocumentEditorView(
     var renamingDoc by remember { mutableStateOf<PageDocumentSnapshotDto?>(null) }
     var deletingDoc by remember { mutableStateOf<PageDocumentSnapshotDto?>(null) }
     val escapeFocusRequester = remember { FocusRequester() }
+    val editorFocusRequester = remember(pageId, activeDocId) { FocusRequester() }
+    var textFieldValue by remember(pageId, activeDocId) {
+        mutableStateOf(TextFieldValue(markdown, documentSelection ?: TextRange.Zero))
+    }
+
+    LaunchedEffect(markdown) {
+        if (markdown != textFieldValue.text) {
+            val rawSel = documentSelection ?: textFieldValue.selection
+            val clampedSel = TextRange(
+                rawSel.start.coerceIn(0, markdown.length),
+                rawSel.end.coerceIn(0, markdown.length),
+            )
+            textFieldValue = TextFieldValue(markdown, clampedSel)
+            onSelectionChanged(textFieldValue.selection)
+        }
+    }
+
+    fun updateEditorValue(value: TextFieldValue) {
+        val textChanged = value.text != textFieldValue.text
+        val selectionChanged = value.selection != textFieldValue.selection
+        textFieldValue = value
+        if (textChanged) onMarkdownChange(value.text)
+        if (selectionChanged) onSelectionChanged(value.selection)
+    }
+
+    fun onEditorValueChange(value: TextFieldValue) {
+        updateEditorValue(processAutoPairEdit(textFieldValue, value, autoPairDelimiters))
+    }
 
     val effectiveLayout = if (isCompact && layoutMode == DocumentLayoutMode.Split) {
         DocumentLayoutMode.PreviewOnly
@@ -220,17 +263,9 @@ fun DocumentEditorView(
             if (doc.docId == "main") strings.defaultMainDocTitle else doc.docId
         }
 
-    fun appendSnippet(snippet: String) {
-        val next = if (markdown.isBlank() || markdown.endsWith("\n")) {
-            "$markdown$snippet"
-        } else {
-            "$markdown\n$snippet"
-        }
-        onMarkdownChange(next)
-    }
-
     val activeDoc = visibleDocs.firstOrNull { it.docId == activeDocId } ?: visibleDocs.first()
     val outlineHeadings = remember(markdown) { parseDocumentOutlineHeadings(markdown) }
+    val haloPayload = resolveDocumentTextHaloPayload(textFieldValue)
 
     Box(
         modifier = modifier
@@ -259,7 +294,8 @@ fun DocumentEditorView(
                 DocumentContentBody(
                     client = client,
                     pageId = pageId,
-                    markdown = markdown,
+                    textFieldValue = textFieldValue,
+                    editorFocusRequester = editorFocusRequester,
                     syncVersion = syncVersion,
                     stylusOnlyMode = stylusOnlyMode,
                     isCompact = isCompact,
@@ -267,7 +303,7 @@ fun DocumentEditorView(
                     centeredMaxWidth = effectiveLayout != DocumentLayoutMode.Split,
                     splitRatio = splitRatio,
                     onSplitRatioChange = onSplitRatioChange,
-                    onMarkdownChange = onMarkdownChange,
+                    onEditorValueChange = ::onEditorValueChange,
                     onInlineStrokePersisted = onInlineStrokePersisted,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -360,9 +396,8 @@ fun DocumentEditorView(
                     DocumentOutlineButton(headings = outlineHeadings)
 
                     DocumentSaltHaloButton(
-                        onAmberExpand = { onTriggerTextHalo("builtin.amber_expand", markdown.takeLast(320)) },
-                        onGlacierCards = { onTriggerTextHalo("builtin.glacier_card", markdown.takeLast(320)) },
-                        onEmeraldTutor = { onTriggerTextHalo("builtin.emerald_tutor", markdown.takeLast(320)) },
+                        payload = haloPayload,
+                        onTrigger = onTriggerTextHalo,
                     )
 
                     DocumentLayoutModePill(
@@ -446,9 +481,8 @@ fun DocumentEditorView(
                             DocumentOutlineButton(headings = outlineHeadings)
 
                             DocumentSaltHaloButton(
-                                onAmberExpand = { onTriggerTextHalo("builtin.amber_expand", markdown.takeLast(320)) },
-                                onGlacierCards = { onTriggerTextHalo("builtin.glacier_card", markdown.takeLast(320)) },
-                                onEmeraldTutor = { onTriggerTextHalo("builtin.emerald_tutor", markdown.takeLast(320)) },
+                                payload = haloPayload,
+                                onTrigger = onTriggerTextHalo,
                             )
 
                             DocumentLayoutModePill(
@@ -468,11 +502,16 @@ fun DocumentEditorView(
 
                 if (effectiveLayout != DocumentLayoutMode.PreviewOnly) {
                     MarkdownQuickFormatStrip(
-                        onHeading = { appendSnippet("## ") },
-                        onBold = { appendSnippet("****") },
-                        onList = { appendSnippet("- ") },
-                        onMath = { appendSnippet("$$\n\n$$") },
-                        onCode = { appendSnippet("```\n\n```") },
+                        onFormat = { action ->
+                            updateEditorValue(applyQuickFormat(textFieldValue, action))
+                            editorFocusRequester.requestFocus()
+                        },
+                        pageMaterials = pageMaterials,
+                        onInsertMaterialLink = { item ->
+                            onInsertMaterialLink(item)
+                            editorFocusRequester.requestFocus()
+                        },
+                        onOpenMaterialsTab = onOpenMaterialsTab,
                         onInlineCanvas = onInsertInlineCanvas,
                     )
                 }
@@ -480,7 +519,8 @@ fun DocumentEditorView(
                 DocumentContentBody(
                     client = client,
                     pageId = pageId,
-                    markdown = markdown,
+                    textFieldValue = textFieldValue,
+                    editorFocusRequester = editorFocusRequester,
                     syncVersion = syncVersion,
                     stylusOnlyMode = stylusOnlyMode,
                     isCompact = isCompact,
@@ -488,7 +528,7 @@ fun DocumentEditorView(
                     centeredMaxWidth = effectiveLayout != DocumentLayoutMode.Split,
                     splitRatio = splitRatio,
                     onSplitRatioChange = onSplitRatioChange,
-                    onMarkdownChange = onMarkdownChange,
+                    onEditorValueChange = ::onEditorValueChange,
                     onInlineStrokePersisted = onInlineStrokePersisted,
                     modifier = Modifier.fillMaxWidth().weight(1f),
                 )
@@ -525,7 +565,8 @@ fun DocumentEditorView(
 private fun DocumentContentBody(
     client: SaltNoteClient,
     pageId: String,
-    markdown: String,
+    textFieldValue: TextFieldValue,
+    editorFocusRequester: FocusRequester,
     syncVersion: Long,
     stylusOnlyMode: Boolean,
     isCompact: Boolean,
@@ -533,7 +574,7 @@ private fun DocumentContentBody(
     centeredMaxWidth: Boolean,
     splitRatio: Float,
     onSplitRatioChange: (Float) -> Unit,
-    onMarkdownChange: (String) -> Unit,
+    onEditorValueChange: (TextFieldValue) -> Unit,
     onInlineStrokePersisted: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -551,8 +592,9 @@ private fun DocumentContentBody(
                 contentAlignment = if (centeredMaxWidth) Alignment.TopCenter else Alignment.TopStart,
             ) {
                 FramelessPaperEditorPane(
-                    markdown = markdown,
-                    onMarkdownChange = onMarkdownChange,
+                    textFieldValue = textFieldValue,
+                    editorFocusRequester = editorFocusRequester,
+                    onValueChange = onEditorValueChange,
                     placeholder = strings.editorPlaceholder,
                     textStyle = editorTextStyle,
                     modifier = (if (centeredMaxWidth) Modifier.widthIn(max = 780.dp) else Modifier)
@@ -569,7 +611,7 @@ private fun DocumentContentBody(
                 DocumentPreviewPane(
                     client = client,
                     pageId = pageId,
-                    markdown = markdown,
+                    markdown = textFieldValue.text,
                     syncVersion = syncVersion,
                     stylusOnlyMode = stylusOnlyMode,
                     readOnlyInlineCanvas = isCompact,
@@ -590,8 +632,9 @@ private fun DocumentContentBody(
                 val totalWidthPx = with(density) { maxWidth.toPx().coerceAtLeast(320f) }
                 Row(modifier = Modifier.fillMaxSize()) {
                     FramelessPaperEditorPane(
-                        markdown = markdown,
-                        onMarkdownChange = onMarkdownChange,
+                        textFieldValue = textFieldValue,
+                        editorFocusRequester = editorFocusRequester,
+                        onValueChange = onEditorValueChange,
                         placeholder = strings.editorPlaceholder,
                         textStyle = editorTextStyle,
                         modifier = Modifier
@@ -631,7 +674,7 @@ private fun DocumentContentBody(
                     DocumentPreviewPane(
                         client = client,
                         pageId = pageId,
-                        markdown = markdown,
+                        markdown = textFieldValue.text,
                         syncVersion = syncVersion,
                         stylusOnlyMode = stylusOnlyMode,
                         readOnlyInlineCanvas = false,
@@ -648,8 +691,9 @@ private fun DocumentContentBody(
 
 @Composable
 private fun FramelessPaperEditorPane(
-    markdown: String,
-    onMarkdownChange: (String) -> Unit,
+    textFieldValue: TextFieldValue,
+    editorFocusRequester: FocusRequester,
+    onValueChange: (TextFieldValue) -> Unit,
     placeholder: String,
     textStyle: androidx.compose.ui.text.TextStyle,
     modifier: Modifier = Modifier,
@@ -666,18 +710,18 @@ private fun FramelessPaperEditorPane(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 18.dp),
         ) {
-            if (markdown.isEmpty()) {
+            if (textFieldValue.text.isEmpty()) {
                 Text(
                     text = placeholder,
                     style = textStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)),
                 )
             }
             BasicTextField(
-                value = markdown,
-                onValueChange = onMarkdownChange,
+                value = textFieldValue,
+                onValueChange = onValueChange,
                 textStyle = textStyle,
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().focusRequester(editorFocusRequester),
             )
         }
     }
@@ -685,14 +729,14 @@ private fun FramelessPaperEditorPane(
 
 @Composable
 private fun MarkdownQuickFormatStrip(
-    onHeading: () -> Unit,
-    onBold: () -> Unit,
-    onList: () -> Unit,
-    onMath: () -> Unit,
-    onCode: () -> Unit,
+    onFormat: (QuickFormatAction) -> Unit,
+    pageMaterials: List<MaterialItemViewDto>,
+    onInsertMaterialLink: (MaterialItemViewDto) -> Unit,
+    onOpenMaterialsTab: () -> Unit,
     onInlineCanvas: () -> Unit,
 ) {
     val strings = LocalSaltStrings.current
+    val labels = strings.v05BetaStrings
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -700,11 +744,34 @@ private fun MarkdownQuickFormatStrip(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        QuickFormatChip(icon = Icons.Rounded.Title, label = strings.formatHeading, onClick = onHeading)
-        QuickFormatChip(icon = Icons.Rounded.FormatBold, label = strings.formatBold, onClick = onBold)
-        QuickFormatChip(icon = Icons.AutoMirrored.Rounded.FormatListBulleted, label = strings.formatList, onClick = onList)
-        QuickFormatChip(icon = Icons.Rounded.Functions, label = strings.formatMath, onClick = onMath)
-        QuickFormatChip(icon = Icons.Rounded.Code, label = strings.formatCode, onClick = onCode)
+        val formats = listOf(
+            Triple(Icons.Rounded.Title, strings.formatHeading, QuickFormatAction.Heading),
+            Triple(Icons.Rounded.FormatBold, strings.formatBold, QuickFormatAction.Bold),
+            Triple(Icons.Rounded.FormatItalic, labels.formatItalic, QuickFormatAction.Italic),
+            Triple(Icons.Rounded.FormatStrikethrough, labels.formatStrikethrough, QuickFormatAction.Strikethrough),
+            Triple(Icons.Rounded.Code, labels.formatInlineCode, QuickFormatAction.InlineCode),
+            Triple(Icons.AutoMirrored.Rounded.FormatListBulleted, strings.formatList, QuickFormatAction.BulletList),
+            Triple(Icons.Rounded.Functions, strings.formatMath, QuickFormatAction.DisplayMath),
+            Triple(Icons.Rounded.Code, strings.formatCode, QuickFormatAction.CodeBlock),
+        )
+        formats.forEach { (icon, label, action) -> QuickFormatChip(icon, label) { onFormat(action) } }
+        var showMaterials by remember { mutableStateOf(false) }
+        Box {
+            QuickFormatChip(Icons.Rounded.Link, labels.formatInsertMaterial) {
+                if (pageMaterials.isEmpty()) onOpenMaterialsTab() else showMaterials = true
+            }
+            DropdownMenu(expanded = showMaterials && pageMaterials.isNotEmpty(), onDismissRequest = { showMaterials = false }) {
+                pageMaterials.forEach { item ->
+                    DropdownMenuItem(
+                        text = { Text(item.material.displayTitle()) },
+                        onClick = {
+                            showMaterials = false
+                            onInsertMaterialLink(item)
+                        },
+                    )
+                }
+            }
+        }
         QuickFormatChip(icon = Icons.Rounded.Draw, label = strings.insertInlineCanvas, onClick = onInlineCanvas)
     }
 }
@@ -808,16 +875,35 @@ private fun DocumentOutlineButton(
 
 @Composable
 private fun DocumentSaltHaloButton(
-    onAmberExpand: () -> Unit,
-    onGlacierCards: () -> Unit,
-    onEmeraldTutor: () -> Unit,
+    payload: TextHaloPayload,
+    onTrigger: (presetId: String, selectedText: String, anchorOffset: Int) -> Unit,
 ) {
     val strings = LocalSaltStrings.current
     val extColors = SaltTheme.colors
     var expanded by remember { mutableStateOf(false) }
+    var menuPayload by remember { mutableStateOf(payload) }
+    var pressedPayload by remember { mutableStateOf<TextHaloPayload?>(null) }
+    val latestPayload by rememberUpdatedState(payload)
     Box {
         SaltCompactSurface(
-            onClick = { expanded = true },
+            modifier = Modifier.pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    // Pressing outside the editor can collapse its selection before onClick runs.
+                    pressedPayload = latestPayload
+                    try {
+                        do {
+                            val event = awaitPointerEvent(PointerEventPass.Final)
+                        } while (event.changes.any { it.pressed })
+                    } finally {
+                        pressedPayload = null
+                    }
+                }
+            },
+            onClick = {
+                menuPayload = pressedPayload ?: latestPayload
+                expanded = true
+            },
             shape = RoundedCornerShape(50),
             color = extColors.haloAmberSoft,
             border = BorderStroke(1.dp, extColors.haloAmber.copy(alpha = 0.65f)),
@@ -845,30 +931,34 @@ private fun DocumentSaltHaloButton(
             expanded = expanded,
             onDismissRequest = { expanded = false },
         ) {
-            DropdownMenuItem(
-                text = { Text(strings.amberExpandChip) },
-                leadingIcon = { Box(Modifier.size(10.dp).clip(CircleShape).background(extColors.haloAmber)) },
-                onClick = {
-                    expanded = false
-                    onAmberExpand()
-                },
+            val labels = strings.v05BetaStrings
+            val hint = if (menuPayload.hasExplicitSelection) {
+                val count = labels.haloSelectionCharacterCount.replace("%d", menuPayload.selectedText.length.toString())
+                "${labels.haloUsingSelectionPrefix} ($count)"
+            } else {
+                labels.haloUsingContextFallback
+            }
+            Text(
+                text = hint,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            DropdownMenuItem(
-                text = { Text(strings.glacierCardChip) },
-                leadingIcon = { Box(Modifier.size(10.dp).clip(CircleShape).background(extColors.haloGlacier)) },
-                onClick = {
-                    expanded = false
-                    onGlacierCards()
-                },
+            val presets = listOf(
+                Triple("builtin.amber_expand", strings.amberExpandChip, extColors.haloAmber),
+                Triple("builtin.glacier_card", strings.glacierCardChip, extColors.haloGlacier),
+                Triple("builtin.emerald_tutor", strings.socraticTutorChip, extColors.haloEmerald),
             )
-            DropdownMenuItem(
-                text = { Text(strings.socraticTutorChip) },
-                leadingIcon = { Box(Modifier.size(10.dp).clip(CircleShape).background(extColors.haloEmerald)) },
-                onClick = {
-                    expanded = false
-                    onEmeraldTutor()
-                },
-            )
+            presets.forEach { (presetId, label, color) ->
+                DropdownMenuItem(
+                    text = { Text(label) },
+                    leadingIcon = { Box(Modifier.size(10.dp).clip(CircleShape).background(color)) },
+                    onClick = {
+                        expanded = false
+                        onTrigger(presetId, menuPayload.selectedText, menuPayload.anchorOffset)
+                    },
+                )
+            }
         }
     }
 }

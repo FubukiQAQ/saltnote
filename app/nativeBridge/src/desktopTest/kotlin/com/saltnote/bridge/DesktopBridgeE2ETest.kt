@@ -4,6 +4,13 @@ import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
@@ -13,6 +20,9 @@ import uniffi.saltnote_ffi.FfiException
 import java.io.File
 import java.net.InetSocketAddress
 import java.nio.file.Files
+import java.security.MessageDigest
+import java.util.HexFormat
+import java.util.concurrent.LinkedBlockingQueue
 
 class DesktopBridgeE2ETest {
 
@@ -285,6 +295,161 @@ class DesktopBridgeE2ETest {
         } finally {
             server.stop(0)
             tempVault.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun materialsDualModeLifecycleAndStrictSelectionTextHalo(): Unit = runBlocking {
+        val directory = Files.createTempDirectory("saltnote_kt_v05_beta_").toFile()
+        val vault = directory.resolve("vault")
+        val secrets = InMemorySecretVault()
+        fun open() = openSaltNoteClient(vault.absolutePath, "Kotlin-v05-Beta-Test", secrets)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        try {
+            val client = open()
+            val mainParagraph = "MainDocumentOnlyParagraph"
+            val heading = "# UnselectedHeading"
+            val priorParagraph = "EarlierUnselectedParagraph"
+            val selectedText = "The selected reaction"
+            val nearbyParagraph = "NearbyAnchorContext"
+            val docBody = "$heading\n\n$priorParagraph\n\n$selectedText\n\n$nearbyParagraph"
+            val page = client.createPage("Materials lifecycle", "study", false, emptyList(), "# Main\n\n$mainParagraph")
+            val doc = client.createPageDocument(page.pageId, "Lab notes", docBody)
+
+            val slides = directory.resolve("lecture.pptx").apply { writeText("Example slides") }
+            val handout = directory.resolve("handout.pdf").apply { writeText("%PDF-1.7\nExample handout") }
+            val linked = client.addPageMaterialLocalLink(
+                pageId = page.pageId,
+                fileName = slides.name,
+                fileExt = slides.extension,
+                fileSizeBytes = slides.length(),
+                localUriOrPath = slides.absolutePath,
+                note = "Lecture notes",
+            )
+            assertTrue(client.flushDeltas() > 0)
+            val retainedLink = client.addPageMaterialLocalLink(
+                pageId = page.pageId,
+                title = "Local reference",
+                fileName = slides.name,
+                fileExt = slides.extension,
+                fileSizeBytes = slides.length(),
+                localUriOrPath = slides.absolutePath,
+            )
+            assertEquals("local_link", linked.storageMode)
+            assertEquals(slides.absolutePath, client.listPageMaterials(page.pageId).first().localUriOrPath)
+            val bindings = Json.parseToJsonElement(vault.resolve(".saltnote/local/material_links.json").readText()).jsonObject
+            assertEquals(slides.absolutePath, bindings.getValue(linked.materialId).jsonObject
+                .getValue("local_uri_or_path").jsonPrimitive.content)
+
+            assertTrue(client.flushDeltas() > 0)
+            val snapshot = client.getPageSnapshot(page.pageId)
+            assertEquals(setOf(linked.materialId, retainedLink.materialId), snapshot.materials.map { it.materialId }.toSet())
+            assertFalse(Json.encodeToString(snapshot).contains(Json.encodeToString(slides.absolutePath).trim('"')))
+            val deltas = vault.resolve(".saltnote/sync/deltas").walkTopDown()
+                .filter { it.isFile && it.extension == "delta" }
+                .map { Json.parseToJsonElement(it.readText()).jsonObject }
+                .filter { it.getValue("page_id").jsonPrimitive.content == page.pageId }
+                .toList()
+            // The first packet carries the Loro snapshot, and the next carries incremental updates.
+            assertEquals(2, deltas.size)
+            deltas.forEach { delta ->
+                val payload = delta.getValue("loro_bytes").jsonArray.map { it.jsonPrimitive.int.toByte() }.toByteArray()
+                assertFalse(payload.decodeToString().contains(slides.absolutePath), "Local path leaked into Loro data")
+            }
+
+            val imported = client.importPageMaterialFile(page.pageId, handout.absolutePath)
+            val converted = client.convertMaterialToVaultAsset(page.pageId, linked.materialId, slides.absolutePath)
+            assertEquals(linked.materialId, converted.materialId)
+            assertEquals(linked.note, converted.note)
+            listOf(imported to handout, converted to slides).forEach { (material, source) ->
+                val bytes = source.readBytes()
+                val hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+                val path = requireNotNull(material.assetRelPath)
+                assertEquals("vault_asset", material.storageMode)
+                assertEquals(hash, material.assetHash)
+                assertEquals("assets/${hash.take(2)}/${hash.take(16)}.${source.extension}", path)
+                assertArrayEquals(bytes, vault.resolve(path).readBytes())
+            }
+
+            val updated = client.updatePageMaterial(page.pageId, converted.materialId, "Lecture slides", "Read chapter 3")
+            assertEquals("Lecture slides", updated.title)
+            assertEquals("Read chapter 3", updated.note)
+            listOf(client.listPageMaterials(page.pageId), client.listAllMaterials()).forEach { views ->
+                assertEquals(3, views.size)
+                val view = views.single { it.material.materialId == updated.materialId }
+                assertEquals(updated, view.material)
+                assertTrue(view.vaultAssetReady)
+                assertEquals(slides.absolutePath, view.localUriOrPath)
+                assertEquals(null, views.single { it.material.materialId == imported.materialId }.localUriOrPath)
+            }
+
+            client.deletePageMaterial(page.pageId, imported.materialId)
+            val remainingIds = setOf(updated.materialId, retainedLink.materialId)
+            assertEquals(remainingIds, client.listAllMaterials().map { it.material.materialId }.toSet())
+            assertTrue(client.flushDeltas() > 0)
+            val reopened = open()
+            assertEquals(remainingIds, reopened.listAllMaterials().map { it.material.materialId }.toSet())
+            val reopenedViews = reopened.listPageMaterials(page.pageId).associateBy { it.material.materialId }
+            assertEquals(remainingIds, reopenedViews.keys)
+            assertEquals(updated, reopenedViews.getValue(updated.materialId).material)
+            assertTrue(reopenedViews.getValue(updated.materialId).vaultAssetReady)
+            assertEquals(slides.absolutePath, reopenedViews.getValue(updated.materialId).localUriOrPath)
+            assertEquals(retainedLink, reopenedViews.getValue(retainedLink.materialId).material)
+            assertEquals(slides.absolutePath, reopenedViews.getValue(retainedLink.materialId).localUriOrPath)
+
+            val requests = LinkedBlockingQueue<String>()
+            server.createContext("/v1/chat/completions") { exchange ->
+                requests.add(exchange.requestBody.bufferedReader(Charsets.UTF_8).use { it.readText() })
+                val response = "data: {\"choices\":[{\"delta\":{\"content\":\"Try an example.\"}}]}\n\ndata: [DONE]\n\n"
+                val bytes = response.toByteArray()
+                exchange.responseHeaders.set("Content-Type", "text/event-stream")
+                exchange.sendResponseHeaders(200, bytes.size.toLong())
+                exchange.responseBody.use { it.write(bytes) }
+            }
+            server.start()
+            val router = reopened.getRouterConfig()
+            val provider = ProviderConfigDto(
+                "test-loopback", "Test loopback", "open_ai_compatible",
+                "http://127.0.0.1:${server.address.port}/v1", "test-model", "",
+            )
+            reopened.saveRouterConfig(router.copy(providers = router.providers + provider, vaultGroundingEnabled = false))
+
+            suspend fun requestTextHalo(selection: String, anchorOffset: Int): String {
+                val complete = CompletableDeferred<Unit>()
+                reopened.triggerTextHaloInDoc(
+                    pageId = page.pageId,
+                    docId = doc.docId,
+                    presetId = "builtin.amber_expand",
+                    anchorOffset = anchorOffset,
+                    selectedText = selection,
+                    providerId = provider.id,
+                    listener = object : HaloStreamListener {
+                        override fun onDelta(chunk: String) = Unit
+                        override fun onComplete(fullMarkdown: String, halo: HaloAnnotationDto?) {
+                            complete.complete(Unit)
+                        }
+
+                        override fun onError(code: String, message: String) {
+                            complete.completeExceptionally(AssertionError("$code $message"))
+                        }
+                    },
+                )
+                withTimeout(5_000) { complete.await() }
+                return Json.parseToJsonElement(requests.remove()).jsonObject.getValue("messages").jsonArray
+                    .joinToString("\n") { it.jsonObject.getValue("content").jsonPrimitive.content }
+            }
+
+            val selectedRequest = requestTextHalo(selectedText, docBody.indexOf(selectedText))
+            assertTrue(selectedRequest.contains(selectedText))
+            listOf(heading.removePrefix("# "), priorParagraph, nearbyParagraph, mainParagraph).forEach {
+                assertFalse(selectedRequest.contains(it), "Unexpected document context: $it")
+            }
+            val contextRequest = requestTextHalo("", docBody.indexOf(nearbyParagraph) + 5)
+            assertTrue(contextRequest.contains(nearbyParagraph))
+            assertFalse(contextRequest.contains(mainParagraph))
+        } finally {
+            server.stop(0)
+            directory.deleteRecursively()
         }
     }
 

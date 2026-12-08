@@ -88,6 +88,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.saltnote.ui.components.LocalInboxFallbackResolver
 import com.saltnote.ui.components.LocalOnOpenImageLightbox
+import com.saltnote.ui.components.LocalOnOpenMaterial
 import com.saltnote.ui.components.LocalSyncVersion
 import com.saltnote.ui.components.LocalVaultPath
 import com.saltnote.ui.components.SaltCommandPaletteDialog
@@ -136,6 +137,7 @@ fun SaltNoteApp(state: SaltAppState) {
         LocalSyncVersion provides state.syncUiVersion,
         LocalInboxFallbackResolver provides { rel -> state.findInboxThumbFallback(rel) },
         LocalOnOpenImageLightbox provides { rel, cap -> state.lightboxImageRequest = rel to cap },
+        LocalOnOpenMaterial provides state::openMaterialById,
     ) {
         SaltNoteTheme(darkTheme = state.darkTheme) {
             val snackbarHostState = remember { SnackbarHostState() }
@@ -199,11 +201,11 @@ fun SaltNoteApp(state: SaltAppState) {
                             }
                             primaryMod && keyEvent.key == Key.E -> {
                                 state.selectedTab = NavTab.Notes
-                                state.editorMode = if (state.editorMode == EditorViewMode.Canvas) {
+                                state.selectEditorMode(if (state.editorMode == EditorViewMode.Canvas) {
                                     EditorViewMode.Document
                                 } else {
                                     EditorViewMode.Canvas
-                                }
+                                })
                                 true
                             }
                             keyEvent.key == Key.Escape -> {
@@ -439,7 +441,7 @@ fun SaltNoteApp(state: SaltAppState) {
                                     )
                                     NavTab.Review -> FsrsReviewScreen(state = state, isCompact = false)
                                     NavTab.Sync -> SyncScreen(state = state)
-                                    NavTab.Settings -> SettingsScreen(state = state)
+                                    NavTab.Settings -> SettingsScreen(state = state, isCompact = false)
                                 }
                             }
                         }
@@ -692,7 +694,7 @@ fun SaltNoteApp(state: SaltAppState) {
                         title = strings.settingsTitle,
                         onDismiss = { state.showCompactSettingsModal = false },
                     ) {
-                        SettingsScreen(state = state)
+                        SettingsScreen(state = state, isCompact = true)
                     }
                 }
 

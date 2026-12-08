@@ -1,9 +1,11 @@
 package com.saltnote.ui.platform
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -25,9 +27,11 @@ import android.media.MediaRecorder
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.SystemClock
+import android.provider.OpenableColumns
 import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.SurfaceHolder
@@ -85,6 +89,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.input.motionprediction.MotionEventPredictor
 import androidx.lifecycle.LifecycleOwner
 import com.google.zxing.BarcodeFormat
@@ -93,9 +98,11 @@ import com.google.zxing.DecodeHintType
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
+import com.saltnote.bridge.MaterialItemViewDto
 import com.saltnote.bridge.StrokeSample
 import com.saltnote.ui.components.SaltFilterChip
 import com.saltnote.ui.components.StrokeGeometry
+import com.saltnote.ui.i18n.SaltStrings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -116,6 +123,7 @@ object AndroidPlatformContext {
     var cameraPermissionBridge: (((Boolean) -> Unit) -> Unit)? = null
     var micPermissionBridge: (((Boolean) -> Unit) -> Unit)? = null
     var folderTreePickerBridge: (((android.net.Uri?) -> Unit) -> Unit)? = null
+    var materialFilePickerBridge: (((android.net.Uri?) -> Unit) -> Unit)? = null
     private var multicastLock: WifiManager.MulticastLock? = null
 
     fun isInitialized(): Boolean = ::appContext.isInitialized
@@ -204,9 +212,171 @@ private fun resolveSafeVaultFile(vaultPath: String, relPath: String): File? {
     return runCatching {
         val root = File(vaultPath).canonicalFile
         val target = File(root, cleanRel).canonicalFile
-        if (target.path.startsWith(root.path)) target else null
+        target.takeIf { it != root && it.toPath().startsWith(root.toPath()) }
     }.getOrNull()
 }
+
+actual fun pickMaterialFile(
+    strings: SaltStrings,
+    onPicked: (PickedMaterialFile) -> Unit,
+    onError: (String) -> Unit,
+) {
+    val bridge = AndroidPlatformContext.materialFilePickerBridge
+    if (bridge == null || !AndroidPlatformContext.isInitialized()) {
+        onError(strings.v05BetaStrings.materialOpenFailedPrefix)
+        return
+    }
+    runCatching {
+        bridge { uri ->
+            if (uri != null) {
+                val resolver = AndroidPlatformContext.appContext.contentResolver
+                runCatching { resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                runCatching {
+                    val (name, size) = resolver.query(
+                        uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null,
+                    )?.use { cursor ->
+                        if (!cursor.moveToFirst()) return@use null
+                        val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+                        val name = if (nameIndex >= 0) cursor.getString(nameIndex) else null
+                        val size = if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) cursor.getLong(sizeIndex) else 0L
+                        name to size
+                    } ?: (null to 0L)
+                    val displayName = name?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment.orEmpty().substringAfterLast('/')
+                    val mime = resolver.getType(uri)
+                    val ext = displayName.substringAfterLast('.', "").lowercase().ifBlank {
+                        mime?.let { android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }.orEmpty()
+                    }
+                    PickedMaterialFile(
+                        displayName.ifBlank { strings.v05BetaStrings.modeMaterials },
+                        ext,
+                        mime ?: materialMimeType(ext),
+                        size.coerceAtLeast(0L),
+                        uri.toString(),
+                    )
+                }.onSuccess(onPicked).onFailure { onError(strings.v05BetaStrings.materialFileMissingHint) }
+            }
+        }
+    }.onFailure { onError(strings.v05BetaStrings.materialOpenFailedPrefix) }
+}
+
+actual fun stageMaterialSourceFile(localUriOrPath: String, fileExt: String): Pair<String, Boolean>? {
+    if (!AndroidPlatformContext.isInitialized()) return null
+    val ctx = AndroidPlatformContext.appContext
+    val uri = Uri.parse(localUriOrPath)
+    if (uri.scheme != "content") {
+        return localMaterialFile(uri, localUriOrPath)?.takeIf { it.isFile }?.let { it.absolutePath to false }
+    }
+    val safeExt = fileExt.lowercase().filter { it in 'a'..'z' || it in '0'..'9' }.take(16).ifEmpty { "bin" }
+    val temp = File(ctx.cacheDir, "material_import_${System.nanoTime()}.$safeExt")
+    return runCatching {
+        ctx.contentResolver.openInputStream(uri)?.use { input ->
+            temp.outputStream().use { output ->
+                val buffer = ByteArray(64 * 1024)
+                var total = 0L
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    total += count
+                    if (total > MAX_VAULT_MATERIAL_BYTES) throw MaterialFileTooLargeException()
+                    output.write(buffer, 0, count)
+                }
+            }
+            temp.absolutePath to true
+        }
+    }.getOrElse { error ->
+        temp.delete()
+        if (error is MaterialFileTooLargeException) throw error
+        null
+    }
+}
+
+internal actual fun deleteStagedMaterialFile(localPath: String) {
+    File(localPath).delete()
+}
+
+private fun localMaterialFile(uri: Uri, rawPath: String): File? = when (uri.scheme) {
+    null -> File(rawPath)
+    "file" -> uri.path?.let(::File)
+    else -> null
+}
+
+private fun cacheMaterialForViewing(ctx: Context, source: File, item: MaterialItemViewDto): Uri {
+    val sourceName = item.material.fileName.substringAfterLast('/').substringAfterLast('\\')
+    val safeName = sourceName.replace(Regex("[\\p{Cntrl}]"), "_").takeUnless { it.isBlank() || it == "." || it == ".." }
+        ?: source.name
+    val extension = item.material.fileExt.ifBlank { source.extension }
+        .filter { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }.take(16)
+    val fileName = if (safeName.substringAfterLast('.', "").isEmpty() && extension.isNotEmpty()) {
+        "${safeName.trimEnd('.')}.$extension"
+    } else {
+        safeName
+    }
+    val safeId = item.material.materialId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+    val directory = File(ctx.cacheDir, "material_open/$safeId").apply { mkdirs() }
+    val cached = File(directory, fileName)
+    if (source.canonicalFile != cached.canonicalFile) {
+        val temp = File.createTempFile("material_", ".tmp", directory)
+        try {
+            source.copyTo(temp, overwrite = true)
+            check(temp.renameTo(cached))
+        } finally {
+            temp.delete()
+        }
+    }
+    return FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", cached)
+}
+
+actual fun openMaterialExternally(
+    vaultPath: String,
+    material: MaterialItemViewDto,
+    strings: SaltStrings,
+    onError: (String) -> Unit,
+) {
+    if (!AndroidPlatformContext.isInitialized()) {
+        onError(strings.v05BetaStrings.materialOpenFailedPrefix)
+        return
+    }
+    val ctx = AndroidPlatformContext.appContext
+    val item = material.material
+    try {
+        val uri = if (item.storageMode == VAULT_MATERIAL_STORAGE) {
+            item.assetRelPath?.let { resolveSafeVaultFile(vaultPath, it) }?.takeIf { it.isFile }
+                ?.let { cacheMaterialForViewing(ctx, it, material) }
+        } else {
+            material.localUriOrPath?.takeIf { it.isNotBlank() }?.let { rawPath ->
+                val localUri = Uri.parse(rawPath)
+                if (localUri.scheme == "content") {
+                    ctx.contentResolver.openInputStream(localUri)?.use { localUri }
+                } else {
+                    localMaterialFile(localUri, rawPath)?.takeIf { it.isFile }
+                        ?.let { cacheMaterialForViewing(ctx, it, material) }
+                }
+            }
+        }
+        if (uri == null) {
+            onError(materialMissingMessage(material, strings))
+            return
+        }
+        val mime = item.mimeType.takeUnless { it.isBlank() || it == "application/octet-stream" }
+            ?: android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(item.fileExt)
+            ?: materialMimeType(item.fileExt)
+        ctx.startActivity(
+            Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+    } catch (_: ActivityNotFoundException) {
+        onError(strings.v05BetaStrings.materialOpenFailedPrefix)
+    } catch (_: SecurityException) {
+        onError(materialMissingMessage(material, strings))
+    } catch (_: java.io.FileNotFoundException) {
+        onError(materialMissingMessage(material, strings))
+    } catch (_: Exception) {
+        onError(strings.v05BetaStrings.materialOpenFailedPrefix)
+    }
+}
+
+actual fun revealMaterialInFolder(vaultPath: String, material: MaterialItemViewDto, onError: (String) -> Unit) = Unit
 
 actual fun loadImageBitmapFromVault(vaultPath: String, relPath: String): ImageBitmap? {
     val file = resolveSafeVaultFile(vaultPath, relPath) ?: return null

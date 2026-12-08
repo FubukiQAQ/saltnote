@@ -4,7 +4,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import com.saltnote.bridge.MaterialItemViewDto
 import com.saltnote.bridge.StrokeSample
+import com.saltnote.ui.i18n.SaltStrings
 
 expect fun defaultVaultDirectory(): String
 expect fun defaultDeviceName(): String
@@ -14,6 +16,69 @@ expect fun saveLastVaultDirectory(path: String)
 expect fun loadImageBitmapFromVault(vaultPath: String, relPath: String): ImageBitmap?
 expect fun readVaultAssetBytes(vaultPath: String, relPath: String): ByteArray?
 expect fun pickLocalImageBytes(): ByteArray?
+
+data class PickedMaterialFile(
+    val displayName: String,
+    val fileExt: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val localUriOrPath: String,
+)
+
+expect fun pickMaterialFile(strings: SaltStrings, onPicked: (PickedMaterialFile) -> Unit, onError: (String) -> Unit)
+expect fun stageMaterialSourceFile(localUriOrPath: String, fileExt: String): Pair<String, Boolean>?
+expect fun openMaterialExternally(
+    vaultPath: String,
+    material: MaterialItemViewDto,
+    strings: SaltStrings,
+    onError: (String) -> Unit,
+)
+expect fun revealMaterialInFolder(vaultPath: String, material: MaterialItemViewDto, onError: (String) -> Unit)
+internal expect fun deleteStagedMaterialFile(localPath: String)
+
+internal const val MAX_VAULT_MATERIAL_BYTES = 100L * 1024 * 1024
+internal const val LOCAL_MATERIAL_STORAGE = "local_link"
+internal const val VAULT_MATERIAL_STORAGE = "vault_asset"
+internal class MaterialFileTooLargeException : Exception()
+
+internal fun materialMimeType(fileExt: String): String = when (fileExt.lowercase()) {
+    "pdf" -> "application/pdf"
+    "ppt" -> "application/vnd.ms-powerpoint"
+    "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    "doc" -> "application/msword"
+    "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    "xls" -> "application/vnd.ms-excel"
+    "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    "odp" -> "application/vnd.oasis.opendocument.presentation"
+    "odt" -> "application/vnd.oasis.opendocument.text"
+    "ods" -> "application/vnd.oasis.opendocument.spreadsheet"
+    "csv" -> "text/csv"
+    "rtf" -> "application/rtf"
+    "txt" -> "text/plain"
+    "md" -> "text/markdown"
+    "json" -> "application/json"
+    "zip" -> "application/zip"
+    "png" -> "image/png"
+    "jpg", "jpeg" -> "image/jpeg"
+    "webp" -> "image/webp"
+    "gif" -> "image/gif"
+    "svg" -> "image/svg+xml"
+    "ogg", "opus" -> "audio/ogg"
+    "mp3" -> "audio/mpeg"
+    "wav" -> "audio/wav"
+    "m4a" -> "audio/mp4"
+    else -> "application/octet-stream"
+}
+
+internal fun materialMissingMessage(material: MaterialItemViewDto, strings: SaltStrings): String {
+    val labels = strings.v05BetaStrings
+    return if (material.material.storageMode == LOCAL_MATERIAL_STORAGE && material.material.sourceDeviceName.isNotBlank()) {
+        "${labels.materialFileMissingHint} ${labels.materialOnlyOnDevicePrefix} · ${material.material.sourceDeviceName}"
+    } else {
+        labels.materialFileMissingHint
+    }
+}
+
 expect fun pickVaultDirectory(
     initialPath: String,
     strings: com.saltnote.ui.i18n.SaltStrings,

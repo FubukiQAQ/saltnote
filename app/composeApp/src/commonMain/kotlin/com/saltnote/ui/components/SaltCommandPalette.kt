@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Draw
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Search
@@ -62,6 +63,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -107,19 +109,25 @@ fun SaltCommandPaletteDialog(
     onDismiss: () -> Unit,
 ) {
     val strings = LocalSaltStrings.current
+    val labels = strings.v05BetaStrings
     var query by remember { mutableStateOf("") }
     var selectedIndex by remember { mutableStateOf(0) }
     val focusRequester = remember { FocusRequester() }
 
-    val baseActions = remember(strings, state.pages.toList(), state.editorMode, state.dueCards.size) {
+    val pages = state.pages.toList()
+    val materials = state.allMaterials.toList()
+    val dueCount = state.dueCards.size
+    val baseActions = remember(strings, pages, materials, dueCount) {
         buildList {
             add(CommandPaletteAction("action:new_note", strings.cmdNewNote, strings.navNotes, "Ctrl+N"))
             add(CommandPaletteAction("action:toggle_theme", strings.cmdToggleDarkTheme, strings.settingsTitle))
             add(CommandPaletteAction("action:toggle_mode", strings.cmdSwitchCanvasDoc, strings.navNotes, "Ctrl+E"))
+            add(CommandPaletteAction("action:open_materials", labels.cmdOpenMaterials, strings.navNotes))
+            add(CommandPaletteAction("action:add_material", labels.cmdAddMaterial, labels.modeMaterials))
             add(CommandPaletteAction("action:toggle_nav", strings.toggleSidebarDesc, strings.navHome, "Ctrl+B"))
             add(CommandPaletteAction("action:toggle_sidebar", strings.cmdToggleSidebar, strings.navNotes, "Ctrl+\\"))
             add(CommandPaletteAction("action:toggle_tray", strings.cmdToggleSaltTray, strings.saltTrayTitle, "Ctrl+Shift+I"))
-            add(CommandPaletteAction("action:start_review", strings.cmdStartMicroReview, "${state.dueCards.size} ${strings.todayPulseDue}", "Ctrl+3"))
+            add(CommandPaletteAction("action:start_review", strings.cmdStartMicroReview, "$dueCount ${strings.todayPulseDue}", "Ctrl+3"))
             addAll(learningCommandPaletteItems(strings))
             add(CommandPaletteAction("action:sync_now", strings.cmdTriggerSync, strings.syncTitle))
             add(CommandPaletteAction("nav:home", strings.navHome, "", "Ctrl+1"))
@@ -129,7 +137,7 @@ fun SaltCommandPaletteDialog(
             add(CommandPaletteAction("nav:settings", strings.navSettings))
             add(CommandPaletteAction("action:shortcuts", strings.cmdShortcutsTitle, "", "Ctrl+/"))
 
-            state.pages.forEach { page ->
+            pages.forEach { page ->
                 val title = page.meta.title.ifBlank {
                     if (page.meta.mode == "journal") strings.journalCanvas else strings.studyNote
                 }
@@ -144,6 +152,16 @@ fun SaltCommandPaletteDialog(
                         title = title,
                         subtitle = sub,
                         isNote = true,
+                    ),
+                )
+            }
+            materials.forEach { item ->
+                val material = item.material
+                add(
+                    CommandPaletteAction(
+                        id = "material:${material.materialId}",
+                        title = material.displayTitle(),
+                        subtitle = listOf(item.pageTitle, material.fileName).filter { it.isNotBlank() }.joinToString(" · "),
                     ),
                 )
             }
@@ -171,11 +189,21 @@ fun SaltCommandPaletteDialog(
             action.id == "action:toggle_theme" -> state.darkTheme = !state.darkTheme
             action.id == "action:toggle_mode" -> {
                 state.selectedTab = NavTab.Notes
-                state.editorMode = if (state.editorMode == EditorViewMode.Canvas) {
+                state.selectEditorMode(if (state.editorMode == EditorViewMode.Canvas) {
                     EditorViewMode.Document
                 } else {
                     EditorViewMode.Canvas
-                }
+                })
+            }
+            action.id == "action:open_materials" -> {
+                state.selectedTab = NavTab.Notes
+                state.selectEditorMode(EditorViewMode.Materials)
+            }
+            action.id == "action:add_material" -> {
+                state.selectedTab = NavTab.Notes
+                state.selectEditorMode(EditorViewMode.Materials)
+                if (state.activePage == null) state.notifyMessage(strings.recentNotesEmpty)
+                else state.addMaterialToActivePage()
             }
             action.id == "action:toggle_nav" -> {
                 state.isNavRailCollapsed = !state.isNavRailCollapsed
@@ -197,10 +225,15 @@ fun SaltCommandPaletteDialog(
                     state.notifyMessage(strings.recentNotesEmpty)
                 } else {
                     state.selectedTab = NavTab.Notes
-                    if (state.editorMode == EditorViewMode.Canvas) {
-                        state.selectTool("halo_emerald")
-                    } else {
-                        state.triggerTextHalo("builtin.emerald_tutor", state.editableBody.takeLast(320))
+                    when (state.editorMode) {
+                        EditorViewMode.Canvas -> state.selectTool("halo_emerald")
+                        EditorViewMode.Document, EditorViewMode.Materials -> {
+                            state.selectEditorMode(EditorViewMode.Document)
+                            val payload = resolveDocumentTextHaloPayload(
+                                TextFieldValue(state.editableBody, state.activeDocumentSelection),
+                            )
+                            state.triggerTextHalo("builtin.emerald_tutor", payload.selectedText, payload.anchorOffset)
+                        }
                     }
                 }
             }
@@ -224,6 +257,7 @@ fun SaltCommandPaletteDialog(
             action.id == "nav:hub" -> state.selectedTab = NavTab.Hub
             action.id == "nav:sync" -> state.selectedTab = NavTab.Sync
             action.id == "nav:settings" -> state.selectedTab = NavTab.Settings
+            action.id.startsWith("material:") -> state.openMaterialById(action.id.removePrefix("material:"))
             action.id.startsWith("note:") -> {
                 val pageId = action.id.removePrefix("note:")
                 state.openPage(pageId = pageId, switchToNotesTab = true)
@@ -395,7 +429,8 @@ fun SaltCommandPaletteDialog(
 
 private fun commandActionIcon(item: CommandPaletteAction): ImageVector = when {
     item.isNote -> Icons.Rounded.Description
-    item.id == "action:new_note" -> Icons.Rounded.Add
+    item.id == "action:new_note" || item.id == "action:add_material" -> Icons.Rounded.Add
+    item.id == "action:open_materials" || item.id.startsWith("material:") -> Icons.Rounded.FolderOpen
     item.id == "action:toggle_theme" -> Icons.Rounded.DarkMode
     item.id == "action:toggle_mode" -> Icons.Rounded.SwapHoriz
     item.id == "action:toggle_sidebar" || item.id == "action:toggle_tray" -> Icons.AutoMirrored.Rounded.ViewSidebar

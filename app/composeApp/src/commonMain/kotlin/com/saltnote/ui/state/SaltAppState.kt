@@ -6,6 +6,8 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import com.saltnote.bridge.CancelHandle
 import com.saltnote.bridge.CanvasSnapshotDto
 import com.saltnote.bridge.EmbeddingSyncReportDto
@@ -32,6 +34,7 @@ import com.saltnote.bridge.LanNodeInfoDto
 import com.saltnote.bridge.LanPeerInfoDto
 import com.saltnote.bridge.LocalSyncPrefsDto
 import com.saltnote.bridge.LocalUiPrefsDto
+import com.saltnote.bridge.MaterialItemViewDto
 import com.saltnote.bridge.MicroSessionPlanDto
 import com.saltnote.bridge.PageSnapshotDto
 import com.saltnote.bridge.PageSummaryDto
@@ -45,25 +48,40 @@ import com.saltnote.bridge.StrokeSample
 import com.saltnote.bridge.SyncReportDto
 import com.saltnote.bridge.WebDavConfigDto
 import com.saltnote.bridge.openSaltNoteClient
+import kotlin.jvm.JvmName
 import kotlin.math.roundToInt
 import com.saltnote.ui.components.LanPairingCodec
+import com.saltnote.ui.components.QuickFormatAction
 import com.saltnote.ui.components.StrokeGeometry
+import com.saltnote.ui.components.applyQuickFormat
+import com.saltnote.ui.components.materialMarkdownLink
 import com.saltnote.ui.i18n.AppLanguage
 import com.saltnote.ui.i18n.SaltStrings
 import com.saltnote.ui.i18n.resolveAiOutputLanguageCode
 import com.saltnote.ui.i18n.resolveAppLanguage
 import com.saltnote.ui.i18n.stringsFor
 import com.saltnote.ui.platform.PlatformAudioPlaybackHandle
+import com.saltnote.ui.platform.LOCAL_MATERIAL_STORAGE
+import com.saltnote.ui.platform.MAX_VAULT_MATERIAL_BYTES
+import com.saltnote.ui.platform.MaterialFileTooLargeException
 import com.saltnote.ui.platform.PlatformNetworkState
 import com.saltnote.ui.platform.RecordedAudioClip
+import com.saltnote.ui.platform.VAULT_MATERIAL_STORAGE
 import com.saltnote.ui.platform.currentNetworkState
+import com.saltnote.ui.platform.deleteStagedMaterialFile
+import com.saltnote.ui.platform.materialMissingMessage
 import com.saltnote.ui.platform.observeNetworkState
+import com.saltnote.ui.platform.openMaterialExternally
+import com.saltnote.ui.platform.pickMaterialFile
 import com.saltnote.ui.platform.playVaultAudio
 import com.saltnote.ui.platform.readVaultAssetBytes
+import com.saltnote.ui.platform.revealMaterialInFolder
 import com.saltnote.ui.platform.saveLastVaultDirectory
 import com.saltnote.ui.platform.setLanMulticastLock
+import com.saltnote.ui.platform.stageMaterialSourceFile
 import com.saltnote.ui.platform.systemLanguageTag
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -71,6 +89,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 enum class NavTab(val label: String) {
@@ -89,9 +109,10 @@ enum class LaunchRoute {
     MicroReview,
 }
 
-enum class EditorViewMode(val label: String) {
-    Canvas("画布模式"),
-    Document("文档模式"),
+enum class EditorViewMode(val label: String, internal val visitKey: String) {
+    Canvas("画布模式", "canvas"),
+    Document("文档模式", "document"),
+    Materials("资料夹", "materials"),
 }
 
 enum class DocumentLayoutMode {
@@ -199,6 +220,9 @@ class SaltAppState(
     private val deviceName: String,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val uiPrefsMutex = Mutex()
+    private var uiPrefsWriteVersion = 0L
+    private var materialsRefreshId = 0L
 
     var client: SaltNoteClient by mutableStateOf(initialClient)
         private set
@@ -261,6 +285,9 @@ class SaltAppState(
     val pages = mutableStateListOf<PageSummaryDto>()
     var activePage by mutableStateOf<PageSnapshotDto?>(null)
     var editableBody by mutableStateOf("")
+    var activeDocumentSelection by mutableStateOf(TextRange.Zero)
+    val pageMaterials = mutableStateListOf<MaterialItemViewDto>()
+    val allMaterials = mutableStateListOf<MaterialItemViewDto>()
     var modeFilter by mutableStateOf<String?>(null)
     var tagFilter by mutableStateOf<String?>(null)
     var searchQuery by mutableStateOf("")
@@ -273,6 +300,18 @@ class SaltAppState(
     var selectedTool by mutableStateOf("pen")
     var selectedImageId by mutableStateOf<String?>(null)
     var uiPrefs by mutableStateOf(LocalUiPrefsDto())
+    @set:JvmName("updateEditorAutoPairDelimitersState")
+    var editorAutoPairDelimiters by mutableStateOf(true)
+        private set
+    @set:JvmName("updateDefaultMaterialStorageModeState")
+    var defaultMaterialStorageMode by mutableStateOf(LOCAL_MATERIAL_STORAGE)
+        private set
+    @set:JvmName("updateDefaultStylusOnlyModeState")
+    var defaultStylusOnlyMode by mutableStateOf(false)
+        private set
+    @set:JvmName("updateDefaultDocumentLayoutState")
+    var defaultDocumentLayout by mutableStateOf("split")
+        private set
     val penPalette = mutableStateListOf<Color>(
         *DEFAULT_PEN_PALETTE_ARGB.map(::argbLongToColor).toTypedArray(),
     )
@@ -453,6 +492,7 @@ class SaltAppState(
     fun onExternalVaultMutated() {
         refreshInboxOnly()
         refreshCardsOnly()
+        refreshMaterials()
         scheduleAutoSync(isCapture = true)
     }
 
@@ -695,7 +735,7 @@ class SaltAppState(
                 syncPrefs = prefs as LocalSyncPrefsDto
                 pairedPeers.clear()
                 pairedPeers.addAll(paired as List<PairedPeerDto>)
-                applyUiPrefs(loadedUiPrefs as LocalUiPrefsDto)
+                applyUiPrefs(loadedUiPrefs as LocalUiPrefsDto, applyEditorDefaults = true)
             }
 
             if (checkOnboarding && isFirstLaunch) {
@@ -719,8 +759,20 @@ class SaltAppState(
         }
     }
 
-    private fun applyUiPrefs(prefs: LocalUiPrefsDto) {
+    private fun applyUiPrefs(prefs: LocalUiPrefsDto, applyEditorDefaults: Boolean = false) {
         uiPrefs = prefs
+        editorAutoPairDelimiters = prefs.editorAutoPairDelimiters
+        defaultMaterialStorageMode = prefs.defaultMaterialStorageMode
+        defaultStylusOnlyMode = prefs.defaultStylusOnlyMode
+        defaultDocumentLayout = prefs.defaultDocumentLayout
+        if (applyEditorDefaults) {
+            stylusOnlyMode = defaultStylusOnlyMode
+            documentLayoutMode = when (defaultDocumentLayout) {
+                "edit_only" -> DocumentLayoutMode.EditOnly
+                "preview_only" -> DocumentLayoutMode.PreviewOnly
+                else -> DocumentLayoutMode.Split
+            }
+        }
         val defaults = DEFAULT_PEN_PALETTE_ARGB.map(::argbLongToColor)
         val mergedPalette = (0 until 5).map { idx ->
             prefs.penPaletteArgb.getOrNull(idx)?.let(::argbLongToColor) ?: defaults[idx]
@@ -777,6 +829,7 @@ class SaltAppState(
         pairedPeers.clear()
         pairedPeers.addAll(third.fourth)
         updateInboxThumbFallbackMap(allInbox)
+        loadMaterials()
         refreshLearningInsights()
         refreshInboxSuggestions(third.second)
     }
@@ -821,6 +874,9 @@ class SaltAppState(
                 stopInboxAudioPlayback()
                 client = newClient
                 activePage = null
+                activeDocumentSelection = TextRange.Zero
+                pageMaterials.clear()
+                allMaterials.clear()
                 activeCanvasId = "main"
                 activeDocId = "main"
                 canvasViewports.clear()
@@ -856,11 +912,15 @@ class SaltAppState(
     fun refreshAll() {
         scope.launch {
             refreshAllSyncSnapshot()
-            val loadedUiPrefs = withContext(Dispatchers.IO) {
-                runCatching { client.getUiPrefs() }.getOrNull()
-            }
-            if (loadedUiPrefs != null) {
-                applyUiPrefs(loadedUiPrefs)
+            val source = client
+            uiPrefsMutex.withLock {
+                val writeVersion = uiPrefsWriteVersion
+                val loadedUiPrefs = withContext(Dispatchers.IO) {
+                    runCatching { source.getUiPrefs() }.getOrNull()
+                }
+                if (source === client && writeVersion == uiPrefsWriteVersion && loadedUiPrefs != null) {
+                    applyUiPrefs(loadedUiPrefs)
+                }
             }
         }
     }
@@ -895,6 +955,7 @@ class SaltAppState(
         val activeDocs = snap.documents.filter { !it.deleted }
         if (activeDocs.none { it.docId == activeDocId }) {
             activeDocId = activeDocs.firstOrNull()?.docId ?: "main"
+            activeDocumentSelection = TextRange.Zero
         }
         if (!pendingBodyDirty) {
             editableBody = activeDocs.firstOrNull { it.docId == activeDocId }?.bodyMarkdown
@@ -944,16 +1005,19 @@ class SaltAppState(
                 initialMode != null -> initialMode
                 targetCanvasId != null -> EditorViewMode.Canvas
                 targetDocId != null -> EditorViewMode.Document
-                priorVisit?.lastMode == "canvas" -> EditorViewMode.Canvas
-                priorVisit?.lastMode == "document" -> EditorViewMode.Document
-                else -> if (snap.meta.mode == "journal") EditorViewMode.Canvas else EditorViewMode.Document
+                else -> EditorViewMode.entries.firstOrNull { it.visitKey == priorVisit?.lastMode }
+                    ?: if (snap.meta.mode == "journal") EditorViewMode.Canvas else EditorViewMode.Document
             }
 
             if (activePage?.meta?.pageId != pageId) {
                 closeCrystalBubble()
                 relatedSparks = emptyList()
             }
+            if (activePage?.meta?.pageId != pageId || activeDocId != nextDocId) {
+                activeDocumentSelection = TextRange.Zero
+            }
             activePage = snap
+            updatePageMaterials()
             refreshRelatedSparksForPage(pageId)
             activeCanvasId = nextCanvasId
             activeDocId = nextDocId
@@ -976,7 +1040,7 @@ class SaltAppState(
             if (recordVisit) {
                 recordVisitInBackground(
                     pageId = pageId,
-                    mode = if (resolvedMode == EditorViewMode.Canvas) "canvas" else "document",
+                    mode = resolvedMode.visitKey,
                     canvasId = nextCanvasId,
                     docId = nextDocId,
                 )
@@ -1008,24 +1072,23 @@ class SaltAppState(
         canvasId: String?,
         docId: String?,
     ) {
-        scope.launch {
-            val updated = withContext(Dispatchers.IO) {
-                runCatching { client.recordPageVisit(pageId, mode, canvasId, docId) }.getOrNull()
-            }
-            if (updated != null) {
-                uiPrefs = updated
-            }
-        }
+        recordRecentVisit { it.recordPageVisit(pageId, mode, canvasId, docId) }
     }
 
     fun recordCardVisit(cardId: String, pageId: String) {
         if (cardId.isBlank() || pageId.isBlank()) return
+        recordRecentVisit { it.recordCardVisit(cardId, pageId) }
+    }
+
+    private fun recordRecentVisit(record: (SaltNoteClient) -> LocalUiPrefsDto) {
+        val source = client
         scope.launch {
-            val updated = withContext(Dispatchers.IO) {
-                runCatching { client.recordCardVisit(cardId, pageId) }.getOrNull()
-            }
-            if (updated != null) {
-                uiPrefs = updated
+            uiPrefsMutex.withLock {
+                if (source !== client) return@withLock
+                val updated = withContext(Dispatchers.IO) { runCatching { record(source) }.getOrNull() }
+                if (source === client && updated != null) {
+                    uiPrefs = uiPrefs.copy(recentPages = updated.recentPages, recentCards = updated.recentCards)
+                }
             }
         }
     }
@@ -1113,16 +1176,52 @@ class SaltAppState(
     }
 
     private fun persistCurrentPalettePrefs() {
-        val nextPrefs = uiPrefs.copy(
+        persistUiPrefs(uiPrefs.copy(
             penPaletteArgb = penPalette.take(5).map(::colorToArgbLong),
             recentCustomColorsArgb = recentCustomColors.take(8).map(::colorToArgbLong),
-        )
+        ))
+    }
+
+    fun setEditorAutoPairDelimiters(enabled: Boolean) {
+        editorAutoPairDelimiters = enabled
+        persistUiPrefs(uiPrefs.copy(editorAutoPairDelimiters = enabled))
+    }
+
+    fun setDefaultMaterialStorageMode(mode: String) {
+        if (mode != LOCAL_MATERIAL_STORAGE && mode != VAULT_MATERIAL_STORAGE) return
+        defaultMaterialStorageMode = mode
+        persistUiPrefs(uiPrefs.copy(defaultMaterialStorageMode = mode))
+    }
+
+    fun setDefaultStylusOnlyMode(enabled: Boolean) {
+        defaultStylusOnlyMode = enabled
+        persistUiPrefs(uiPrefs.copy(defaultStylusOnlyMode = enabled))
+    }
+
+    fun setDefaultDocumentLayout(layout: String) {
+        if (layout != "split" && layout != "edit_only" && layout != "preview_only") return
+        defaultDocumentLayout = layout
+        persistUiPrefs(uiPrefs.copy(defaultDocumentLayout = layout))
+    }
+
+    private fun persistUiPrefs(nextPrefs: LocalUiPrefsDto) {
         uiPrefs = nextPrefs
+        uiPrefsWriteVersion++
+        val source = client
         scope.launch {
-            withContext(Dispatchers.IO) {
-                runCatching { client.saveUiPrefs(nextPrefs) }
+            uiPrefsMutex.withLock {
+                if (source !== client) return@withLock
+                val prefs = uiPrefs
+                withContext(Dispatchers.IO) { runCatching { source.saveUiPrefs(prefs) } }
+                    .onFailure { if (source === client) showToast("${strings.saveFailedPrefix}${it.message.orEmpty()}") }
             }
         }
+    }
+
+    fun selectEditorMode(mode: EditorViewMode) {
+        if (mode == editorMode) return
+        editorMode = mode
+        activePage?.meta?.pageId?.let { recordVisitInBackground(it, mode.visitKey, activeCanvasId, activeDocId) }
     }
 
     // ------------------------------------------------------------------------
@@ -1236,6 +1335,7 @@ class SaltAppState(
             val targetDoc = refreshed.documents.firstOrNull { !it.deleted && it.docId == docId }
                 ?: refreshed.documents.firstOrNull { !it.deleted }
                 ?: return@launch
+            if (activeDocId != targetDoc.docId) activeDocumentSelection = TextRange.Zero
             activeDocId = targetDoc.docId
             editableBody = targetDoc.bodyMarkdown
             editorMode = EditorViewMode.Document
@@ -1257,6 +1357,7 @@ class SaltAppState(
                 }
             }.onSuccess { created ->
                 activeDocId = created.docId
+                activeDocumentSelection = TextRange.Zero
                 editableBody = created.bodyMarkdown
                 editorMode = EditorViewMode.Document
                 reloadCurrentPageInPlace(pid)
@@ -1314,6 +1415,7 @@ class SaltAppState(
                 if (activeDocId == docId) {
                     val next = remaining.first()
                     activeDocId = next.docId
+                    activeDocumentSelection = TextRange.Zero
                     editableBody = next.bodyMarkdown
                 }
                 reloadCurrentPageInPlace(pid)
@@ -1402,6 +1504,8 @@ class SaltAppState(
                         openPage(nextId)
                     } else {
                         activePage = null
+                        activeDocumentSelection = TextRange.Zero
+                        pageMaterials.clear()
                         selectedImageId = null
                         editableBody = ""
                         canvasStrokes.clear()
@@ -1435,6 +1539,7 @@ class SaltAppState(
             }
             activePage = activePage?.copy(meta = activePage!!.meta.copy(title = newTitle))
             refreshPageListOnly()
+            refreshMaterials()
             scheduleAutoSync(isCapture = false)
         }
     }
@@ -1448,6 +1553,7 @@ class SaltAppState(
             }
             activePage = page.copy(meta = page.meta.copy(isPrivate = next))
             refreshPageListOnly()
+            refreshMaterials()
             showToast(if (next) strings.privateSetToast else strings.privateUnsetToast)
             scheduleAutoSync(isCapture = false)
         }
@@ -1487,6 +1593,210 @@ class SaltAppState(
         val inlineId = "inline-${System.currentTimeMillis() % 100000}"
         val block = "\n\n```salt-canvas\n{\"canvas_id\":\"$inlineId\",\"height\":240}\n```\n\n"
         onBodyMarkdownEdited(editableBody + block)
+    }
+
+    fun refreshMaterials() {
+        scope.launch { loadMaterials() }
+    }
+
+    private suspend fun loadMaterials() {
+        val source = client
+        val requestId = ++materialsRefreshId
+        val items = withContext(Dispatchers.IO) {
+            runCatching { source.listAllMaterials() }.getOrNull()
+        } ?: return
+        if (source === client && requestId == materialsRefreshId) {
+            allMaterials.clear()
+            allMaterials.addAll(items)
+            updatePageMaterials()
+            activePage?.let { page ->
+                val materials = pageMaterials.map { it.material }
+                if (page.materials != materials) activePage = page.copy(materials = materials)
+            }
+        }
+    }
+
+    private fun updatePageMaterials() {
+        val pageId = activePage?.meta?.pageId
+        val items = allMaterials.filter { it.material.pageId == pageId }
+            .sortedWith(compareBy({ it.material.sortOrder }, { it.material.materialId }))
+        pageMaterials.clear()
+        pageMaterials.addAll(items)
+    }
+
+    fun addMaterialToActivePage(storageMode: String = defaultMaterialStorageMode) {
+        val pageId = activePage?.meta?.pageId ?: return
+        val source = client
+        val labels = strings.v05BetaStrings
+        val importToVault = storageMode == VAULT_MATERIAL_STORAGE
+        pickMaterialFile(strings, onPicked = { picked ->
+            if (source === client) {
+                mutateMaterial(
+                    successMessage = if (importToVault) labels.materialImportedToast else labels.materialAddedToast,
+                    failureMessage = strings.saveFailedPrefix,
+                ) {
+                    if (importToVault) {
+                        withStagedMaterial(picked.localUriOrPath, picked.fileExt, picked.sizeBytes) { path ->
+                            importPageMaterialFile(pageId, path, fileName = picked.displayName, mimeType = picked.mimeType)
+                        }
+                    } else {
+                        addPageMaterialLocalLink(
+                            pageId = pageId,
+                            title = picked.displayName.substringBeforeLast('.').ifBlank { picked.displayName },
+                            fileName = picked.displayName,
+                            fileExt = picked.fileExt,
+                            mimeType = picked.mimeType,
+                            fileSizeBytes = picked.sizeBytes,
+                            localUriOrPath = picked.localUriOrPath,
+                        )
+                    }
+                }
+            }
+        }, onError = ::showToast)
+    }
+
+    fun convertMaterialToVaultAsset(item: MaterialItemViewDto) {
+        if (item.material.storageMode != LOCAL_MATERIAL_STORAGE) return
+        val path = item.localUriOrPath ?: run {
+            showToast(materialMissingMessage(item, strings))
+            return
+        }
+        val material = item.material
+        mutateMaterial(strings.v05BetaStrings.materialConvertedToast, strings.updateFailedPrefix) {
+            // A relinked file can differ in size from the original. The import checks the current file.
+            withStagedMaterial(path, material.fileExt) { localPath ->
+                convertMaterialToVaultAsset(material.pageId, material.materialId, localPath)
+            }
+        }
+    }
+
+    fun rebindMaterialLocalLink(item: MaterialItemViewDto) {
+        if (item.material.storageMode != LOCAL_MATERIAL_STORAGE) return
+        val source = client
+        pickMaterialFile(strings, onPicked = { picked ->
+            if (source === client) {
+                mutateMaterial(strings.v05BetaStrings.materialRelinkedToast, strings.updateFailedPrefix, sync = false) {
+                    rebindLocalMaterialLink(item.material.materialId, picked.localUriOrPath)
+                }
+            }
+        }, onError = ::showToast)
+    }
+
+    fun updateMaterialMetadata(item: MaterialItemViewDto, title: String, note: String) {
+        val material = item.material
+        mutateMaterial(strings.v05BetaStrings.materialUpdatedToast, strings.updateFailedPrefix) {
+            updatePageMaterial(material.pageId, material.materialId, title, note)
+        }
+    }
+
+    fun deleteMaterial(item: MaterialItemViewDto) {
+        val material = item.material
+        mutateMaterial(strings.v05BetaStrings.materialDeletedToast, strings.deleteFailedPrefix) {
+            deletePageMaterial(material.pageId, material.materialId)
+        }
+    }
+
+    private fun withStagedMaterial(
+        localUriOrPath: String,
+        fileExt: String,
+        sizeBytes: Long = 0L,
+        action: (String) -> Unit,
+    ) {
+        if (sizeBytes > MAX_VAULT_MATERIAL_BYTES) throw MaterialFileTooLargeException()
+        val (path, temporary) = stageMaterialSourceFile(localUriOrPath, fileExt)
+            ?: throw MaterialSourceUnavailableException()
+        try {
+            action(path)
+        } finally {
+            if (temporary) deleteStagedMaterialFile(path)
+        }
+    }
+
+    private class MaterialSourceUnavailableException : Exception()
+
+    private fun mutateMaterial(
+        successMessage: String,
+        failureMessage: String,
+        sync: Boolean = true,
+        action: SaltNoteClient.() -> Unit,
+    ) {
+        val source = client
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { source.action() }
+                if (source !== client) return@launch
+                if (sync) {
+                    refreshPageListOnly()
+                    scheduleAutoSync(isCapture = false)
+                }
+                loadMaterials()
+                if (source === client) showToast(successMessage)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (source !== client) return@launch
+                val message = error.message.orEmpty()
+                val labels = strings.v05BetaStrings
+                showToast(when {
+                    error is MaterialFileTooLargeException || message.contains("100 MiB limit") -> labels.materialFileTooLargeError
+                    error is MaterialSourceUnavailableException -> labels.materialFileMissingHint
+                    else -> failureMessage + message
+                })
+            }
+        }
+    }
+
+    fun openMaterial(item: MaterialItemViewDto) {
+        val source = client
+        val labels = strings
+        scope.launch {
+            val error = withContext(Dispatchers.IO) {
+                var message: String? = null
+                openMaterialExternally(source.vaultPath, item, labels) { message = it }
+                message
+            }
+            if (source === client && error != null) showToast(error)
+        }
+    }
+
+    fun openMaterialById(materialId: String) {
+        val item = allMaterials.firstOrNull { it.material.materialId == materialId }
+        if (item != null) {
+            openMaterial(item)
+        } else {
+            val source = client
+            scope.launch {
+                val refreshed = withContext(Dispatchers.IO) {
+                    runCatching { source.listAllMaterials() }.getOrNull()
+                        ?.firstOrNull { it.material.materialId == materialId }
+                }
+                if (source !== client) return@launch
+                if (refreshed != null) openMaterial(refreshed)
+                else showToast(strings.v05BetaStrings.materialFileMissingHint)
+            }
+        }
+    }
+
+    fun revealMaterial(item: MaterialItemViewDto) {
+        val source = client
+        scope.launch {
+            val failed = withContext(Dispatchers.IO) {
+                var failure = false
+                revealMaterialInFolder(source.vaultPath, item) { failure = true }
+                failure
+            }
+            if (source === client && failed) showToast(strings.v05BetaStrings.materialOpenFailedPrefix)
+        }
+    }
+
+    fun insertMaterialLinkIntoActiveDoc(item: MaterialItemViewDto) {
+        if (activePage == null) return
+        val current = TextFieldValue(editableBody, activeDocumentSelection)
+        val next = applyQuickFormat(current, QuickFormatAction.InsertSnippet(materialMarkdownLink(item.material)))
+        activeDocumentSelection = next.selection
+        onBodyMarkdownEdited(next.text)
+        selectEditorMode(EditorViewMode.Document)
+        showToast(strings.v05BetaStrings.materialLinkInsertedToast)
     }
 
     fun updateSearchQuery(query: String) {
@@ -1795,13 +2105,11 @@ class SaltAppState(
         }
     }
 
-    fun triggerTextHalo(presetId: String, selectedText: String) {
+    fun triggerTextHalo(presetId: String, selectedText: String, anchorOffset: Int = editableBody.length) {
         val pageId = activePage?.meta?.pageId ?: return
         val docId = activeDocId
-        val body = editableBody
-        val excerpt = selectedText.ifBlank { body.takeLast(240) }
         startHaloStream(pageId, newCrystalBubble(presetId), flushBody = true) { source, language, listener ->
-            source.triggerTextHaloInDoc(pageId, docId, presetId, body.length, excerpt, null, language, listener)
+            source.triggerTextHaloInDoc(pageId, docId, presetId, anchorOffset, selectedText, null, language, listener)
         }
     }
 

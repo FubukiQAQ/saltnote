@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Inbox
@@ -95,6 +96,7 @@ import com.saltnote.bridge.PageSummaryDto
 import com.saltnote.ui.components.CompactCanvasPreview
 import com.saltnote.ui.components.DocumentEditorView
 import com.saltnote.ui.components.DualCanvasView
+import com.saltnote.ui.components.PageMaterialsView
 import com.saltnote.ui.components.RelatedSparksStrip
 import com.saltnote.ui.components.SaltAssistChip
 import com.saltnote.ui.components.SaltCompactSurface
@@ -105,6 +107,7 @@ import com.saltnote.ui.components.SaltHaloCrystalOverlay
 import com.saltnote.ui.components.SaltPanelDurationMs
 import com.saltnote.ui.components.SaltSegmentedPill
 import com.saltnote.ui.components.SaltTrayDrawer
+import com.saltnote.ui.components.SidebarAllMaterialsView
 import com.saltnote.ui.components.saltPanelEnter
 import com.saltnote.ui.components.saltPanelExit
 import com.saltnote.ui.i18n.LocalSaltStrings
@@ -123,6 +126,7 @@ fun NotesWorkspaceScreen(
     externalLeftInset: Dp = 0.dp,
 ) {
     val strings = LocalSaltStrings.current
+    val labels = strings.v05BetaStrings
     val isCompact = windowTier == WindowTier.Compact
     val isMedium = windowTier == WindowTier.Medium
     val isWideScreen = !isCompact
@@ -292,10 +296,11 @@ fun NotesWorkspaceScreen(
                     SaltSegmentedPill(
                         options = listOf(
                             EditorViewMode.Canvas to strings.modeCanvas,
-                            EditorViewMode.Document to strings.modeDocument,
+                            EditorViewMode.Document to if (isCompact) labels.modeDocumentCompact else strings.modeDocument,
+                            EditorViewMode.Materials to if (isCompact) labels.modeMaterialsCompact else labels.modeMaterials,
                         ),
                         selected = state.editorMode,
-                        onSelect = { state.editorMode = it },
+                        onSelect = state::selectEditorMode,
                     )
 
                     SaltFloatingPill(
@@ -309,25 +314,27 @@ fun NotesWorkspaceScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            IconButton(
-                                onClick = {
-                                    if (state.editorMode == EditorViewMode.Canvas) {
-                                        state.isCanvasFocusMode = !state.isCanvasFocusMode
-                                    } else {
-                                        state.isDocumentLargeScreenMode = !state.isDocumentLargeScreenMode
-                                    }
-                                },
-                                modifier = Modifier.size(32.dp),
-                            ) {
-                                Icon(
-                                    imageVector = if (state.isImmersiveEditorMode) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
-                                    contentDescription = if (state.editorMode == EditorViewMode.Canvas) {
-                                        strings.focusMode
-                                    } else {
-                                        strings.largeScreenMode
+                            if (state.editorMode != EditorViewMode.Materials) {
+                                IconButton(
+                                    onClick = {
+                                        if (state.editorMode == EditorViewMode.Canvas) {
+                                            state.isCanvasFocusMode = !state.isCanvasFocusMode
+                                        } else {
+                                            state.isDocumentLargeScreenMode = !state.isDocumentLargeScreenMode
+                                        }
                                     },
-                                    modifier = Modifier.size(18.dp),
-                                )
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (state.isImmersiveEditorMode) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                                        contentDescription = if (state.editorMode == EditorViewMode.Canvas) {
+                                            strings.focusMode
+                                        } else {
+                                            strings.largeScreenMode
+                                        },
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
                             }
 
                             if (isWideScreen) {
@@ -661,7 +668,9 @@ fun NotesWorkspaceScreen(
                     )
 
                     Box(modifier = Modifier.fillMaxSize()) {
-                        if (active != null) {
+                        if (active != null && state.editorMode == EditorViewMode.Materials) {
+                            PageMaterialsView(state, windowTier)
+                        } else if (active != null) {
                             DocumentEditorView(
                                 client = state.client,
                                 pageId = active.meta.pageId,
@@ -671,8 +680,14 @@ fun NotesWorkspaceScreen(
                                 onToggleStylusOnly = { state.stylusOnlyMode = !state.stylusOnlyMode },
                                 onMarkdownChange = { state.onBodyMarkdownEdited(it) },
                                 onInsertInlineCanvas = { state.insertInlineCanvasBlock() },
-                                onTriggerTextHalo = { presetId, excerpt -> state.triggerTextHalo(presetId, excerpt) },
+                                onTriggerTextHalo = state::triggerTextHalo,
                                 onInlineStrokePersisted = { state.notifyInlineStrokePersisted() },
+                                autoPairDelimiters = state.editorAutoPairDelimiters,
+                                documentSelection = state.activeDocumentSelection,
+                                onSelectionChanged = { state.activeDocumentSelection = it },
+                                pageMaterials = state.pageMaterials,
+                                onInsertMaterialLink = state::insertMaterialLinkIntoActiveDoc,
+                                onOpenMaterialsTab = { state.selectEditorMode(EditorViewMode.Materials) },
                                 documents = active.documents,
                                 activeDocId = state.activeDocId,
                                 onSwitchDoc = { state.switchDocument(it) },
@@ -853,8 +868,19 @@ private fun VaultSidebar(
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalSaltStrings.current
+    val labels = strings.v05BetaStrings
     val extColors = SaltTheme.colors
     val expandedPageIds = remember { mutableStateMapOf<String, Boolean>() }
+    var showAllMaterials by remember { mutableStateOf(false) }
+
+    fun openPageMaterials(pageId: String) {
+        if (state.activePage?.meta?.pageId == pageId) {
+            state.selectEditorMode(EditorViewMode.Materials)
+        } else {
+            state.openPage(pageId, initialMode = EditorViewMode.Materials)
+        }
+        onChildNavigated()
+    }
 
     Column(
         modifier = modifier
@@ -862,6 +888,36 @@ private fun VaultSidebar(
             .padding(horizontal = 12.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            SaltSegmentedPill(
+                options = listOf(false to labels.notesTabLabel, true to labels.allMaterialsTab),
+                selected = showAllMaterials,
+                onSelect = { showAllMaterials = it },
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (onCollapseSidebar != null) {
+                IconButton(onClick = onCollapseSidebar, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.MenuOpen,
+                        contentDescription = strings.toggleSidebarDesc,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+        if (showAllMaterials) {
+            SidebarAllMaterialsView(
+                materials = state.allMaterials.toList(),
+                onOpenMaterial = state::openMaterial,
+                onOpenPage = ::openPageMaterials,
+                modifier = Modifier.fillMaxWidth().weight(1f),
+            )
+            return@Column
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -886,18 +942,6 @@ private fun VaultSidebar(
                     Icon(Icons.Rounded.Add, null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(4.dp))
                     Text(strings.newNote)
-                }
-                if (onCollapseSidebar != null) {
-                    IconButton(
-                        onClick = onCollapseSidebar,
-                        modifier = Modifier.size(32.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.MenuOpen,
-                            contentDescription = strings.toggleSidebarDesc,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
                 }
             }
         }
@@ -1217,6 +1261,21 @@ private fun VaultSidebar(
                                                 )
                                                 onChildNavigated()
                                             },
+                                        )
+                                    }
+
+                                    SidebarChildGroupHeader(
+                                        title = labels.materialsSection,
+                                        showAdd = true,
+                                        addDesc = labels.cmdAddMaterial,
+                                        onAdd = { openPageMaterials(item.meta.pageId) },
+                                    )
+                                    item.materials.forEach { material ->
+                                        SidebarChildItemRow(
+                                            icon = Icons.Rounded.FolderOpen,
+                                            label = material.title.ifBlank { material.fileName },
+                                            selected = false,
+                                            onClick = { state.openMaterialById(material.materialId) },
                                         )
                                     }
                                 }

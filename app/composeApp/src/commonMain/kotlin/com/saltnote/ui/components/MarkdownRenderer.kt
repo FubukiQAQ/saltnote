@@ -52,13 +52,16 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.saltnote.bridge.FlashcardDraftDto
@@ -1100,6 +1103,55 @@ private fun splitTableRow(line: String): List<String> =
         .split("|")
         .map { it.trim() }
 
+val LocalOnOpenMaterial = staticCompositionLocalOf<((materialId: String) -> Unit)?> { null }
+internal const val MATERIAL_LINK_SCHEME = "salt-material://"
+
+internal fun AnnotatedString.Builder.appendMarkdownLink(
+    label: String,
+    url: String,
+    linkColor: Color,
+    onOpenMaterial: ((String) -> Unit)?,
+) {
+    val style = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)
+    if (url.startsWith(MATERIAL_LINK_SCHEME)) {
+        withLink(
+            LinkAnnotation.Clickable(
+                tag = "salt-material",
+                styles = TextLinkStyles(style = style.copy(fontWeight = FontWeight.Medium)),
+            ) { onOpenMaterial?.invoke(url.removePrefix(MATERIAL_LINK_SCHEME).trim()) },
+        ) { append(label) }
+    } else {
+        pushStyle(style)
+        append(label)
+        pop()
+    }
+}
+
+internal fun AnnotatedString.Builder.appendMarkdownLinkAt(
+    input: String,
+    start: Int,
+    linkColor: Color,
+    onOpenMaterial: ((String) -> Unit)?,
+): Int? {
+    val label = StringBuilder()
+    var end = start + 1
+    while (end < input.length && input[end] != ']') {
+        val char = input[end++]
+        val next = input.getOrNull(end)
+        if (char == '\\' && (next == '\\' || next == '[' || next == ']')) {
+            label.append(next)
+            end++
+        } else {
+            label.append(char)
+        }
+    }
+    if (label.isEmpty() || input.getOrNull(end + 1) != '(') return null
+    val urlEnd = input.indexOf(')', end + 2)
+    if (urlEnd <= end + 2) return null
+    appendMarkdownLink(label.toString(), input.substring(end + 2, urlEnd), linkColor, onOpenMaterial)
+    return urlEnd + 1
+}
+
 /**
  * Pure non-math inline Markdown span parser (`**bold**`, `__bold__`, `*italic*`, `~~strike~~`, `` `code` ``, `[label](url)`).
  */
@@ -1108,6 +1160,7 @@ fun parseInlineMarkdown(
     codeBg: Color,
     codeFg: Color,
     linkColor: Color,
+    onOpenMaterial: ((String) -> Unit)? = null,
 ): AnnotatedString = buildAnnotatedString {
     var i = 0
     val n = input.length
@@ -1136,7 +1189,7 @@ fun parseInlineMarkdown(
             if (end > i + 2) {
                 val inner = input.substring(i + 2, end)
                 pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
-                append(parseInlineMarkdown(inner, codeBg, codeFg, linkColor))
+                append(parseInlineMarkdown(inner, codeBg, codeFg, linkColor, onOpenMaterial))
                 pop()
                 i = end + 2
                 continue
@@ -1148,7 +1201,7 @@ fun parseInlineMarkdown(
             if (end > i + 2) {
                 val inner = input.substring(i + 2, end)
                 pushStyle(SpanStyle(textDecoration = TextDecoration.LineThrough))
-                append(parseInlineMarkdown(inner, codeBg, codeFg, linkColor))
+                append(parseInlineMarkdown(inner, codeBg, codeFg, linkColor, onOpenMaterial))
                 pop()
                 i = end + 2
                 continue
@@ -1160,7 +1213,7 @@ fun parseInlineMarkdown(
             if (end > i + 1 && input[end - 1] != ' ') {
                 val inner = input.substring(i + 1, end)
                 pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
-                append(parseInlineMarkdown(inner, codeBg, codeFg, linkColor))
+                append(parseInlineMarkdown(inner, codeBg, codeFg, linkColor, onOpenMaterial))
                 pop()
                 i = end + 1
                 continue
@@ -1168,22 +1221,10 @@ fun parseInlineMarkdown(
         }
 
         if (input[i] == '[') {
-            val closeBracket = input.indexOf(']', i + 1)
-            if (closeBracket > i + 1 && closeBracket + 1 < n && input[closeBracket + 1] == '(') {
-                val closeParen = input.indexOf(')', closeBracket + 2)
-                if (closeParen > closeBracket + 2) {
-                    val label = input.substring(i + 1, closeBracket)
-                    pushStyle(
-                        SpanStyle(
-                            color = linkColor,
-                            textDecoration = TextDecoration.Underline,
-                        ),
-                    )
-                    append(label)
-                    pop()
-                    i = closeParen + 1
-                    continue
-                }
+            val end = appendMarkdownLinkAt(input, i, linkColor, onOpenMaterial)
+            if (end != null) {
+                i = end
+                continue
             }
         }
 

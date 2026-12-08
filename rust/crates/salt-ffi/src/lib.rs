@@ -722,6 +722,110 @@ impl SaltEngine {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_page_material_local_link_json(
+        &self,
+        page_id: String,
+        title: Option<String>,
+        file_name: String,
+        file_ext: String,
+        mime_type: Option<String>,
+        file_size_bytes: u64,
+        local_uri_or_path: String,
+        note: String,
+    ) -> Result<String, FfiError> {
+        let material = self.vault.add_page_material_local_link(
+            &page_id,
+            title,
+            &file_name,
+            &file_ext,
+            mime_type,
+            file_size_bytes,
+            &local_uri_or_path,
+            &note,
+        )?;
+        self.reindex_page_in_intel(&page_id);
+        to_ffi_json(&material)
+    }
+
+    pub fn import_page_material_file_json(
+        &self,
+        page_id: String,
+        source_file_path: String,
+        title: Option<String>,
+        file_name: Option<String>,
+        mime_type: Option<String>,
+        note: String,
+    ) -> Result<String, FfiError> {
+        let material = self.vault.import_page_material_from_file(
+            &page_id,
+            &source_file_path,
+            title,
+            file_name,
+            mime_type,
+            &note,
+        )?;
+        self.reindex_page_in_intel(&page_id);
+        to_ffi_json(&material)
+    }
+
+    pub fn convert_material_to_vault_asset_json(
+        &self,
+        page_id: String,
+        material_id: String,
+        source_file_path: String,
+    ) -> Result<String, FfiError> {
+        let material = self.vault.convert_material_to_vault_asset(
+            &page_id,
+            &material_id,
+            &source_file_path,
+        )?;
+        self.reindex_page_in_intel(&page_id);
+        to_ffi_json(&material)
+    }
+
+    pub fn rebind_local_material_link(
+        &self,
+        material_id: String,
+        local_uri_or_path: String,
+    ) -> Result<(), FfiError> {
+        Ok(self
+            .vault
+            .rebind_local_material_link(&material_id, &local_uri_or_path)?)
+    }
+
+    pub fn update_page_material_json(
+        &self,
+        page_id: String,
+        material_id: String,
+        title: Option<String>,
+        note: Option<String>,
+    ) -> Result<String, FfiError> {
+        let material = self
+            .vault
+            .update_page_material(&page_id, &material_id, title, note)?;
+        self.reindex_page_in_intel(&page_id);
+        to_ffi_json(&material)
+    }
+
+    pub fn delete_page_material(
+        &self,
+        page_id: String,
+        material_id: String,
+    ) -> Result<(), FfiError> {
+        self.vault.delete_page_material(&page_id, &material_id)?;
+        self.reindex_page_in_intel(&page_id);
+        Ok(())
+    }
+
+    pub fn list_page_materials_json(&self, page_id: String) -> Result<String, FfiError> {
+        to_ffi_json(&self.vault.list_page_materials(&page_id)?)
+    }
+
+    pub fn list_all_materials_json(&self) -> Result<String, FfiError> {
+        to_ffi_json(&self.vault.list_all_materials())
+    }
+
     pub fn get_ui_prefs_json(&self) -> String {
         let prefs = self.vault.load_ui_prefs();
         serde_json::to_string(&prefs).unwrap_or_else(|_| "{}".into())
@@ -1229,7 +1333,21 @@ impl SaltEngine {
             .map(|d| d.body_markdown.as_str())
             .unwrap_or(&snap.body_markdown);
 
-        let context_markdown = extract_markdown_context(doc_body, Some(anchor_offset as usize));
+        let (context_markdown, user_prompt_extra, excerpt) = if selected_text.trim().is_empty() {
+            let mut fallback_context =
+                extract_markdown_context(doc_body, Some(anchor_offset as usize));
+            if fallback_context.trim().is_empty() {
+                let start = doc_body
+                    .char_indices()
+                    .rev()
+                    .nth(319)
+                    .map_or(0, |(index, _)| index);
+                fallback_context = doc_body[start..].to_owned();
+            }
+            (fallback_context.clone(), None, fallback_context)
+        } else {
+            (String::new(), Some(selected_text.clone()), selected_text)
+        };
         let provider = self.resolve_provider(provider_id.as_deref(), false)?;
         let output_language = self.resolve_effective_output_language(output_language_hint.as_deref());
         SaltRouter::enforce_privacy_guard(snap.meta.is_private, &provider)?;
@@ -1247,7 +1365,7 @@ impl SaltEngine {
             pin_y: None,
             slice_cache_path: None,
             slice_asset_rel_path: None,
-            context_excerpt: selected_text.clone(),
+            context_excerpt: excerpt.clone(),
             response_markdown: String::new(),
             source_is_private: snap.meta.is_private,
             collapsed: false,
@@ -1260,11 +1378,11 @@ impl SaltEngine {
             page_is_private: snap.meta.is_private,
             preset,
             context_markdown,
-            user_prompt_extra: Some(format!("Highlighted excerpt:\n{selected_text}")),
+            user_prompt_extra,
             webp_slice: None,
             output_language,
         };
-        self.stream_initial_halo(base_halo, provider, req, &selected_text, callback)
+        self.stream_initial_halo(base_halo, provider, req, &excerpt, callback)
     }
 
     /// Directly triggers a Salt Halo preset (OCR / Flashcard / Expand) on a Salt Inbox photo
@@ -2387,7 +2505,7 @@ impl SaltEngine {
             hint_level: u8::from(req.preset.output_mode == HaloOutputMode::SocraticTutor),
             append_mode: false,
         };
-        if req.preset.output_mode == HaloOutputMode::OcrMarkdown {
+        if req.preset.output_mode == HaloOutputMode::OcrMarkdown && halo.doc_id.is_none() {
             self.vault.upsert_halo(&halo)?;
             let token = CancellationToken::new();
             let stream_token = token.clone();
@@ -3051,7 +3169,30 @@ mod tests {
     use super::*;
     use salt_types::{encode_raw_points_le, RawStrokePoint};
     use std::io::{BufRead, BufReader, Read, Write};
-    use std::net::TcpListener;
+    use std::net::{TcpListener, TcpStream};
+
+    fn read_loopback_request(stream: &mut TcpStream) -> serde_json::Value {
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut content_length = None;
+        loop {
+            let mut line = String::new();
+            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+            if line == "\r\n" {
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':') {
+                if name.eq_ignore_ascii_case("content-length") {
+                    content_length = Some(value.trim().parse::<usize>().unwrap());
+                }
+            }
+        }
+        let mut body = vec![0; content_length.unwrap()];
+        reader.read_exact(&mut body).unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
 
     struct TestSecrets;
     impl PlatformSecretStore for TestSecrets {
@@ -3360,6 +3501,124 @@ mod tests {
     }
 
     #[test]
+    fn document_text_halo_sends_only_selection_or_uses_context_at_the_anchor() {
+        let tmp = std::env::temp_dir().join(format!("saltnote_ffi_doc_halo_{}", new_ulid()));
+        let engine = SaltEngine::open(
+            tmp.to_string_lossy().into_owned(),
+            "Document Halo".into(),
+            Box::new(TestSecrets),
+        )
+        .unwrap();
+        let page_id = learning_page(&engine, "Course notes", "Unrelated primary document", false);
+        let selected = "  Selected théorem.  ";
+        let prefix = "# Nearby heading\n\nPreceding paragraph.\n\n";
+        let body = format!(
+            "{prefix}{selected}\n\nFollowing paragraph.\n\n{}Distant paragraph.",
+            "x".repeat(420)
+        );
+        let doc = engine
+            .vault
+            .create_page_document(&page_id, Some("Chapter".into()), &body)
+            .unwrap();
+        let fallback_excerpt = format!("尾{}", "x".repeat(319));
+        let blank_window_body = format!("{}{fallback_excerpt}", " ".repeat(420));
+        let blank_window_doc = engine
+            .vault
+            .create_page_document(&page_id, None, &blank_window_body)
+            .unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let provider_id = "doc-halo-loopback";
+        let mut cfg = engine.vault.load_router_config().unwrap();
+        cfg.providers.push(ProviderConfig {
+            id: provider_id.into(),
+            name: "Document Halo loopback".into(),
+            kind: AiProviderKind::OpenAiCompatible,
+            base_url: format!("http://{}/v1", listener.local_addr().unwrap()),
+            model: "test-model".into(),
+            api_key_ref: String::new(),
+        });
+        engine
+            .save_router_config_json(to_ffi_json(&cfg).unwrap())
+            .unwrap();
+        let (request_tx, request_rx) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming().take(4) {
+                let mut stream = stream.unwrap();
+                request_tx.send(read_loopback_request(&mut stream)).unwrap();
+                let reply = "data: {\"choices\":[{\"delta\":{\"content\":\"Reply.\"}}]}\n\ndata: [DONE]\n\n";
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{reply}",
+                    reply.len(),
+                ).unwrap();
+            }
+        });
+        let trigger = |doc_id: &str, preset: &str, anchor_offset: u32, selection: &str| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let _handle = engine
+                .trigger_text_halo_in_doc(
+                    page_id.clone(),
+                    doc_id.into(),
+                    preset.into(),
+                    anchor_offset,
+                    selection.into(),
+                    Some(provider_id.into()),
+                    None,
+                    Box::new(TestStream(tx)),
+                )
+                .unwrap();
+            let halo = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+            let request = request_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let user_content = request["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|msg| msg["role"] == "user")
+                .unwrap()["content"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            (halo, user_content, request)
+        };
+
+        let anchor = prefix.chars().count() as u32;
+        for preset in ["builtin.amber_expand", "builtin.mineral_ocr"] {
+            let (halo, content, request) = trigger(&doc.doc_id, preset, anchor, selected);
+            assert_eq!(content, selected);
+            assert_eq!(halo.context_excerpt, selected);
+            let request = request.to_string();
+            for unsent in [
+                "Nearby heading",
+                "Preceding paragraph.",
+                "Following paragraph.",
+                "### Note Context",
+            ] {
+                assert!(!request.contains(unsent));
+            }
+        }
+        let (halo, content, _) = trigger(&doc.doc_id, "builtin.amber_expand", anchor, "");
+        for nearby in [
+            "# Nearby heading",
+            "Preceding paragraph.",
+            "Following paragraph.",
+        ] {
+            assert!(content.contains(nearby));
+            assert!(halo.context_excerpt.contains(nearby));
+        }
+        assert!(content.contains("### Note Context"));
+        assert!(!content.contains("Distant paragraph."));
+        assert!(!content.contains("Unrelated primary document"));
+
+        let (halo, content, _) = trigger(&blank_window_doc.doc_id, "builtin.amber_expand", 0, "  ");
+        assert_eq!(halo.context_excerpt, fallback_excerpt);
+        assert!(content.ends_with(&fallback_excerpt));
+        server.join().unwrap();
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
     fn private_inbox_halo_on_public_page_blocks_cloud_followups() {
         let tmp = std::env::temp_dir().join(format!("saltnote_ffi_inbox_privacy_{}", new_ulid()));
         let engine = SaltEngine::open(
@@ -3393,22 +3652,7 @@ mod tests {
         engine.save_router_config_json(to_ffi_json(&config).unwrap()).unwrap();
         let responder = std::thread::spawn(move || {
             let (mut stream, _) = server.accept().unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            let mut reader = BufReader::new(&mut stream);
-            let mut content_length = 0;
-            loop {
-                let mut line = String::new();
-                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
-                if line == "\r\n" {
-                    break;
-                }
-                if let Some((name, value)) = line.split_once(':') {
-                    if name.eq_ignore_ascii_case("content-length") {
-                        content_length = value.trim().parse().unwrap();
-                    }
-                }
-            }
-            reader.read_exact(&mut vec![0; content_length]).unwrap();
+            read_loopback_request(&mut stream);
             let body = r#"{"choices":[{"message":{"content":"Try the determinant."}}]}"#;
             write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
         });
@@ -3523,26 +3767,7 @@ mod tests {
         std::thread::spawn(move || {
             for (index, stream) in listener.incoming().take(5).enumerate() {
                 let mut stream = stream.unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
-                let mut reader = BufReader::new(&mut stream);
-                let mut content_length = None;
-                loop {
-                    let mut line = String::new();
-                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
-                    if line == "\r\n" {
-                        break;
-                    }
-                    if let Some((name, value)) = line.split_once(':') {
-                        if name.eq_ignore_ascii_case("content-length") {
-                            content_length = Some(value.trim().parse::<usize>().unwrap());
-                        }
-                    }
-                }
-                let mut body = vec![0; content_length.unwrap()];
-                reader.read_exact(&mut body).unwrap();
-                let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                let request = read_loopback_request(&mut stream);
                 let (status, content_type, response) = match index {
                     0 | 2 => (
                         "503 Service Unavailable",

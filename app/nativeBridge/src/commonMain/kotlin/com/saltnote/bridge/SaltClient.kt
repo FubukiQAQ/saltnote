@@ -60,6 +60,35 @@ interface SaltNoteClient {
     fun updatePageDocumentBody(pageId: String, docId: String, markdown: String)
     fun renamePageDocument(pageId: String, docId: String, title: String)
     fun deletePageDocument(pageId: String, docId: String)
+    fun addPageMaterialLocalLink(
+        pageId: String,
+        title: String? = null,
+        fileName: String,
+        fileExt: String,
+        mimeType: String? = null,
+        fileSizeBytes: Long,
+        localUriOrPath: String,
+        note: String = "",
+    ): PageMaterialDto
+    fun importPageMaterialFile(
+        pageId: String,
+        sourceFilePath: String,
+        title: String? = null,
+        fileName: String? = null,
+        mimeType: String? = null,
+        note: String = "",
+    ): PageMaterialDto
+    fun convertMaterialToVaultAsset(pageId: String, materialId: String, sourceFilePath: String): PageMaterialDto
+    fun rebindLocalMaterialLink(materialId: String, localUriOrPath: String)
+    fun updatePageMaterial(
+        pageId: String,
+        materialId: String,
+        title: String? = null,
+        note: String? = null,
+    ): PageMaterialDto
+    fun deletePageMaterial(pageId: String, materialId: String)
+    fun listPageMaterials(pageId: String): List<MaterialItemViewDto>
+    fun listAllMaterials(): List<MaterialItemViewDto>
     fun getUiPrefs(): LocalUiPrefsDto
     fun saveUiPrefs(prefs: LocalUiPrefsDto)
     fun recordPageVisit(

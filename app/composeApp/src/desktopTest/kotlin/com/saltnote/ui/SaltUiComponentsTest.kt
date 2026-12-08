@@ -21,6 +21,7 @@ import com.saltnote.ui.components.parseHexColorOrNull
 import com.saltnote.ui.components.parseMarkdownBlocks
 import com.saltnote.ui.components.stripMathDelimiters
 import com.saltnote.ui.i18n.AppLanguage
+import com.saltnote.ui.i18n.SaltV05BetaStrings
 import com.saltnote.ui.i18n.resolveAiOutputLanguageCode
 import com.saltnote.ui.i18n.resolveAppLanguage
 import com.saltnote.ui.i18n.stringsFor
@@ -33,6 +34,29 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class SaltUiComponentsTest {
+
+    @Test
+    fun v05BetaStringsCoverAllFiveLocales() {
+        val locales = AppLanguage.entries.filter { it != AppLanguage.System }
+        assertEquals(5, locales.size)
+        val values = locales.map { stringsFor(it).v05BetaStrings }
+        val fields = SaltV05BetaStrings::class.java.declaredFields.filter { it.type == String::class.java }
+        assertTrue(fields.isNotEmpty())
+        locales.zip(values).forEach { (locale, labels) ->
+            fields.forEach { field ->
+                field.isAccessible = true
+                assertTrue((field.get(labels) as String).isNotBlank(), "$locale ${field.name} is blank")
+            }
+        }
+        assertEquals(5, values.map { it.modeMaterials }.distinct().size)
+        assertEquals(
+            listOf("常规", "一般", "General", "一般", "일반"),
+            values.map { it.settingsCategoryGeneral },
+        )
+        assertEquals(5, values.map { it.settingsCategoryStorageEditor }.distinct().size)
+        assertEquals(5, values.map { it.settingsCategoryIntelligence }.distinct().size)
+        assertEquals(5, values.map { it.autoPairDelimitersTitle }.distinct().size)
+    }
 
     @Test
     fun parseMarkdownHandlesNewAndLegacySaltHaloCalloutsRecursively() {

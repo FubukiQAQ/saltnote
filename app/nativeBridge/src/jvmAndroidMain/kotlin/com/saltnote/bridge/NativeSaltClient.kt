@@ -131,6 +131,63 @@ private class NativeSaltNoteClient(
         engine.deletePageDocument(pageId, docId)
     }
 
+    override fun addPageMaterialLocalLink(
+        pageId: String,
+        title: String?,
+        fileName: String,
+        fileExt: String,
+        mimeType: String?,
+        fileSizeBytes: Long,
+        localUriOrPath: String,
+        note: String,
+    ): PageMaterialDto = saltJson.decodeFromString(
+        engine.addPageMaterialLocalLinkJson(
+            pageId, title, fileName, fileExt, mimeType, fileSizeBytes.toULong(), localUriOrPath, note,
+        ),
+    )
+
+    override fun importPageMaterialFile(
+        pageId: String,
+        sourceFilePath: String,
+        title: String?,
+        fileName: String?,
+        mimeType: String?,
+        note: String,
+    ): PageMaterialDto = saltJson.decodeFromString(
+        engine.importPageMaterialFileJson(pageId, sourceFilePath, title, fileName, mimeType, note),
+    )
+
+    override fun convertMaterialToVaultAsset(
+        pageId: String,
+        materialId: String,
+        sourceFilePath: String,
+    ): PageMaterialDto = saltJson.decodeFromString(
+        engine.convertMaterialToVaultAssetJson(pageId, materialId, sourceFilePath),
+    )
+
+    override fun rebindLocalMaterialLink(materialId: String, localUriOrPath: String) {
+        engine.rebindLocalMaterialLink(materialId, localUriOrPath)
+    }
+
+    override fun updatePageMaterial(
+        pageId: String,
+        materialId: String,
+        title: String?,
+        note: String?,
+    ): PageMaterialDto = saltJson.decodeFromString(
+        engine.updatePageMaterialJson(pageId, materialId, title, note),
+    )
+
+    override fun deletePageMaterial(pageId: String, materialId: String) {
+        engine.deletePageMaterial(pageId, materialId)
+    }
+
+    override fun listPageMaterials(pageId: String): List<MaterialItemViewDto> =
+        saltJson.decodeFromString(engine.listPageMaterialsJson(pageId))
+
+    override fun listAllMaterials(): List<MaterialItemViewDto> =
+        saltJson.decodeFromString(engine.listAllMaterialsJson())
+
     override fun getUiPrefs(): LocalUiPrefsDto =
         saltJson.decodeFromString(engine.getUiPrefsJson())
 

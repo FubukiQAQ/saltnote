@@ -8,8 +8,11 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -18,19 +21,26 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.NetworkCheck
+import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
@@ -44,23 +54,33 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.saltnote.bridge.ProviderConfigDto
 import com.saltnote.bridge.RouterConfigDto
+import com.saltnote.ui.components.SaltCompactSurface
 import com.saltnote.ui.components.SaltFilterChip
+import com.saltnote.ui.components.SaltFloatingPill
 import com.saltnote.ui.components.SaltHairlineDivider
 import com.saltnote.ui.components.SaltKeycapHint
 import com.saltnote.ui.components.SaltSectionHeader
@@ -68,36 +88,89 @@ import com.saltnote.ui.components.SaltTonalSection
 import com.saltnote.ui.i18n.AiOutputLanguage
 import com.saltnote.ui.i18n.AppLanguage
 import com.saltnote.ui.i18n.LocalSaltStrings
+import com.saltnote.ui.platform.LOCAL_MATERIAL_STORAGE
+import com.saltnote.ui.platform.VAULT_MATERIAL_STORAGE
+import com.saltnote.ui.platform.copyTextToClipboard
+import com.saltnote.ui.platform.exportMarkdownBackupWithPicker
 import com.saltnote.ui.platform.isDesktopPlatform
 import com.saltnote.ui.platform.pickVaultDirectory
 import com.saltnote.ui.state.SaltAppState
 import com.saltnote.ui.theme.SaltTheme
 
+private enum class SettingsCategory(val icon: ImageVector) {
+    General(Icons.Rounded.Settings),
+    AiModels(Icons.Rounded.Key),
+    Intelligence(Icons.Rounded.Psychology),
+    StorageAndEditor(Icons.Rounded.FolderOpen),
+    About(Icons.Rounded.Info),
+}
+
+private const val VERSION_LABEL = "v0.5-beta"
+
 @Composable
-fun SettingsScreen(state: SaltAppState) {
+fun SettingsScreen(state: SaltAppState, isCompact: Boolean = false) {
     val strings = LocalSaltStrings.current
+    val labels = strings.v05BetaStrings
     val currentRouter = state.routerConfig
-    var defaultTextId by remember(currentRouter) { mutableStateOf(currentRouter?.defaultTextProvider ?: "ollama-local") }
-    var defaultVisionId by remember(currentRouter) { mutableStateOf(currentRouter?.defaultVisionProvider ?: "ollama-local") }
-    var defaultAudioId by remember(currentRouter) { mutableStateOf(currentRouter?.defaultAudioProvider ?: "gemini-byok") }
-    var localWhisperUrl by remember(currentRouter) { mutableStateOf(currentRouter?.localWhisperUrl ?: "") }
-    var saltRelayEnabled by remember(currentRouter) { mutableStateOf(currentRouter?.saltRelayEnabled ?: false) }
-    var vaultGroundingEnabled by remember(currentRouter?.vaultGroundingEnabled) {
+    val client = state.client
+    var selectedCategory by remember { mutableStateOf(SettingsCategory.General) }
+    var defaultTextId by remember(client, currentRouter?.defaultTextProvider) {
+        mutableStateOf(currentRouter?.defaultTextProvider ?: "ollama-local")
+    }
+    var defaultVisionId by remember(client, currentRouter?.defaultVisionProvider) {
+        mutableStateOf(currentRouter?.defaultVisionProvider ?: "ollama-local")
+    }
+    var defaultAudioId by remember(client, currentRouter?.defaultAudioProvider) {
+        mutableStateOf(currentRouter?.defaultAudioProvider ?: "gemini-byok")
+    }
+    var localWhisperUrl by remember(client, currentRouter?.localWhisperUrl) {
+        mutableStateOf(currentRouter?.localWhisperUrl.orEmpty())
+    }
+    var saltRelayEnabled by remember(client, currentRouter?.saltRelayEnabled) {
+        mutableStateOf(currentRouter?.saltRelayEnabled ?: false)
+    }
+    var vaultGroundingEnabled by remember(client, currentRouter?.vaultGroundingEnabled) {
         mutableStateOf(currentRouter?.vaultGroundingEnabled ?: true)
     }
-    var embeddingProvider by remember(currentRouter?.defaultEmbeddingProvider) {
+    var embeddingProvider by remember(client, currentRouter?.defaultEmbeddingProvider) {
         mutableStateOf(currentRouter?.defaultEmbeddingProvider.orEmpty())
     }
-    var embeddingModel by remember(currentRouter?.embeddingModel) {
+    var embeddingModel by remember(client, currentRouter?.embeddingModel) {
         mutableStateOf(currentRouter?.embeddingModel.orEmpty())
     }
-    var showEmbeddings by remember { mutableStateOf(false) }
-    var editableProviders by remember(currentRouter) {
-        mutableStateOf(currentRouter?.providers ?: emptyList())
+    var editableProviders by remember(client, currentRouter?.providers) {
+        mutableStateOf(currentRouter?.providers.orEmpty())
     }
-    val keyInputs = remember { mutableStateMapOf<String, String>() }
+    val keyInputs = remember(client) { mutableStateMapOf<String, String>() }
 
-    fun buildRouterConfigDto(): RouterConfigDto = RouterConfigDto(
+    val hasUnsavedAiChanges = currentRouter != null && (
+        defaultTextId != currentRouter.defaultTextProvider ||
+            defaultVisionId != currentRouter.defaultVisionProvider ||
+            defaultAudioId != currentRouter.defaultAudioProvider ||
+            localWhisperUrl.trim() != currentRouter.localWhisperUrl.trim() ||
+            saltRelayEnabled != currentRouter.saltRelayEnabled ||
+            vaultGroundingEnabled != currentRouter.vaultGroundingEnabled ||
+            embeddingProvider != currentRouter.defaultEmbeddingProvider ||
+            embeddingModel.trim() != currentRouter.embeddingModel.trim() ||
+            editableProviders != currentRouter.providers
+        ) || keyInputs.values.any { it.isNotBlank() }
+
+    fun discardUnsavedAiChanges() {
+        currentRouter?.let {
+            defaultTextId = it.defaultTextProvider
+            defaultVisionId = it.defaultVisionProvider
+            defaultAudioId = it.defaultAudioProvider
+            localWhisperUrl = it.localWhisperUrl
+            saltRelayEnabled = it.saltRelayEnabled
+            vaultGroundingEnabled = it.vaultGroundingEnabled
+            embeddingProvider = it.defaultEmbeddingProvider
+            embeddingModel = it.embeddingModel
+            editableProviders = it.providers
+        }
+        keyInputs.clear()
+    }
+
+    fun buildRouterConfigDto() = RouterConfigDto(
         defaultTextProvider = defaultTextId,
         defaultVisionProvider = defaultVisionId,
         defaultAudioProvider = defaultAudioId,
@@ -111,408 +184,645 @@ fun SettingsScreen(state: SaltAppState) {
         embeddingModel = embeddingModel.trim(),
     )
 
-    fun buildSecretSnapshot(): Map<String, String> {
-        val out = mutableMapOf<String, String>()
-        editableProviders.forEach { p ->
-            val draft = keyInputs[p.id]?.trim().orEmpty()
-            if (p.apiKeyRef.isNotBlank() && draft.isNotEmpty()) {
-                out[p.apiKeyRef] = draft
-            }
+    fun buildSecretSnapshot(): Map<String, String> = buildMap {
+        editableProviders.forEach { provider ->
+            val draft = keyInputs[provider.id]?.trim().orEmpty()
+            if (provider.apiKeyRef.isNotBlank() && draft.isNotEmpty()) put(provider.apiKeyRef, draft)
         }
-        return out
     }
 
     fun clearSavedKeyDrafts() {
-        editableProviders.forEach { p ->
-            if (!keyInputs[p.id].isNullOrBlank()) {
-                keyInputs.remove(p.id)
-            }
+        editableProviders.forEach { provider ->
+            if (provider.apiKeyRef.isNotBlank()) keyInputs.remove(provider.id)
         }
     }
 
-    Box(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.TopCenter,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .widthIn(max = 860.dp)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Text(strings.settingsTitle, style = MaterialTheme.typography.headlineMedium)
+    fun saveAllRouterSettings() {
+        state.saveRouterConfig(buildRouterConfigDto(), unsavedSecrets = buildSecretSnapshot())
+        clearSavedKeyDrafts()
+    }
 
-            // Vault & Appearance Section
-            SaltTonalSection {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.Rounded.FolderOpen, null, tint = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(strings.vaultDirectoryTitle, style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            text = state.client.vaultPath,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    FilledTonalButton(
-                        onClick = {
-                            pickVaultDirectory(
-                                initialPath = state.client.vaultPath,
-                                strings = strings,
-                                onPicked = { chosen -> state.switchVaultDirectory(chosen) },
-                                onMessage = { msg -> state.notifyMessage(msg) },
-                            )
-                        },
-                    ) { Text(strings.switchAction) }
-                }
+    fun categoryTitle(category: SettingsCategory) = when (category) {
+        SettingsCategory.General -> labels.settingsCategoryGeneral
+        SettingsCategory.AiModels -> labels.settingsCategoryAi
+        SettingsCategory.Intelligence -> labels.settingsCategoryIntelligence
+        SettingsCategory.StorageAndEditor -> labels.settingsCategoryStorageEditor
+        SettingsCategory.About -> labels.settingsCategoryAbout
+    }
 
-                SaltHairlineDivider()
+    fun categoryStatus(category: SettingsCategory) = when (category) {
+        SettingsCategory.General -> if (state.darkTheme) strings.darkThemeTitle else strings.lightThemeTitle
+        SettingsCategory.AiModels -> currentRouter?.providers
+            ?.firstOrNull { it.id == currentRouter.defaultTextProvider }
+            ?.let { it.model.ifBlank { it.name } }.orEmpty()
+        SettingsCategory.Intelligence -> if (vaultGroundingEnabled) labels.groundingOn else labels.groundingOff
+        SettingsCategory.StorageAndEditor -> client.vaultPath.trimEnd('/', '\\')
+            .substringAfterLast('/').substringAfterLast('\\').ifBlank { client.vaultPath }
+        SettingsCategory.About -> VERSION_LABEL
+    }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.Rounded.DarkMode, null, tint = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.width(10.dp))
-                    Text(strings.darkThemeTitle, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                    Switch(checked = state.darkTheme, onCheckedChange = { state.darkTheme = it })
-                }
+    fun showUnsavedDot(category: SettingsCategory) = category == SettingsCategory.AiModels && hasUnsavedAiChanges
 
-                if (isDesktopPlatform()) {
-                    SaltHairlineDivider()
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { state.showShortcutCheatsheet = true }
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Rounded.Keyboard, null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(10.dp))
-                        Text(strings.cmdShortcutsTitle, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                        SaltKeycapHint(keys = "Ctrl + /")
-                    }
-                }
-            }
+    val banner: @Composable () -> Unit = {
+        AnimatedVisibility(visible = selectedCategory == SettingsCategory.AiModels && hasUnsavedAiChanges) {
+            UnsavedSettingsBanner(onDiscard = ::discardUnsavedAiChanges, onSave = ::saveAllRouterSettings)
+        }
+    }
 
-            // Language Settings Section
-            SaltTonalSection {
-                SaltSectionHeader(icon = Icons.Rounded.Language, title = strings.languageCardTitle)
-
-                Text(
-                    text = strings.uiLanguageLabel,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    AppLanguage.entries.forEach { lang ->
-                        val label = if (lang == AppLanguage.System) strings.langFollowSystem else lang.nativeLabel
-                        SaltFilterChip(
-                            selected = state.uiLanguage.equals(lang.code, ignoreCase = true),
-                            onClick = {
-                                state.updateLanguageSettings(lang.code, state.aiOutputLanguage)
-                            },
-                            label = { Text(label) },
-                        )
-                    }
-                }
-
-                Text(
-                    text = strings.aiOutputLanguageLabel,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    AiOutputLanguage.entries.forEach { lang ->
-                        val label = when (lang) {
-                            AiOutputLanguage.FollowUi -> strings.langFollowUi
-                            AiOutputLanguage.ZhCn -> AppLanguage.ZhCn.nativeLabel
-                            AiOutputLanguage.ZhTw -> AppLanguage.ZhTw.nativeLabel
-                            AiOutputLanguage.En -> AppLanguage.En.nativeLabel
-                            AiOutputLanguage.Ja -> AppLanguage.Ja.nativeLabel
-                            AiOutputLanguage.Ko -> AppLanguage.Ko.nativeLabel
-                        }
-                        SaltFilterChip(
-                            selected = state.aiOutputLanguage.equals(lang.code, ignoreCase = true),
-                            onClick = {
-                                state.updateLanguageSettings(state.uiLanguage, lang.code)
-                            },
-                            label = { Text(label) },
-                        )
-                    }
-                }
-            }
-
-            // AI Providers & SaltRelay Section (Accordion Provider Cards)
-            SaltTonalSection {
-                SaltSectionHeader(
-                    icon = Icons.Rounded.Key,
-                    title = strings.aiConfigTitle,
-                    trailing = {
-                        Button(
-                            onClick = {
-                                val secrets = buildSecretSnapshot()
-                                state.saveRouterConfig(
-                                    buildRouterConfigDto(),
-                                    unsavedSecrets = secrets,
-                                )
-                                clearSavedKeyDrafts()
-                            },
-                        ) { Text(strings.saveAllConfig) }
-                    },
-                )
-
-                val activeTextName = editableProviders.firstOrNull { it.id == defaultTextId }?.let { "${it.name} · ${it.model}" } ?: defaultTextId
-                val activeVisionName = editableProviders.firstOrNull { it.id == defaultVisionId }?.let { "${it.name} · ${it.model}" } ?: defaultVisionId
-                val activeAudioName = editableProviders.firstOrNull { it.id == defaultAudioId }?.let { "${it.name} · ${it.model}" } ?: defaultAudioId
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    shape = MaterialTheme.shapes.small,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("${strings.defaultTextLabel}: $activeTextName", style = MaterialTheme.typography.bodySmall)
-                        Text("${strings.defaultVisionLabel}: $activeVisionName", style = MaterialTheme.typography.bodySmall)
-                        Text("${strings.defaultAudioLabel}: $activeAudioName", style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-
-                OutlinedCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    border = BorderStroke(1.dp, SaltTheme.colors.hairlineDivider),
-                ) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(strings.vaultGroundingTitle, style = MaterialTheme.typography.titleSmall)
-                                Text(strings.vaultGroundingSubtitle, style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val details: @Composable ColumnScope.() -> Unit = {
+        when (selectedCategory) {
+            SettingsCategory.General -> GeneralSettings(state)
+            SettingsCategory.AiModels -> {
+                SaltTonalSection {
+                    SaltSectionHeader(
+                        icon = Icons.Rounded.Settings,
+                        title = labels.settingsDefaultRoutingTitle,
+                        trailing = {
+                            Button(onClick = ::saveAllRouterSettings, enabled = currentRouter != null) {
+                                Text(strings.saveAllConfig)
                             }
-                            Spacer(Modifier.width(8.dp))
-                            Switch(
-                                checked = vaultGroundingEnabled,
-                                enabled = !state.isSyncingEmbeddings,
-                                onCheckedChange = { checked ->
-                                    vaultGroundingEnabled = checked
-                                    state.saveRouterConfig(buildRouterConfigDto(), buildSecretSnapshot())
-                                    clearSavedKeyDrafts()
-                                },
-                            )
-                        }
-                        SaltHairlineDivider()
-                        Row(
-                            Modifier.fillMaxWidth().clickable { showEmbeddings = !showEmbeddings }.padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(strings.embeddingSectionTitle, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                            Icon(
-                                if (showEmbeddings) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                if (showEmbeddings) strings.collapseDetails else strings.expandDetails,
-                                Modifier.size(18.dp),
-                            )
-                        }
-                        AnimatedVisibility(visible = showEmbeddings) {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                val embeddingProviders = editableProviders.filter { provider ->
-                                    provider.baseUrl.isNotBlank() && when (provider.kind) {
-                                        "ollama_local" -> provider.model.isNotBlank() || embeddingModel.isNotBlank()
-                                        "open_ai_compatible" ->
-                                            provider.apiKeyRef.isBlank() ||
-                                                !keyInputs[provider.id].isNullOrBlank() ||
-                                                state.client.secretVault.hasSecret(provider.apiKeyRef)
-                                        else -> false
-                                    }
-                                }
-                                Text(strings.embeddingProviderLabel, style = MaterialTheme.typography.labelMedium)
-                                Row(
-                                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    SaltFilterChip(
-                                        selected = embeddingProvider.isBlank(),
-                                        onClick = { embeddingProvider = "" },
-                                        label = { Text(strings.embeddingNoneOption) },
-                                    )
-                                    embeddingProviders.forEach { provider ->
-                                        SaltFilterChip(
-                                            selected = embeddingProvider == provider.id,
-                                            onClick = { embeddingProvider = provider.id },
-                                            label = { Text(provider.name) },
-                                        )
-                                    }
-                                }
-                                OutlinedTextField(
-                                    value = embeddingModel,
-                                    onValueChange = { embeddingModel = it },
-                                    label = { Text(strings.embeddingModelLabel) },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                FilledTonalButton(
-                                    onClick = {
-                                        state.syncVaultEmbeddings(buildRouterConfigDto(), buildSecretSnapshot())
-                                        clearSavedKeyDrafts()
-                                    },
-                                    enabled = !state.isSyncingEmbeddings &&
-                                        embeddingProviders.any {
-                                            it.id == embeddingProvider && (embeddingModel.isNotBlank() || it.model.isNotBlank())
-                                        },
-                                ) {
-                                    Text(if (state.isSyncingEmbeddings) strings.embeddingSyncing else strings.embeddingSyncAction)
-                                }
-                                state.lastEmbeddingReport?.let { report ->
-                                    Text(
-                                        "${report.modelId} · ${strings.embeddingIndexedLabel} ${report.indexedChunks} · " +
-                                            "${strings.embeddingSkippedLabel} ${report.skippedChunks} · " +
-                                            "${strings.embeddingFailedLabel} ${report.failedChunks}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // SaltRelay LAN Compute Relay & Local Whisper Endpoint
-                OutlinedCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.medium,
-                    border = BorderStroke(1.dp, SaltTheme.colors.hairlineDivider),
-                ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(strings.saltRelayTitle, style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    text = strings.saltRelaySubtitle,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Switch(
-                                checked = saltRelayEnabled,
-                                onCheckedChange = { checked ->
-                                    saltRelayEnabled = checked
-                                    val secrets = buildSecretSnapshot()
-                                    state.saveRouterConfig(
-                                        buildRouterConfigDto().copy(saltRelayEnabled = checked),
-                                        unsavedSecrets = secrets,
-                                    )
-                                    clearSavedKeyDrafts()
-                                },
-                            )
-                        }
-
-                        OutlinedTextField(
-                            value = localWhisperUrl,
-                            onValueChange = { raw ->
-                                localWhisperUrl = raw.replace("\n", "").replace("\r", "").replace(" ", "")
-                            },
-                            label = { Text(strings.localWhisperUrlLabel) },
-                            placeholder = { Text("http://127.0.0.1:8080/v1/audio/transcriptions") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(
-                                imeAction = ImeAction.Done,
-                                keyboardType = KeyboardType.Uri,
-                                autoCorrectEnabled = false,
-                            ),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-
-                editableProviders.forEachIndexed { idx, provider ->
-                    val savedSecret = remember(provider.apiKeyRef, state.routerSecretEpoch) {
-                        provider.apiKeyRef.isNotBlank() &&
-                            state.client.secretVault.hasSecret(provider.apiKeyRef)
-                    }
-                    ProviderCardEditor(
-                        provider = provider,
-                        isDefaultText = defaultTextId == provider.id,
-                        isDefaultVision = defaultVisionId == provider.id,
-                        isDefaultAudio = defaultAudioId == provider.id,
-                        hasSavedSecret = savedSecret,
-                        secretDraft = keyInputs[provider.id].orEmpty(),
-                        isTesting = state.testingProviderId == provider.id,
-                        testResult = state.connectivityResults.value[provider.id],
-                        initiallyExpanded = defaultTextId == provider.id || defaultVisionId == provider.id || defaultAudioId == provider.id,
-                        onUpdate = { updated ->
-                            editableProviders = editableProviders.toMutableList().also { it[idx] = updated }
-                        },
-                        onSetDefaultText = {
-                            defaultTextId = provider.id
-                            val secrets = buildSecretSnapshot()
-                            state.saveRouterConfig(
-                                buildRouterConfigDto(),
-                                unsavedSecrets = secrets,
-                            )
-                            clearSavedKeyDrafts()
-                        },
-                        onSetDefaultVision = {
-                            defaultVisionId = provider.id
-                            val secrets = buildSecretSnapshot()
-                            state.saveRouterConfig(
-                                buildRouterConfigDto(),
-                                unsavedSecrets = secrets,
-                            )
-                            clearSavedKeyDrafts()
-                        },
-                        onSetDefaultAudio = {
-                            defaultAudioId = provider.id
-                            val secrets = buildSecretSnapshot()
-                            state.saveRouterConfig(
-                                buildRouterConfigDto(),
-                                unsavedSecrets = secrets,
-                            )
-                            clearSavedKeyDrafts()
-                        },
-                        onSecretDraftChange = { raw ->
-                            keyInputs[provider.id] = raw.replace("\n", "").replace("\r", "")
-                        },
-                        onSaveSecret = {
-                            val secret = keyInputs[provider.id].orEmpty()
-                            state.saveRouterConfig(
-                                buildRouterConfigDto(),
-                                unsavedSecrets = mapOf(provider.apiKeyRef to secret),
-                            )
-                            keyInputs.remove(provider.id)
-                        },
-                        onTestConnectivity = {
-                            val secrets = buildSecretSnapshot()
-                            state.saveAndTestProvider(
-                                cfg = buildRouterConfigDto(),
-                                providerId = provider.id,
-                                unsavedSecrets = secrets,
-                            )
-                            clearSavedKeyDrafts()
                         },
                     )
+                    RoutingSelector(strings.defaultTextLabel, editableProviders, defaultTextId) { defaultTextId = it }
+                    RoutingSelector(strings.defaultVisionLabel, editableProviders, defaultVisionId) { defaultVisionId = it }
+                    RoutingSelector(strings.defaultAudioLabel, editableProviders, defaultAudioId) { defaultAudioId = it }
+                }
+                SaltTonalSection {
+                    SaltSectionHeader(icon = Icons.Rounded.Key, title = labels.settingsProvidersTitle)
+                    editableProviders.forEach { provider ->
+                        key(provider.id) {
+                            val hasSavedSecret = remember(client, provider.apiKeyRef, state.routerSecretEpoch) {
+                                provider.apiKeyRef.isNotBlank() && client.secretVault.hasSecret(provider.apiKeyRef)
+                            }
+                            ProviderCardEditor(
+                                provider = provider,
+                                isDefaultText = defaultTextId == provider.id,
+                                isDefaultVision = defaultVisionId == provider.id,
+                                isDefaultAudio = defaultAudioId == provider.id,
+                                hasSavedSecret = hasSavedSecret,
+                                secretDraft = keyInputs[provider.id].orEmpty(),
+                                isTesting = state.testingProviderId == provider.id,
+                                isTestEnabled = state.testingProviderId == null,
+                                testResult = state.connectivityResults.value[provider.id],
+                                initiallyExpanded = false,
+                                onUpdate = { updated ->
+                                    editableProviders = editableProviders.map { if (it.id == updated.id) updated else it }
+                                },
+                                onSetDefaultText = { defaultTextId = provider.id },
+                                onSetDefaultVision = { defaultVisionId = provider.id },
+                                onSetDefaultAudio = { defaultAudioId = provider.id },
+                                onSecretDraftChange = { keyInputs[provider.id] = it.singleLine() },
+                                onSaveSecret = {
+                                    state.saveProviderSecret(provider.apiKeyRef, keyInputs[provider.id].orEmpty())
+                                    keyInputs.remove(provider.id)
+                                },
+                                onTestConnectivity = {
+                                    state.saveAndTestProvider(buildRouterConfigDto(), provider.id, buildSecretSnapshot())
+                                    clearSavedKeyDrafts()
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            SettingsCategory.Intelligence -> {
+                SaltTonalSection {
+                    SettingsSwitchRow(
+                        title = strings.vaultGroundingTitle,
+                        subtitle = strings.vaultGroundingSubtitle,
+                        icon = Icons.Rounded.Psychology,
+                        checked = vaultGroundingEnabled,
+                        enabled = currentRouter != null && !state.isSyncingEmbeddings,
+                        onCheckedChange = { checked ->
+                            currentRouter?.let {
+                                vaultGroundingEnabled = checked
+                                state.saveRouterConfig(it.copy(vaultGroundingEnabled = checked))
+                            }
+                        },
+                    )
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("${strings.privateLabel} · #private", style = MaterialTheme.typography.titleSmall)
+                            SettingsSubtitle(labels.groundingPrivacyHint)
+                        }
+                    }
+                }
+                SaltTonalSection {
+                    SaltSectionHeader(icon = Icons.Rounded.Storage, title = strings.embeddingSectionTitle)
+                    val eligibleProviders = editableProviders.filter { provider ->
+                        provider.baseUrl.isNotBlank() && when (provider.kind) {
+                            "ollama_local" -> provider.model.isNotBlank() || embeddingModel.isNotBlank()
+                            "open_ai_compatible" -> provider.apiKeyRef.isBlank() ||
+                                !keyInputs[provider.id].isNullOrBlank() ||
+                                client.secretVault.hasSecret(provider.apiKeyRef)
+                            else -> false
+                        }
+                    }
+                    Text(strings.embeddingProviderLabel, style = MaterialTheme.typography.labelLarge)
+                    SettingsChipRow {
+                        SaltFilterChip(
+                            selected = embeddingProvider.isBlank(),
+                            onClick = { embeddingProvider = "" },
+                            label = { Text(strings.embeddingNoneOption) },
+                        )
+                        eligibleProviders.forEach { provider ->
+                            SaltFilterChip(
+                                selected = embeddingProvider == provider.id,
+                                onClick = { embeddingProvider = provider.id },
+                                label = { Text(provider.name) },
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = embeddingModel,
+                        onValueChange = { embeddingModel = it },
+                        label = { Text(strings.embeddingModelLabel) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    FilledTonalButton(
+                        onClick = {
+                            state.syncVaultEmbeddings(buildRouterConfigDto(), buildSecretSnapshot())
+                            clearSavedKeyDrafts()
+                        },
+                        enabled = !state.isSyncingEmbeddings && eligibleProviders.any {
+                            it.id == embeddingProvider && (embeddingModel.isNotBlank() || it.model.isNotBlank())
+                        },
+                    ) {
+                        Text(if (state.isSyncingEmbeddings) strings.embeddingSyncing else strings.embeddingSyncAction)
+                    }
+                    state.lastEmbeddingReport?.let { report ->
+                        SettingsSubtitle(
+                            "${report.modelId} · ${strings.embeddingIndexedLabel} ${report.indexedChunks} · " +
+                                "${strings.embeddingSkippedLabel} ${report.skippedChunks} · " +
+                                "${strings.embeddingFailedLabel} ${report.failedChunks}",
+                        )
+                    }
+                }
+                SaltTonalSection {
+                    SettingsSwitchRow(
+                        title = strings.saltRelayTitle,
+                        subtitle = strings.saltRelaySubtitle,
+                        icon = Icons.Rounded.NetworkCheck,
+                        checked = saltRelayEnabled,
+                        enabled = currentRouter != null,
+                        onCheckedChange = { checked ->
+                            currentRouter?.let {
+                                saltRelayEnabled = checked
+                                state.saveRouterConfig(it.copy(saltRelayEnabled = checked))
+                            }
+                        },
+                    )
+                    OutlinedTextField(
+                        value = localWhisperUrl,
+                        onValueChange = { localWhisperUrl = it.singleLine().replace(" ", "") },
+                        label = { Text(strings.localWhisperUrlLabel) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done, keyboardType = KeyboardType.Uri),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    FilledTonalButton(
+                        onClick = {
+                            currentRouter?.let {
+                                state.saveRouterConfig(
+                                    it.copy(localWhisperUrl = localWhisperUrl.trim(), saltRelayEnabled = saltRelayEnabled),
+                                )
+                            }
+                        },
+                        enabled = currentRouter != null,
+                    ) { Text(strings.save) }
+                }
+            }
+            SettingsCategory.StorageAndEditor -> StorageAndEditorSettings(state)
+            SettingsCategory.About -> AboutSettings(state)
+        }
+    }
+
+    if (isCompact) {
+        Column(Modifier.fillMaxSize()) {
+            SettingsChipRow(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                SettingsCategory.entries.forEach { category ->
+                    SaltFilterChip(
+                        selected = selectedCategory == category,
+                        onClick = { selectedCategory = category },
+                        label = { Text(categoryTitle(category)) },
+                        trailingIcon = if (showUnsavedDot(category)) {
+                            { SettingsDot(MaterialTheme.colorScheme.primary) }
+                        } else {
+                            null
+                        },
+                    )
+                }
+            }
+            SaltHairlineDivider()
+            Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)) {
+                banner()
+                key(selectedCategory) {
+                    Column(
+                        Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        content = details,
+                    )
+                }
+            }
+        }
+    } else {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            Row(
+                Modifier.widthIn(max = 1080.dp).fillMaxSize().padding(horizontal = 24.dp, vertical = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
+            ) {
+                SaltFloatingPill(
+                    modifier = Modifier.width(232.dp),
+                    shape = RoundedCornerShape(22.dp),
+                    shadowElevation = 3.dp,
+                ) {
+                    Column(
+                        Modifier.verticalScroll(rememberScrollState()).padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        SaltSectionHeader(
+                            icon = Icons.Rounded.Settings,
+                            title = strings.settingsTitle,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                        )
+                        SettingsCategory.entries.forEach { category ->
+                            SettingsCategoryItem(
+                                title = categoryTitle(category),
+                                status = categoryStatus(category),
+                                icon = category.icon,
+                                selected = selectedCategory == category,
+                                showUnsavedDot = showUnsavedDot(category),
+                                onClick = { selectedCategory = category },
+                            )
+                        }
+                    }
+                }
+                Column(Modifier.weight(1f).fillMaxHeight()) {
+                    banner()
+                    key(selectedCategory) {
+                        Column(
+                            Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth().verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                            content = details,
+                        )
+                    }
                 }
             }
         }
     }
 }
+
+@Composable
+private fun SettingsCategoryItem(
+    title: String,
+    status: String,
+    icon: ImageVector,
+    selected: Boolean,
+    showUnsavedDot: Boolean,
+    onClick: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    SaltCompactSurface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().semantics { this.selected = selected },
+        color = if (selected) scheme.secondaryContainer else Color.Transparent,
+        contentColor = if (selected) scheme.onSecondaryContainer else scheme.onSurface,
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(icon, null, Modifier.size(20.dp), tint = scheme.primary)
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                if (status.isNotBlank()) {
+                    Text(status, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (showUnsavedDot) SettingsDot(scheme.primary)
+        }
+    }
+}
+
+@Composable
+private fun UnsavedSettingsBanner(onDiscard: () -> Unit, onSave: () -> Unit) {
+    val strings = LocalSaltStrings.current
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+        color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, SaltTheme.colors.warningContainer),
+    ) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+            Text(strings.v05BetaStrings.settingsUnsavedBanner, style = MaterialTheme.typography.titleSmall)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = onDiscard) { Text(strings.v05BetaStrings.settingsDiscardChanges) }
+                Button(onClick = onSave) { Text(strings.saveAllConfig) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GeneralSettings(state: SaltAppState) {
+    val strings = LocalSaltStrings.current
+    SaltTonalSection {
+        SaltSectionHeader(icon = Icons.Rounded.DarkMode, title = strings.v05BetaStrings.appearanceTitle)
+        SettingsSwitchRow(
+            title = strings.darkThemeTitle,
+            checked = state.darkTheme,
+            onCheckedChange = { state.darkTheme = it },
+        )
+        if (isDesktopPlatform()) {
+            SaltHairlineDivider()
+            Row(
+                Modifier.fillMaxWidth().clickable(role = Role.Button) { state.showShortcutCheatsheet = true }
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(Icons.Rounded.Keyboard, null, tint = MaterialTheme.colorScheme.primary)
+                Text(strings.cmdShortcutsTitle, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                SaltKeycapHint(keys = "Ctrl + /")
+            }
+        }
+    }
+    SaltTonalSection {
+        SaltSectionHeader(icon = Icons.Rounded.Language, title = strings.languageCardTitle)
+        Text(strings.uiLanguageLabel, style = MaterialTheme.typography.labelLarge)
+        SettingsChipRow {
+            AppLanguage.entries.forEach { lang ->
+                SaltFilterChip(
+                    selected = state.uiLanguage.equals(lang.code, ignoreCase = true),
+                    onClick = { state.updateLanguageSettings(lang.code, state.aiOutputLanguage) },
+                    label = { Text(if (lang == AppLanguage.System) strings.langFollowSystem else lang.nativeLabel) },
+                )
+            }
+        }
+        Text(strings.aiOutputLanguageLabel, style = MaterialTheme.typography.labelLarge)
+        SettingsChipRow {
+            AiOutputLanguage.entries.forEach { lang ->
+                val label = AppLanguage.entries.firstOrNull { it.code == lang.code }?.nativeLabel ?: strings.langFollowUi
+                SaltFilterChip(
+                    selected = state.aiOutputLanguage.equals(lang.code, ignoreCase = true),
+                    onClick = { state.updateLanguageSettings(state.uiLanguage, lang.code) },
+                    label = { Text(label) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StorageAndEditorSettings(state: SaltAppState) {
+    val strings = LocalSaltStrings.current
+    val labels = strings.v05BetaStrings
+    val vaultPath = state.client.vaultPath
+    SaltTonalSection {
+        SaltSectionHeader(icon = Icons.Rounded.FolderOpen, title = strings.vaultDirectoryTitle)
+        SettingsSubtitle(vaultPath)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton(onClick = {
+                copyTextToClipboard(vaultPath)
+                state.notifyMessage(labels.pathCopiedToast)
+            }) { Text(labels.copyPathAction) }
+            FilledTonalButton(onClick = {
+                pickVaultDirectory(
+                    initialPath = vaultPath,
+                    strings = strings,
+                    onPicked = { state.switchVaultDirectory(it) },
+                    onMessage = state::notifyMessage,
+                )
+            }) { Text(strings.switchAction) }
+            FilledTonalButton(onClick = {
+                exportMarkdownBackupWithPicker(state.client, vaultPath, strings, state::notifyMessage)
+            }) { Text(strings.exportMarkdownBackup) }
+        }
+    }
+
+    SaltTonalSection {
+        SaltSectionHeader(icon = Icons.Rounded.Storage, title = labels.materialsPrefsTitle)
+        Text(labels.materialsDefaultModeLabel, style = MaterialTheme.typography.labelLarge)
+        MaterialStorageOption(
+            label = labels.storageLocalLinkBadge,
+            description = labels.materialsDefaultLocalDesc,
+            selected = state.defaultMaterialStorageMode == LOCAL_MATERIAL_STORAGE,
+            onSelect = { state.setDefaultMaterialStorageMode(LOCAL_MATERIAL_STORAGE) },
+        )
+        MaterialStorageOption(
+            label = labels.storageVaultSyncedBadge,
+            description = labels.materialsDefaultVaultDesc,
+            selected = state.defaultMaterialStorageMode == VAULT_MATERIAL_STORAGE,
+            onSelect = { state.setDefaultMaterialStorageMode(VAULT_MATERIAL_STORAGE) },
+        )
+        val localCount = state.allMaterials.count { it.material.storageMode == LOCAL_MATERIAL_STORAGE }
+        val vaultCount = state.allMaterials.count { it.material.storageMode == VAULT_MATERIAL_STORAGE }
+        SettingsSubtitle(
+            "${labels.materialsStatsPrefix} · ${labels.materialFilterAll} ${state.allMaterials.size} · " +
+                "${labels.storageLocalLinkBadge} $localCount · ${labels.storageVaultSyncedBadge} $vaultCount",
+        )
+    }
+
+    SaltTonalSection {
+        SaltSectionHeader(icon = Icons.Rounded.Edit, title = labels.editorPrefsTitle)
+        SettingsSwitchRow(
+            title = labels.autoPairDelimitersTitle,
+            subtitle = labels.autoPairDelimitersSubtitle,
+            checked = state.editorAutoPairDelimiters,
+            onCheckedChange = state::setEditorAutoPairDelimiters,
+        )
+        SaltHairlineDivider()
+        SettingsSwitchRow(
+            title = labels.defaultStylusOnlyTitle,
+            subtitle = labels.defaultStylusOnlySubtitle,
+            checked = state.defaultStylusOnlyMode,
+            onCheckedChange = state::setDefaultStylusOnlyMode,
+        )
+        SaltHairlineDivider()
+        Text(labels.defaultDocLayoutTitle, style = MaterialTheme.typography.labelLarge)
+        SettingsChipRow {
+            val layouts = listOf(
+                "split" to strings.layoutSplit,
+                "edit_only" to strings.layoutEditOnly,
+                "preview_only" to strings.layoutPreviewOnly,
+            )
+            layouts.forEach { (layout, label) ->
+                SaltFilterChip(
+                    selected = state.defaultDocumentLayout == layout,
+                    onClick = { state.setDefaultDocumentLayout(layout) },
+                    label = { Text(label) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MaterialStorageOption(label: String, description: String, selected: Boolean, onSelect: () -> Unit) {
+    SaltCompactSurface(
+        onClick = onSelect,
+        modifier = Modifier.fillMaxWidth().semantics { this.selected = selected },
+        color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(label, style = MaterialTheme.typography.titleSmall)
+            SettingsSubtitle(description)
+        }
+    }
+}
+
+@Composable
+private fun AboutSettings(state: SaltAppState) {
+    val strings = LocalSaltStrings.current
+    val labels = strings.v05BetaStrings
+    SaltTonalSection {
+        SaltSectionHeader(icon = Icons.Rounded.Info, title = labels.aboutTitle)
+        Text("SaltNote", style = MaterialTheme.typography.headlineSmall)
+        AboutValue(labels.aboutVersionLabel, "$VERSION_LABEL (0.5.0-beta)")
+        AboutValue(labels.aboutLicenseLabel, "Apache-2.0")
+        SettingsSubtitle(labels.aboutArchitectureSummary)
+    }
+    SaltTonalSection {
+        SaltSectionHeader(icon = Icons.Rounded.Storage, title = labels.deviceInfoTitle)
+        AboutValue(labels.deviceNameLabel, state.deviceState.deviceName)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            AboutValue(labels.deviceIdLabel, state.deviceState.deviceId, Modifier.weight(1f))
+            IconButton(
+                onClick = { copyTextToClipboard(state.deviceState.deviceId) },
+                enabled = state.deviceState.deviceId.isNotBlank(),
+            ) {
+                Icon(Icons.Rounded.ContentCopy, labels.copyDeviceIdAction)
+            }
+        }
+        AboutValue(labels.platformLabel, if (isDesktopPlatform()) "Desktop (JVM)" else "Android")
+        SaltHairlineDivider()
+        AboutValue(
+            labels.vaultStatsLabel,
+            "${strings.navNotes} ${state.pages.size} · ${strings.totalCardsLabel} ${state.allCards.size} · " +
+                "${labels.modeMaterials} ${state.allMaterials.size} · ${strings.pairedDevicesLabel} ${state.pairedPeers.size}",
+        )
+    }
+}
+
+@Composable
+private fun AboutValue(label: String, value: String, modifier: Modifier = Modifier) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(label, style = MaterialTheme.typography.labelLarge)
+        SettingsSubtitle(value)
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    subtitle: String? = null,
+    icon: ImageVector? = null,
+    enabled: Boolean = true,
+) {
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (icon != null) Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            subtitle?.let { SettingsSubtitle(it) }
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            enabled = enabled,
+            modifier = Modifier.semantics { contentDescription = title },
+        )
+    }
+}
+
+@Composable
+private fun SettingsSubtitle(text: String) {
+    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+private fun SettingsChipRow(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    Row(
+        modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) { content() }
+}
+
+@Composable
+private fun RoutingSelector(
+    title: String,
+    providers: List<ProviderConfigDto>,
+    selectedId: String,
+    onSelect: (String) -> Unit,
+) {
+    Column {
+        Text(title, style = MaterialTheme.typography.labelLarge)
+        SettingsChipRow {
+            providers.forEach { provider ->
+                SaltFilterChip(
+                    selected = selectedId == provider.id,
+                    onClick = { onSelect(provider.id) },
+                    label = { Text(provider.name) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsDot(color: Color, description: String? = null) {
+    val dot = Modifier.size(7.dp).background(color, CircleShape)
+    Box(if (description == null) dot else dot.semantics { contentDescription = description })
+}
+
+@Composable
+private fun SettingsBadge(label: String, active: Boolean = false) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        shape = CircleShape,
+        color = if (active) scheme.secondaryContainer else scheme.surfaceContainerHigh,
+        contentColor = if (active) scheme.onSecondaryContainer else scheme.onSurfaceVariant,
+    ) {
+        Text(label, Modifier.padding(horizontal = 6.dp, vertical = 2.dp), style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+private fun String.singleLine(): String = replace("\n", "").replace("\r", "")
+
+private fun ProviderConfigDto.isLocalEndpoint(): Boolean {
+    if (kind == "ollama_local") return true
+    val authority = baseUrl.trim().substringAfter("://", "").substringBefore('/').substringAfterLast('@')
+    val host = if (authority.startsWith('[')) authority.substringBefore(']') + "]" else authority.substringBefore(':')
+    if (host.equals("localhost", ignoreCase = true) || host == "[::1]") return true
+    val octets = host.split('.')
+    if (octets.size != 4) return false
+    val ipv4 = octets.map { it.toIntOrNull()?.takeIf { octet -> octet in 0..255 } ?: return false }
+    return when (ipv4[0]) {
+        10, 127 -> true
+        172 -> ipv4[1] in 16..31
+        192 -> ipv4[1] == 168
+        else -> false
+    }
+}
+
 
 @Composable
 private fun ProviderCardEditor(
@@ -523,6 +833,7 @@ private fun ProviderCardEditor(
     hasSavedSecret: Boolean,
     secretDraft: String,
     isTesting: Boolean,
+    isTestEnabled: Boolean,
     testResult: com.saltnote.bridge.ConnectivityTestResultDto?,
     initiallyExpanded: Boolean,
     onUpdate: (ProviderConfigDto) -> Unit,
@@ -538,108 +849,103 @@ private fun ProviderCardEditor(
     var showSecret by remember(provider.id) { mutableStateOf(false) }
     var expanded by remember(provider.id) { mutableStateOf(initiallyExpanded) }
 
+    val roles = listOf(
+        Triple(strings.defaultTextChip, isDefaultText, onSetDefaultText),
+        Triple(strings.defaultVisionChip, isDefaultVision, onSetDefaultVision),
+        Triple(strings.defaultAudioChip, isDefaultAudio, onSetDefaultAudio),
+    )
+    val labels = strings.v05BetaStrings
     OutlinedCard(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
         border = BorderStroke(1.dp, extColors.hairlineDivider),
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { expanded = !expanded },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+        Column {
+            SaltCompactSurface(
+                onClick = { expanded = !expanded },
+                modifier = Modifier.fillMaxWidth(),
+                color = Color.Transparent,
             ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(provider.name, style = MaterialTheme.typography.titleSmall)
-                        if (provider.apiKeyRef.isNotBlank()) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(if (hasSavedSecret) extColors.success else MaterialTheme.colorScheme.outlineVariant),
-                            )
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(provider.name, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleSmall)
+                            if (provider.apiKeyRef.isNotBlank()) {
+                                SettingsDot(
+                                    color = if (hasSavedSecret) extColors.success else MaterialTheme.colorScheme.outlineVariant,
+                                    description = if (hasSavedSecret) strings.savedPlaceholder else labels.providerKeyMissing,
+                                )
+                            }
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            SettingsBadge(if (provider.isLocalEndpoint()) labels.providerLocalBadge else labels.providerCloudBadge)
+                            roles.forEach { (label, active) ->
+                                if (active) SettingsBadge(label, active = true)
+                            }
+                        }
+                        testResult?.let { result ->
+                            val statusColor = if (result.ok) extColors.success else MaterialTheme.colorScheme.error
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    if (result.ok) Icons.Rounded.CheckCircle else Icons.Rounded.Error,
+                                    null, modifier = Modifier.size(15.dp), tint = statusColor,
+                                )
+                                Text(
+                                    "${result.message} (${result.latencyMs} ms)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = statusColor,
+                                )
+                            }
                         }
                     }
-                    Text(
-                        text = provider.model.ifBlank { provider.baseUrl },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    Icon(
+                        if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        if (expanded) strings.collapseDetails else strings.expandDetails,
+                        modifier = Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    SaltFilterChip(
-                        selected = isDefaultText,
-                        onClick = onSetDefaultText,
-                        label = { Text(strings.defaultTextChip) },
-                    )
-                    SaltFilterChip(
-                        selected = isDefaultVision,
-                        onClick = onSetDefaultVision,
-                        label = { Text(strings.defaultVisionChip) },
-                    )
-                    SaltFilterChip(
-                        selected = isDefaultAudio,
-                        onClick = onSetDefaultAudio,
-                        label = { Text(strings.defaultAudioChip) },
-                    )
-                }
-
-                Icon(
-                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                    contentDescription = if (expanded) strings.collapseDetails else strings.expandDetails,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
-                )
             }
 
             AnimatedVisibility(visible = expanded) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     SaltHairlineDivider()
-                    Row(
+                    OutlinedTextField(
+                        value = provider.baseUrl,
+                        onValueChange = { onUpdate(provider.copy(baseUrl = it.singleLine().replace(" ", ""))) },
+                        label = { Text(strings.apiUrlLabel) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            imeAction = ImeAction.Next,
+                            keyboardType = KeyboardType.Uri,
+                            autoCorrectEnabled = false,
+                        ),
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = provider.baseUrl,
-                            onValueChange = { raw ->
-                                val cleaned = raw.replace("\n", "").replace("\r", "").replace(" ", "")
-                                onUpdate(provider.copy(baseUrl = cleaned))
-                            },
-                            label = { Text(strings.apiUrlLabel) },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(
-                                imeAction = ImeAction.Next,
-                                keyboardType = KeyboardType.Uri,
-                                autoCorrectEnabled = false,
-                            ),
-                            modifier = Modifier.weight(1.4f),
-                        )
-                        OutlinedTextField(
-                            value = provider.model,
-                            onValueChange = { raw ->
-                                val cleaned = raw.replace("\n", "").replace("\r", "")
-                                onUpdate(provider.copy(model = cleaned))
-                            },
-                            label = { Text(strings.modelNameLabel) },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(
-                                imeAction = ImeAction.Next,
-                                autoCorrectEnabled = false,
-                            ),
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
+                    )
+                    OutlinedTextField(
+                        value = provider.model,
+                        onValueChange = { onUpdate(provider.copy(model = it.singleLine())) },
+                        label = { Text(strings.modelNameLabel) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next, autoCorrectEnabled = false),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
 
                     if (provider.apiKeyRef.isNotBlank()) {
                         Row(
@@ -656,6 +962,7 @@ private fun ProviderCardEditor(
                                 } else {
                                     null
                                 },
+                                supportingText = { Text(labels.vaultKeyManagedHint) },
                                 visualTransformation = if (showSecret) VisualTransformation.None else PasswordVisualTransformation(),
                                 trailingIcon = {
                                     IconButton(onClick = { showSecret = !showSecret }) {
@@ -673,45 +980,25 @@ private fun ProviderCardEditor(
                                 ),
                                 modifier = Modifier.weight(1f),
                             )
-                            FilledTonalButton(onClick = onSaveSecret) {
+                            FilledTonalButton(onClick = onSaveSecret, enabled = secretDraft.isNotBlank()) {
                                 Text(strings.saveKeyAction)
                             }
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        FilledTonalButton(
-                            onClick = onTestConnectivity,
-                            enabled = !isTesting,
-                        ) {
-                            if (isTesting) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                )
-                            } else {
-                                Icon(Icons.Rounded.NetworkCheck, null, modifier = Modifier.size(16.dp))
-                            }
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (isTesting) strings.testingAction else strings.testConnectionAction)
+                    SettingsChipRow {
+                        roles.forEach { (label, active, onSelect) ->
+                            SaltFilterChip(selected = active, onClick = onSelect, label = { Text(label) })
                         }
-                        if (testResult != null) {
-                            Icon(
-                                imageVector = if (testResult.ok) Icons.Rounded.CheckCircle else Icons.Rounded.Error,
-                                contentDescription = null,
-                                tint = if (testResult.ok) extColors.success else MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(
-                                text = "${testResult.message} (${testResult.latencyMs}ms)",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (testResult.ok) extColors.success else MaterialTheme.colorScheme.error,
-                            )
+                    }
+                    FilledTonalButton(onClick = onTestConnectivity, enabled = isTestEnabled) {
+                        if (isTesting) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Rounded.NetworkCheck, null, modifier = Modifier.size(16.dp))
                         }
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isTesting) strings.testingAction else strings.testConnectionAction)
                     }
                 }
             }

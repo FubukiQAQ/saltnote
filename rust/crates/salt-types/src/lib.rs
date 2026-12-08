@@ -122,6 +122,172 @@ pub struct PageDocumentSnapshot {
     pub deleted: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MaterialKind {
+    Pdf,
+    Ppt,
+    Docx,
+    Xlsx,
+    Image,
+    Audio,
+    Archive,
+    Other,
+}
+
+impl MaterialKind {
+    pub fn from_extension(ext: &str) -> Self {
+        match trim_extension(ext).to_ascii_lowercase().as_str() {
+            "pdf" => Self::Pdf,
+            "ppt" | "pptx" | "odp" | "key" => Self::Ppt,
+            "doc" | "docx" | "odt" | "rtf" => Self::Docx,
+            "xls" | "xlsx" | "csv" | "ods" => Self::Xlsx,
+            "png" | "jpg" | "jpeg" | "webp" | "svg" | "gif" | "bmp" => Self::Image,
+            "mp3" | "wav" | "ogg" | "opus" | "m4a" | "flac" => Self::Audio,
+            "zip" | "tar" | "gz" | "7z" | "rar" => Self::Archive,
+            _ => Self::Other,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pdf => "pdf",
+            Self::Ppt => "ppt",
+            Self::Docx => "docx",
+            Self::Xlsx => "xlsx",
+            Self::Image => "image",
+            Self::Audio => "audio",
+            Self::Archive => "archive",
+            Self::Other => "other",
+        }
+    }
+}
+
+pub fn sanitize_material_ext(ext: &str) -> String {
+    let clean: String = extension_chars(ext).take(12).collect();
+    if clean.is_empty() {
+        "bin".into()
+    } else {
+        clean
+    }
+}
+
+fn extension_chars(ext: &str) -> impl Iterator<Item = char> + '_ {
+    trim_extension(ext)
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+}
+
+fn trim_extension(ext: &str) -> &str {
+    ext.trim().trim_start_matches('.')
+}
+
+pub fn mime_type_for_extension(ext: &str) -> &'static str {
+    match trim_extension(ext).to_ascii_lowercase().as_str() {
+        "pdf" => "application/pdf",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "csv" => "text/csv",
+        "txt" => "text/plain",
+        "md" => "text/markdown",
+        "json" => "application/json",
+        "zip" => "application/zip",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "ogg" => "audio/ogg",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "m4a" => "audio/mp4",
+        _ => "application/octet-stream",
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MaterialStorageMode {
+    #[default]
+    LocalLink,
+    VaultAsset,
+}
+
+impl MaterialStorageMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::LocalLink => "local_link",
+            Self::VaultAsset => "vault_asset",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageMaterial {
+    pub material_id: String,
+    pub page_id: String,
+    pub title: String,
+    pub file_name: String,
+    pub file_ext: String,
+    pub mime_type: String,
+    pub kind: MaterialKind,
+    #[serde(default)]
+    pub storage_mode: MaterialStorageMode,
+    #[serde(default)]
+    pub asset_rel_path: Option<String>,
+    #[serde(default)]
+    pub asset_hash: Option<String>,
+    #[serde(default)]
+    pub file_size_bytes: u64,
+    #[serde(default)]
+    pub source_device_id: String,
+    #[serde(default)]
+    pub source_device_name: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub sort_order: i64,
+    pub created_at_utc: i64,
+    pub updated_at_utc: i64,
+    #[serde(default)]
+    pub deleted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageMaterialSummary {
+    pub material_id: String,
+    pub title: String,
+    pub file_name: String,
+    pub file_ext: String,
+    pub kind: MaterialKind,
+    #[serde(default)]
+    pub storage_mode: MaterialStorageMode,
+    #[serde(default)]
+    pub sort_order: i64,
+    pub updated_at_utc: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalMaterialBinding {
+    pub material_id: String,
+    pub local_uri_or_path: String,
+    pub updated_at_utc: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MaterialItemView {
+    pub material: PageMaterial,
+    pub page_title: String,
+    pub page_is_private: bool,
+    #[serde(default)]
+    pub local_uri_or_path: Option<String>,
+    #[serde(default)]
+    pub vault_asset_ready: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PageSummary {
     pub meta: PageMeta,
@@ -133,6 +299,8 @@ pub struct PageSummary {
     pub canvases: Vec<PageCanvasSummary>,
     #[serde(default)]
     pub documents: Vec<PageDocumentSummary>,
+    #[serde(default)]
+    pub materials: Vec<PageMaterialSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -142,6 +310,8 @@ pub struct PageSnapshot {
     pub canvases: Vec<CanvasSnapshot>,
     #[serde(default)]
     pub documents: Vec<PageDocumentSnapshot>,
+    #[serde(default)]
+    pub materials: Vec<PageMaterial>,
     pub halos: Vec<HaloAnnotation>,
     pub cards: Vec<FlashCard>,
 }
@@ -179,6 +349,14 @@ pub struct LocalUiPrefs {
     pub recent_pages: Vec<RecentPageVisit>,
     #[serde(default)]
     pub recent_cards: Vec<RecentCardVisit>,
+    #[serde(default = "default_true")]
+    pub editor_auto_pair_delimiters: bool,
+    #[serde(default)]
+    pub default_material_storage_mode: MaterialStorageMode,
+    #[serde(default)]
+    pub default_stylus_only_mode: bool,
+    #[serde(default = "default_document_layout")]
+    pub default_document_layout: String,
 }
 
 impl Default for LocalUiPrefs {
@@ -188,8 +366,16 @@ impl Default for LocalUiPrefs {
             recent_custom_colors_argb: Vec::new(),
             recent_pages: Vec::new(),
             recent_cards: Vec::new(),
+            editor_auto_pair_delimiters: default_true(),
+            default_material_storage_mode: MaterialStorageMode::default(),
+            default_stylus_only_mode: false,
+            default_document_layout: default_document_layout(),
         }
     }
+}
+
+fn default_document_layout() -> String {
+    "split".into()
 }
 
 // ============================================================================
@@ -1555,13 +1741,7 @@ pub fn content_addressed_asset_rel_path(bytes: &[u8], ext: &str) -> (String, Str
     let full_hash = sha256_hex(bytes);
     let bucket = &full_hash[..2];
     let short_name = &full_hash[..16];
-    let clean_ext: String = ext
-        .trim()
-        .trim_start_matches('.')
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
+    let clean_ext: String = extension_chars(ext).collect();
     let final_ext = if clean_ext.is_empty() {
         "bin".to_string()
     } else {
@@ -1574,6 +1754,62 @@ pub fn content_addressed_asset_rel_path(bytes: &[u8], ext: &str) -> (String, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn material_kind_classifies_common_extensions() {
+        for (ext, kind) in [
+            ("ppt", MaterialKind::Ppt),
+            (" .PPTX ", MaterialKind::Ppt),
+            ("doc", MaterialKind::Docx),
+            ("docx", MaterialKind::Docx),
+            ("xls", MaterialKind::Xlsx),
+            ("xlsx", MaterialKind::Xlsx),
+            ("csv", MaterialKind::Xlsx),
+            ("pdf", MaterialKind::Pdf),
+            ("webp", MaterialKind::Image),
+            ("flac", MaterialKind::Audio),
+            ("7z", MaterialKind::Archive),
+            ("bin", MaterialKind::Other),
+            ("p-d-f", MaterialKind::Other),
+        ] {
+            assert_eq!(MaterialKind::from_extension(ext), kind);
+            assert_eq!(serde_json::to_value(kind).unwrap(), kind.as_str());
+        }
+        assert_eq!(
+            mime_type_for_extension(".PPTX"),
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        );
+        assert_eq!(mime_type_for_extension("csv"), "text/csv");
+        assert_eq!(mime_type_for_extension("bin"), "application/octet-stream");
+    }
+
+    #[test]
+    fn material_extension_is_safe_and_bounded() {
+        assert_eq!(sanitize_material_ext(" ..P/é-D_F \t"), "pdf");
+        assert_eq!(sanitize_material_ext(" ..A1B2C3D4E5F6G7 "), "a1b2c3d4e5f6");
+        assert_eq!(sanitize_material_ext(" .. /é "), "bin");
+    }
+
+    #[test]
+    fn legacy_ui_preferences_default_missing_material_and_editor_settings() {
+        let prefs: LocalUiPrefs =
+            serde_json::from_str(r#"{"recent_custom_colors_argb":[4278190080]}"#).unwrap();
+        assert_eq!(prefs.recent_custom_colors_argb, [0xFF000000]);
+        assert_eq!(
+            prefs,
+            LocalUiPrefs {
+                recent_custom_colors_argb: vec![0xFF000000],
+                ..LocalUiPrefs::default()
+            }
+        );
+        assert!(prefs.editor_auto_pair_delimiters);
+        assert_eq!(
+            prefs.default_material_storage_mode,
+            MaterialStorageMode::LocalLink
+        );
+        assert!(!prefs.default_stylus_only_mode);
+        assert_eq!(prefs.default_document_layout, "split");
+    }
 
     #[test]
     fn legacy_learning_records_deserialize_with_defaults() {

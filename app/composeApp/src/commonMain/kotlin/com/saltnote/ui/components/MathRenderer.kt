@@ -147,13 +147,14 @@ fun SaltRichInlineText(
     linkColor: Color,
     modifier: Modifier = Modifier,
 ) {
+    val onOpenMaterial = LocalOnOpenMaterial.current
     val hasPossibleMath = remember(input) {
         input.indexOf('$') >= 0 || input.contains("\\(")
     }
 
     if (!hasPossibleMath) {
-        val plain = remember(input, codeBg, codeFg, linkColor) {
-            parseInlineMarkdown(input, codeBg, codeFg, linkColor)
+        val plain = remember(input, codeBg, codeFg, linkColor, onOpenMaterial) {
+            parseInlineMarkdown(input, codeBg, codeFg, linkColor, onOpenMaterial)
         }
         Text(
             text = plain,
@@ -164,8 +165,8 @@ fun SaltRichInlineText(
         return
     }
 
-    val parsed = remember(input, codeBg, codeFg, linkColor) {
-        parseInlineMarkdownWithMath(input, codeBg, codeFg, linkColor)
+    val parsed = remember(input, codeBg, codeFg, linkColor, onOpenMaterial) {
+        parseInlineMarkdownWithMath(input, codeBg, codeFg, linkColor, onOpenMaterial)
     }
 
     if (parsed.mathFormulas.isEmpty()) {
@@ -226,6 +227,7 @@ private fun parseInlineMarkdownWithMath(
     codeBg: Color,
     codeFg: Color,
     linkColor: Color,
+    onOpenMaterial: ((String) -> Unit)?,
 ): ParsedInlineResult {
     val formulas = mutableListOf<Pair<String, String>>()
     val annotated = buildAnnotatedString {
@@ -234,6 +236,7 @@ private fun parseInlineMarkdownWithMath(
             codeBg = codeBg,
             codeFg = codeFg,
             linkColor = linkColor,
+            onOpenMaterial = onOpenMaterial,
             formulas = formulas,
         )
     }
@@ -245,6 +248,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdownRecursive(
     codeBg: Color,
     codeFg: Color,
     linkColor: Color,
+    onOpenMaterial: ((String) -> Unit)?,
     formulas: MutableList<Pair<String, String>>,
 ) {
     var i = 0
@@ -328,7 +332,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdownRecursive(
             if (end > i + 2) {
                 val inner = input.substring(i + 2, end)
                 pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
-                appendInlineMarkdownRecursive(inner, codeBg, codeFg, linkColor, formulas)
+                appendInlineMarkdownRecursive(inner, codeBg, codeFg, linkColor, onOpenMaterial, formulas)
                 pop()
                 i = end + 2
                 continue
@@ -341,7 +345,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdownRecursive(
             if (end > i + 2) {
                 val inner = input.substring(i + 2, end)
                 pushStyle(SpanStyle(textDecoration = TextDecoration.LineThrough))
-                appendInlineMarkdownRecursive(inner, codeBg, codeFg, linkColor, formulas)
+                appendInlineMarkdownRecursive(inner, codeBg, codeFg, linkColor, onOpenMaterial, formulas)
                 pop()
                 i = end + 2
                 continue
@@ -354,7 +358,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdownRecursive(
             if (end > i + 1 && input[end - 1] != ' ') {
                 val inner = input.substring(i + 1, end)
                 pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
-                appendInlineMarkdownRecursive(inner, codeBg, codeFg, linkColor, formulas)
+                appendInlineMarkdownRecursive(inner, codeBg, codeFg, linkColor, onOpenMaterial, formulas)
                 pop()
                 i = end + 1
                 continue
@@ -363,22 +367,10 @@ private fun AnnotatedString.Builder.appendInlineMarkdownRecursive(
 
         // Link: [label](url)
         if (input[i] == '[') {
-            val closeBracket = input.indexOf(']', i + 1)
-            if (closeBracket > i + 1 && closeBracket + 1 < n && input[closeBracket + 1] == '(') {
-                val closeParen = input.indexOf(')', closeBracket + 2)
-                if (closeParen > closeBracket + 2) {
-                    val label = input.substring(i + 1, closeBracket)
-                    pushStyle(
-                        SpanStyle(
-                            color = linkColor,
-                            textDecoration = TextDecoration.Underline,
-                        ),
-                    )
-                    append(label)
-                    pop()
-                    i = closeParen + 1
-                    continue
-                }
+            val end = appendMarkdownLinkAt(input, i, linkColor, onOpenMaterial)
+            if (end != null) {
+                i = end
+                continue
             }
         }
 

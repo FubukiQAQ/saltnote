@@ -1367,19 +1367,36 @@ fn push_section_chunks(
 }
 
 fn snapshot_index_content(snap: &PageSnapshot) -> (String, Vec<ChunkRecord>) {
-    if snap.documents.is_empty() {
-        return (
+    let (mut body, chunks) = if snap.documents.is_empty() {
+        (
             snap.body_markdown.clone(),
             split_markdown_into_chunks(MAIN_DOC_ID, &snap.meta.title, &snap.body_markdown),
-        );
+        )
+    } else {
+        let chunks = snap
+            .documents
+            .iter()
+            .filter(|doc| !doc.deleted)
+            .flat_map(|doc| split_markdown_into_chunks(&doc.doc_id, &doc.title, &doc.body_markdown))
+            .collect();
+        (combine_documents_for_search(&snap.documents), chunks)
+    };
+    for material in snap.materials.iter().filter(|material| !material.deleted) {
+        for value in [
+            &material.title,
+            &material.file_name,
+            &material.file_ext,
+            &material.note,
+        ] {
+            if !value.trim().is_empty() {
+                if !body.is_empty() {
+                    body.push('\n');
+                }
+                body.push_str(value);
+            }
+        }
     }
-    let chunks = snap
-        .documents
-        .iter()
-        .filter(|doc| !doc.deleted)
-        .flat_map(|doc| split_markdown_into_chunks(&doc.doc_id, &doc.title, &doc.body_markdown))
-        .collect();
-    (combine_documents_for_search(&snap.documents), chunks)
+    (body, chunks)
 }
 
 fn write_page_index(
@@ -2552,6 +2569,65 @@ mod tests {
             .count();
         assert!(deep_in_plan <= 3, "Deep forgotten cards capped at <=20%");
 
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn material_metadata_is_searchable_only_in_the_page_index() {
+        let base = std::env::temp_dir().join(format!("saltnote_intel_materials_{}", new_ulid()));
+        let vault = VaultStore::open(&base, None).unwrap();
+        let engine = IntelEngine::open(vault.paths().sqlite_path()).unwrap();
+        let page = vault
+            .create_page(
+                "Physics",
+                PageMode::Study,
+                false,
+                vec![],
+                "# Waves\nFrequency and amplitude.",
+            )
+            .unwrap();
+        engine.rebuild_from_vault(&vault).unwrap();
+        let chunks = engine
+            .list_chunks_needing_embedding("test-model", true, 10)
+            .unwrap();
+        assert!(!chunks.is_empty());
+
+        vault
+            .add_page_material_local_link(
+                &page.page_id,
+                Some("Slides".into()),
+                "kinematicsdeck.pptx",
+                "pptx",
+                None,
+                42,
+                "content://local/secretbinding",
+                "interferometer diagrams",
+            )
+            .unwrap();
+        let mut snapshot = vault.get_page_snapshot(&page.page_id).unwrap();
+        engine.index_page_snapshot(&snapshot).unwrap();
+        for query in ["kinematicsdeck.pptx", "interferometer"] {
+            let hits = engine.search(query, 10).unwrap();
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].page_id, page.page_id);
+            assert!(engine
+                .query_grounding_chunks(query, None, true, None, 3, 1200)
+                .unwrap()
+                .is_empty());
+        }
+        assert!(engine.search("secretbinding", 10).unwrap().is_empty());
+        assert_eq!(
+            engine
+                .list_chunks_needing_embedding("test-model", true, 10)
+                .unwrap(),
+            chunks
+        );
+
+        snapshot.materials[0].deleted = true;
+        engine.index_page_snapshot(&snapshot).unwrap();
+        assert!(engine.search("kinematicsdeck", 10).unwrap().is_empty());
+        assert!(engine.search("interferometer", 10).unwrap().is_empty());
+        drop(engine);
         let _ = std::fs::remove_dir_all(&base);
     }
 

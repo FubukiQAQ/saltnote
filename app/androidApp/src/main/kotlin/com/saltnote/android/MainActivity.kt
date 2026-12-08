@@ -25,6 +25,7 @@ class MainActivity : ComponentActivity() {
     private var pendingCameraPermissionCallback: ((Boolean) -> Unit)? = null
     private var pendingMicPermissionCallback: ((Boolean) -> Unit)? = null
     private var pendingFolderTreeCallback: ((Uri?) -> Unit)? = null
+    private var pendingMaterialPickerCallback: ((Uri?) -> Unit)? = null
 
     private val cameraPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -45,6 +46,13 @@ class MainActivity : ComponentActivity() {
             val cb = pendingFolderTreeCallback
             pendingFolderTreeCallback = null
             cb?.invoke(uri)
+        }
+
+    private val materialPickerLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+            val callback = pendingMaterialPickerCallback
+            pendingMaterialPickerCallback = null
+            callback?.invoke(uri)
         }
 
     private val imagePickerLauncher =
@@ -79,6 +87,30 @@ class MainActivity : ComponentActivity() {
         AndroidPlatformContext.folderTreePickerBridge = { onResult ->
             pendingFolderTreeCallback = onResult
             folderTreePickerLauncher.launch(null)
+        }
+        AndroidPlatformContext.materialFilePickerBridge = { onResult ->
+            if (pendingMaterialPickerCallback == null) {
+                pendingMaterialPickerCallback = onResult
+                try {
+                    materialPickerLauncher.launch(
+                        arrayOf(
+                            "application/pdf",
+                            "application/vnd.ms-powerpoint",
+                            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                            "application/msword",
+                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                            "application/vnd.ms-excel",
+                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            "text/csv",
+                            "text/plain",
+                            "*/*",
+                        ),
+                    )
+                } catch (error: RuntimeException) {
+                    pendingMaterialPickerCallback = null
+                    throw error
+                }
+            }
         }
 
         val deviceName = defaultDeviceName()
@@ -139,6 +171,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        if (AndroidPlatformContext.lifecycleOwner === this) {
+            AndroidPlatformContext.materialFilePickerBridge = null
+        }
         SaltClientRegistry.isMainActivityActive.set(false)
         appState?.dispose()
     }
