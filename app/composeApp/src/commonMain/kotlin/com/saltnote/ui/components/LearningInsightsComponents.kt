@@ -1,26 +1,34 @@
 package com.saltnote.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -32,6 +40,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.saltnote.bridge.HaloCitationDto
@@ -39,7 +49,10 @@ import com.saltnote.bridge.RelatedNoteSparkDto
 import com.saltnote.ui.i18n.LocalSaltStrings
 import com.saltnote.ui.state.SaltAppState
 import com.saltnote.ui.state.WeaknessBriefingState
+import com.saltnote.ui.theme.SaltContours
+import com.saltnote.ui.theme.SaltEnergyPair
 import com.saltnote.ui.theme.SaltTheme
+import com.saltnote.ui.theme.saltTabularNums
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -51,12 +64,14 @@ fun MasteryRadarSection(
     onOpenBriefing: (scopeType: String, scopeKey: String, title: String) -> Unit,
 ) {
     val strings = LocalSaltStrings.current
+    val colors = SaltTheme.colors
     val insights = state.learningInsights ?: return
     var expanded by remember(compactMode) { mutableStateOf(!compactMode) }
-    SaltTonalSection(containerColor = SaltTheme.colors.paperSalt, contentPadding = if (compactMode) 12.dp else 18.dp) {
+    SaltTonalSection(contentPadding = if (compactMode) 14.dp else 18.dp) {
         SaltSectionHeader(
             icon = Icons.Rounded.Insights,
             title = strings.masteryRadarTitle,
+            energy = colors.energyEmerald,
             trailing = if (compactMode) {
                 {
                     IconButton(onClick = { expanded = !expanded }, modifier = Modifier.size(36.dp)) {
@@ -73,13 +88,40 @@ fun MasteryRadarSection(
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (expanded && insights.totalCards > 0) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                MasteryMetric(strings.masteryAvgRetention, "${(insights.avgRetrievability * 100).roundToInt()}%", Modifier.weight(1f))
-                MasteryMetric(strings.masteryReviewed7d, insights.reviewedLast7d.toString(), Modifier.weight(1f))
+            Row(
+                Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                MasteryMetric(
+                    label = strings.masteryAvgRetention,
+                    value = "${(insights.avgRetrievability * 100).roundToInt()}%",
+                    energy = colors.energyEmerald,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    retention = insights.avgRetrievability.toFloat(),
+                )
+                MasteryMetric(
+                    label = strings.masteryReviewed7d,
+                    value = insights.reviewedLast7d.toString(),
+                    energy = colors.energyCobalt,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                )
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                MasteryMetric(strings.masteryCriticalCount, insights.criticalRescueCount.toString(), Modifier.weight(1f))
-                MasteryMetric(strings.masteryLeechCount, insights.leechCount.toString(), Modifier.weight(1f))
+            Row(
+                Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                MasteryMetric(
+                    label = strings.masteryCriticalCount,
+                    value = insights.criticalRescueCount.toString(),
+                    energy = if (insights.criticalRescueCount > 0) colors.energyCoral else colors.energyMineral,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                )
+                MasteryMetric(
+                    label = strings.masteryLeechCount,
+                    value = insights.leechCount.toString(),
+                    energy = if (insights.leechCount > 0) colors.energyAmber else colors.energyMineral,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                )
             }
             val topics = insights.weakestPages.take(2) + insights.weakestTags.take(2)
             if (topics.isNotEmpty()) {
@@ -90,7 +132,13 @@ fun MasteryRadarSection(
                 val label = if (topic.isTag) "#${topic.label.removePrefix("#")}" else topic.label
                 val scopeType = if (topic.isTag) "tag" else "page"
                 val scopeKey = topic.pageId ?: topic.key
-                Column(Modifier.fillMaxWidth()) {
+                val retention = topic.avgRetrievability.toFloat()
+                val energy = when {
+                    retention >= 0.75f -> colors.energyEmerald
+                    retention >= 0.45f -> colors.energyAmber
+                    else -> colors.energyCoral
+                }
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -98,24 +146,37 @@ fun MasteryRadarSection(
                     ) {
                         Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${(topic.avgRetrievability * 100).roundToInt()}%",
-                            style = MaterialTheme.typography.labelMedium)
+                        Text(
+                            "${(topic.avgRetrievability * 100).roundToInt()}%",
+                            style = MaterialTheme.typography.labelMedium.saltTabularNums(),
+                            color = energy.onSoft,
+                        )
                     }
+                    RetentionBar(retention, energy)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         SaltAssistChip(
                             onClick = {
                                 onStartFocusedReview(topic.pageId, topic.key.takeIf { topic.isTag }, label)
                             },
                             label = { Text(strings.startFocusedReview) },
+                            energy = colors.energyEmerald,
                         )
                         SaltAssistChip(
                             onClick = { onOpenBriefing(scopeType, scopeKey, "${strings.weaknessBriefingTitle} · $label") },
                             label = { Text(strings.openWeaknessBriefing) },
+                            energy = colors.energyCobalt,
                         )
                     }
                 }
             }
-            FilledTonalButton(onClick = { onOpenBriefing("global", "", strings.weaknessBriefingTitle) }) {
+            FilledTonalButton(
+                onClick = { onOpenBriefing("global", "", strings.weaknessBriefingTitle) },
+                shape = SaltContours.Pill,
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = colors.energyEmerald.soft,
+                    contentColor = colors.energyEmerald.onSoft,
+                ),
+            ) {
                 Text(strings.weaknessBriefingTitle)
             }
         }
@@ -123,15 +184,46 @@ fun MasteryRadarSection(
 }
 
 @Composable
-private fun MasteryMetric(label: String, value: String, modifier: Modifier = Modifier) {
+private fun MasteryMetric(
+    label: String,
+    value: String,
+    energy: SaltEnergyPair,
+    modifier: Modifier = Modifier,
+    retention: Float? = null,
+) {
     Surface(
         modifier = modifier,
-        shape = MaterialTheme.shapes.medium,
-        color = SaltTheme.colors.haloEmeraldSoft,
+        shape = SaltContours.Card,
+        color = energy.soft,
+        contentColor = energy.onSoft,
+        border = BorderStroke(1.dp, energy.border),
     ) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-            Text(value, style = MaterialTheme.typography.titleMedium)
-            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(
+            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(value, style = MaterialTheme.typography.titleLarge.saltTabularNums())
+            Text(label, style = MaterialTheme.typography.labelSmall)
+            if (retention != null) RetentionBar(retention, energy)
+        }
+    }
+}
+
+@Composable
+private fun RetentionBar(retention: Float, energy: SaltEnergyPair) {
+    Box(
+        Modifier.fillMaxWidth().height(3.dp).background(energy.border, SaltContours.Pill),
+    ) {
+        if (retention > 0f) {
+            Box(
+                Modifier
+                    .fillMaxWidth(retention.coerceAtMost(1f))
+                    .fillMaxHeight()
+                    .background(
+                        Brush.horizontalGradient(listOf(energy.core, lerp(energy.core, energy.intersection, 0.35f))),
+                        SaltContours.Pill,
+                    ),
+            )
         }
     }
 }
@@ -144,22 +236,44 @@ fun WeaknessBriefingDialog(
     onCloseAndCancel: () -> Unit,
 ) {
     val strings = LocalSaltStrings.current
+    val colors = SaltTheme.colors
+    val energy = colors.energyEmerald
+    val isBusy = briefing.isStreaming || briefing.isSaving
     AlertDialog(
         onDismissRequest = onCloseAndCancel,
-        title = { Text(briefing.title) },
-        text = {
-            Column(
-                Modifier.fillMaxWidth().heightIn(max = 430.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+        shape = SaltContours.Dialog,
+        containerColor = colors.floatingChromeBg,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (briefing.isStreaming || briefing.isSaving) {
-                    LinearProgressIndicator(Modifier.fillMaxWidth(), color = SaltTheme.colors.haloEmerald)
-                }
-                briefing.errorMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                if (briefing.markdown.isNotBlank()) MarkdownContent(briefing.markdown)
-                LearningCitationChips(briefing.citations, onOpenCitation)
-                if (briefing.savedDocId != null) {
-                    Text(strings.savedAsSubDocumentToast, style = MaterialTheme.typography.labelMedium)
+                SaltFacetIcon(Icons.Rounded.Insights, energy)
+                Text(briefing.title)
+            }
+        },
+        text = {
+            SaltEnergySurface(
+                energy = energy,
+                isEnergized = isBusy,
+                isHighlighted = !isBusy && briefing.errorMessage == null,
+                shape = SaltContours.Card,
+                containerColor = colors.surfaceSection,
+                showTopAura = true,
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = 430.dp).verticalScroll(rememberScrollState()).padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (isBusy) {
+                        SaltEnergyProgressBar(modifier = Modifier.progressSemantics(), energy = energy)
+                    }
+                    briefing.errorMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    if (briefing.markdown.isNotBlank()) MarkdownContent(briefing.markdown)
+                    LearningCitationChips(briefing.citations, onOpenCitation)
+                    if (briefing.savedDocId != null) {
+                        Text(strings.savedAsSubDocumentToast, style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             }
         },
@@ -167,13 +281,20 @@ fun WeaknessBriefingDialog(
             if (!briefing.isStreaming && briefing.errorMessage == null && briefing.markdown.isNotBlank() &&
                 briefing.savedDocId == null
             ) {
-                FilledTonalButton(onClick = onSaveAsSubDoc, enabled = !briefing.isSaving) {
+                FilledTonalButton(
+                    onClick = onSaveAsSubDoc,
+                    enabled = !briefing.isSaving,
+                    shape = SaltContours.Pill,
+                    colors = ButtonDefaults.filledTonalButtonColors(containerColor = energy.soft, contentColor = energy.onSoft),
+                ) {
                     Text(strings.saveAsSubDocument)
                 }
             }
         },
         dismissButton = {
-            TextButton(onClick = onCloseAndCancel) { Text(if (briefing.isStreaming) strings.cancel else strings.close) }
+            TextButton(onClick = onCloseAndCancel, shape = SaltContours.Pill) {
+                Text(if (briefing.isStreaming) strings.cancel else strings.close)
+            }
         },
     )
 }
@@ -183,6 +304,7 @@ fun WeaknessBriefingDialog(
 internal fun LearningCitationChips(citations: List<HaloCitationDto>, onOpenCitation: (String) -> Unit) {
     if (citations.isEmpty()) return
     val strings = LocalSaltStrings.current
+    val colors = SaltTheme.colors
     Column {
         Text(strings.haloCitationsTitle, style = MaterialTheme.typography.labelMedium)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -190,6 +312,7 @@ internal fun LearningCitationChips(citations: List<HaloCitationDto>, onOpenCitat
                 SaltAssistChip(
                     onClick = { onOpenCitation(citation.pageId) },
                     label = { Text(citation.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    energy = colors.energyCobalt,
                 )
             }
         }
@@ -199,18 +322,22 @@ internal fun LearningCitationChips(citations: List<HaloCitationDto>, onOpenCitat
 @Composable
 fun RelatedSparksStrip(sparks: List<RelatedNoteSparkDto>, onOpenPage: (String) -> Unit) {
     val strings = LocalSaltStrings.current
+    val colors = SaltTheme.colors
+    val energy = colors.energyAmber
     var expanded by remember { mutableStateOf(false) }
-    SaltTonalSection(contentPadding = 10.dp, shape = MaterialTheme.shapes.medium) {
+    SaltTonalSection(contentPadding = 10.dp, shape = SaltContours.Card) {
         Surface(
             onClick = { expanded = !expanded },
             modifier = Modifier.fillMaxWidth(),
-            shape = MaterialTheme.shapes.small,
-            color = SaltTheme.colors.haloEmeraldSoft,
+            shape = SaltContours.Chip,
+            color = colors.surfaceSubtle,
         ) {
             Row(
                 Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                SaltFacetIcon(Icons.Rounded.AutoAwesome, energy, containerSize = 26.dp, iconSize = 14.dp)
                 Text(strings.relatedSparksTitle, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
                 Icon(
                     if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
@@ -219,10 +346,12 @@ fun RelatedSparksStrip(sparks: List<RelatedNoteSparkDto>, onOpenPage: (String) -
                 )
             }
         }
-        if (expanded) {
-            if (sparks.isEmpty()) Text(strings.relatedSparksEmpty, style = MaterialTheme.typography.bodySmall)
-            sparks.forEach { spark ->
-                RelatedSparkChip(spark, onOpenPage)
+        AnimatedVisibility(visible = expanded) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (sparks.isEmpty()) Text(strings.relatedSparksEmpty, style = MaterialTheme.typography.bodySmall)
+                sparks.forEach { spark ->
+                    RelatedSparkChip(spark, onOpenPage)
+                }
             }
         }
     }
@@ -231,15 +360,18 @@ fun RelatedSparksStrip(sparks: List<RelatedNoteSparkDto>, onOpenPage: (String) -
 @Composable
 internal fun RelatedSparkChip(spark: RelatedNoteSparkDto, onOpenPage: (String) -> Unit) {
     val strings = LocalSaltStrings.current
+    val energy = SaltTheme.colors.energyEmerald
     SaltAssistChip(
         onClick = { onOpenPage(spark.pageId) },
         label = { Text(spark.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         trailingIcon = {
             if (spark.dueCardCount > 0) {
-                Surface(shape = MaterialTheme.shapes.small, color = SaltTheme.colors.haloEmeraldSoft,
-                    border = BorderStroke(1.dp, SaltTheme.colors.hairlineDivider)) {
-                    Text("${spark.dueCardCount} ${strings.todayPulseDue}",
-                        Modifier.padding(horizontal = 6.dp, vertical = 2.dp), style = MaterialTheme.typography.labelSmall)
+                Surface(shape = SaltContours.Pill, color = energy.soft, contentColor = energy.onSoft) {
+                    Text(
+                        "${spark.dueCardCount} ${strings.todayPulseDue}",
+                        Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        style = MaterialTheme.typography.labelSmall.saltTabularNums(),
+                    )
                 }
             }
         },

@@ -25,15 +25,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.automirrored.rounded.Subject
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixOff
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Code
@@ -89,8 +86,9 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
@@ -103,6 +101,7 @@ import com.saltnote.bridge.StrokeSample
 import com.saltnote.ui.i18n.LocalSaltStrings
 import com.saltnote.ui.platform.PlatformInkSurface
 import com.saltnote.ui.state.DocumentLayoutMode
+import com.saltnote.ui.theme.SaltContours
 import com.saltnote.ui.theme.SaltTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -246,6 +245,7 @@ fun DocumentEditorView(
         updateEditorValue(processAutoPairEdit(textFieldValue, value, autoPairDelimiters))
     }
 
+    val compactBottomInset = LocalSaltCompactBottomBarInset.current
     val effectiveLayout = if (isCompact && layoutMode == DocumentLayoutMode.Split) {
         DocumentLayoutMode.PreviewOnly
     } else {
@@ -310,11 +310,12 @@ fun DocumentEditorView(
             }
 
             // Floating Top-Right Studio HUD Pill
+            val energy = SaltTheme.colors.energyCobalt
             SaltFloatingPill(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(12.dp),
-                shape = RoundedCornerShape(24.dp),
+                shape = SaltContours.Pill,
                 shadowElevation = 6.dp,
             ) {
                 Row(
@@ -326,8 +327,10 @@ fun DocumentEditorView(
                     Box {
                         SaltCompactSurface(
                             onClick = { docMenuExpanded = true },
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = SaltContours.Pill,
+                            color = energy.soft,
+                            contentColor = energy.onSoft,
+                            border = BorderStroke(1.dp, energy.border),
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -414,8 +417,9 @@ fun DocumentEditorView(
 
                     SaltCompactSurface(
                         onClick = onToggleLargeScreenMode,
-                        shape = RoundedCornerShape(50),
-                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = SaltContours.Pill,
+                        color = energy.soft,
+                        contentColor = energy.onSoft,
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -425,14 +429,12 @@ fun DocumentEditorView(
                             Icon(
                                 imageVector = Icons.Rounded.FullscreenExit,
                                 contentDescription = strings.exitLargeScreenMode,
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                 modifier = Modifier.size(17.dp),
                             )
                             if (!isCompact) {
                                 Text(
                                     text = strings.escToExitHint,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 )
                             }
                         }
@@ -443,7 +445,12 @@ fun DocumentEditorView(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = if (isCompact) 10.dp else 14.dp, vertical = 8.dp),
+                    .padding(
+                        start = if (isCompact) 10.dp else 14.dp,
+                        end = if (isCompact) 10.dp else 14.dp,
+                        top = 8.dp,
+                        bottom = if (isCompact && compactBottomInset > 0.dp) 0.dp else 8.dp,
+                    ),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 // Single unified slim floating capsule document bar (tabs pill + right tools pill)
@@ -453,7 +460,7 @@ fun DocumentEditorView(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     SaltFloatingPill(
-                        shape = RoundedCornerShape(50),
+                        shape = SaltContours.Pill,
                         shadowElevation = 3.dp,
                         modifier = Modifier.weight(1f),
                     ) {
@@ -470,7 +477,7 @@ fun DocumentEditorView(
                     }
 
                     SaltFloatingPill(
-                        shape = RoundedCornerShape(50),
+                        shape = SaltContours.Pill,
                         shadowElevation = 3.dp,
                     ) {
                         Row(
@@ -581,7 +588,7 @@ private fun DocumentContentBody(
     val strings = LocalSaltStrings.current
     val editorTextStyle = (if (isCompact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge)
         .copy(
-            fontFamily = FontFamily.Monospace,
+            fontFamily = SaltTheme.fonts.mono,
             color = MaterialTheme.colorScheme.onSurface,
         )
 
@@ -666,7 +673,7 @@ private fun DocumentContentBody(
                             modifier = Modifier
                                 .width(4.dp)
                                 .height(36.dp)
-                                .clip(RoundedCornerShape(2.dp))
+                                .clip(SaltContours.Pill)
                                 .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)),
                         )
                     }
@@ -700,15 +707,20 @@ private fun FramelessPaperEditorPane(
 ) {
     Surface(
         modifier = modifier,
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        shape = MaterialTheme.shapes.medium,
-        border = BorderStroke(1.dp, SaltTheme.colors.hairlineDivider),
+        color = SaltTheme.colors.surfaceSection,
+        shape = SaltContours.Card,
+        border = BorderStroke(1.dp, SaltTheme.colors.cardBorderSubtle),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 18.dp),
+                .padding(
+                    start = 24.dp,
+                    end = 24.dp,
+                    top = 20.dp,
+                    bottom = 20.dp + LocalSaltCompactBottomBarInset.current,
+                ),
         ) {
             if (textFieldValue.text.isEmpty()) {
                 Text(
@@ -784,9 +796,9 @@ private fun QuickFormatChip(
 ) {
     SaltCompactSurface(
         onClick = onClick,
-        shape = RoundedCornerShape(50),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, SaltTheme.colors.hairlineDivider),
+        shape = SaltContours.Chip,
+        color = SaltTheme.colors.surfaceSubtle,
+        border = BorderStroke(1.dp, SaltTheme.colors.cardBorderSubtle),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -885,7 +897,7 @@ private fun DocumentSaltHaloButton(
     var pressedPayload by remember { mutableStateOf<TextHaloPayload?>(null) }
     val latestPayload by rememberUpdatedState(payload)
     Box {
-        SaltCompactSurface(
+        SaltEnergySurface(
             modifier = Modifier.pointerInput(Unit) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -900,24 +912,25 @@ private fun DocumentSaltHaloButton(
                     }
                 }
             },
-            onClick = {
-                menuPayload = pressedPayload ?: latestPayload
-                expanded = true
-            },
-            shape = RoundedCornerShape(50),
-            color = extColors.haloAmberSoft,
-            border = BorderStroke(1.dp, extColors.haloAmber.copy(alpha = 0.65f)),
+            energy = null,
+            isEnergized = false,
+            isHighlighted = true,
+            shape = SaltContours.Pill,
+            containerColor = extColors.surfaceSection,
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                modifier = Modifier
+                    .clickable {
+                        menuPayload = pressedPayload ?: latestPayload
+                        expanded = true
+                    }
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.AutoAwesome,
-                    contentDescription = strings.saltHaloToolsLabel,
-                    tint = extColors.haloAmber,
-                    modifier = Modifier.size(14.dp),
+                SaltCrystalLogo(
+                    size = 14.dp,
+                    modifier = Modifier.semantics { contentDescription = strings.saltHaloToolsLabel },
                 )
                 Text(
                     text = strings.saltHaloToolsLabel,
@@ -945,14 +958,14 @@ private fun DocumentSaltHaloButton(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             val presets = listOf(
-                Triple("builtin.amber_expand", strings.amberExpandChip, extColors.haloAmber),
-                Triple("builtin.glacier_card", strings.glacierCardChip, extColors.haloGlacier),
-                Triple("builtin.emerald_tutor", strings.socraticTutorChip, extColors.haloEmerald),
+                Triple("builtin.amber_expand", strings.amberExpandChip, extColors.energyAmber),
+                Triple("builtin.glacier_card", strings.glacierCardChip, extColors.energyCobalt),
+                Triple("builtin.emerald_tutor", strings.socraticTutorChip, extColors.energyEmerald),
             )
-            presets.forEach { (presetId, label, color) ->
+            presets.forEach { (presetId, label, energy) ->
                 DropdownMenuItem(
                     text = { Text(label) },
-                    leadingIcon = { Box(Modifier.size(10.dp).clip(CircleShape).background(color)) },
+                    leadingIcon = { SaltLuminousOrb(energy.core, energy.luminous, pulsing = false, size = 10.dp) },
                     onClick = {
                         expanded = false
                         onTrigger(presetId, menuPayload.selectedText, menuPayload.anchorOffset)
@@ -975,6 +988,8 @@ private fun DocumentTabStrip(
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalSaltStrings.current
+    val colors = SaltTheme.colors
+    val energy = colors.energyCobalt
     Row(
         modifier = modifier.horizontalScroll(rememberScrollState()),
         verticalAlignment = Alignment.CenterVertically,
@@ -992,15 +1007,11 @@ private fun DocumentTabStrip(
                             onSwitchDoc(doc.docId)
                         }
                     },
-                    shape = RoundedCornerShape(50),
-                    color = if (selected) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerLow
-                    },
+                    shape = SaltContours.Pill,
+                    color = if (selected) energy.soft else colors.surfaceSubtle,
                     border = BorderStroke(
                         width = 1.dp,
-                        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else SaltTheme.colors.hairlineDivider,
+                        color = if (selected) energy.border else colors.cardBorderSubtle,
                     ),
                 ) {
                     Row(
@@ -1013,7 +1024,7 @@ private fun DocumentTabStrip(
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                             color = if (selected) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
+                                energy.onSoft
                             } else {
                                 MaterialTheme.colorScheme.onSurface
                             },
@@ -1025,7 +1036,7 @@ private fun DocumentTabStrip(
                             Icon(
                                 imageVector = Icons.Rounded.KeyboardArrowDown,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                tint = energy.onSoft,
                                 modifier = Modifier.size(14.dp),
                             )
                         }
@@ -1075,6 +1086,8 @@ private fun DocumentLayoutModePill(
     onSelectLayout: (DocumentLayoutMode) -> Unit,
 ) {
     val strings = LocalSaltStrings.current
+    val colors = SaltTheme.colors
+    val energy = colors.energyCobalt
     val options = if (isCompact) {
         listOf(
             DocumentLayoutMode.EditOnly to Pair(Icons.Rounded.Create, strings.layoutEditOnly),
@@ -1088,9 +1101,9 @@ private fun DocumentLayoutModePill(
         )
     }
     Surface(
-        shape = RoundedCornerShape(50),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, SaltTheme.colors.hairlineDivider),
+        shape = SaltContours.Pill,
+        color = colors.surfaceSubtle,
+        border = BorderStroke(1.dp, colors.cardBorderSubtle),
     ) {
         Row(
             modifier = Modifier.padding(2.dp),
@@ -1101,9 +1114,9 @@ private fun DocumentLayoutModePill(
                 val selected = effectiveLayout == mode
                 SaltCompactSurface(
                     onClick = { onSelectLayout(mode) },
-                    shape = RoundedCornerShape(50),
-                    color = if (selected) MaterialTheme.colorScheme.surfaceContainerLowest else Color.Transparent,
-                    shadowElevation = if (selected) 1.dp else 0.dp,
+                    shape = SaltContours.Pill,
+                    color = if (selected) energy.soft else Color.Transparent,
+                    border = if (selected) BorderStroke(1.dp, energy.border) else null,
                 ) {
                     Box(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
@@ -1113,7 +1126,7 @@ private fun DocumentLayoutModePill(
                             imageVector = iconAndDesc.first,
                             contentDescription = iconAndDesc.second,
                             tint = if (selected) {
-                                MaterialTheme.colorScheme.primary
+                                energy.onSoft
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             },
@@ -1193,7 +1206,12 @@ private fun DocumentPreviewPane(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 22.dp, vertical = 20.dp),
+                .padding(
+                    start = 22.dp,
+                    end = 22.dp,
+                    top = 20.dp,
+                    bottom = 20.dp + LocalSaltCompactBottomBarInset.current,
+                ),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             segments.forEach { seg ->
@@ -1306,6 +1324,7 @@ private fun InlineEmbeddedCanvasBlock(
                         viewportMinY = -64f,
                         viewportMaxX = size.width + 64f,
                         viewportMaxY = size.height + 64f,
+                        overrideColor = inkColor,
                     )
                 }
 

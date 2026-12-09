@@ -1,5 +1,15 @@
 package com.saltnote.ui
 
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.runDesktopComposeUiTest
+import androidx.compose.ui.text.font.FontListFontFamily
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
@@ -8,6 +18,7 @@ import com.saltnote.bridge.StrokeSample
 import com.saltnote.ui.components.CalloutKind
 import com.saltnote.ui.components.CommandPaletteAction
 import com.saltnote.ui.components.LanPairingCodec
+import com.saltnote.ui.components.LocalSaltCompactBottomBarInset
 import com.saltnote.ui.components.MdBlock
 import com.saltnote.ui.components.StrokeGeometry
 import com.saltnote.ui.components.colorToHexString
@@ -19,6 +30,7 @@ import com.saltnote.ui.components.normalizeVaultImageRelPath
 import com.saltnote.ui.components.parseDocumentOutlineHeadings
 import com.saltnote.ui.components.parseHexColorOrNull
 import com.saltnote.ui.components.parseMarkdownBlocks
+import com.saltnote.ui.components.resolveAdaptiveInlineStrokeColor
 import com.saltnote.ui.components.stripMathDelimiters
 import com.saltnote.ui.i18n.AppLanguage
 import com.saltnote.ui.i18n.SaltV05BetaStrings
@@ -27,7 +39,13 @@ import com.saltnote.ui.i18n.resolveAppLanguage
 import com.saltnote.ui.i18n.stringsFor
 import com.saltnote.ui.state.WindowTier
 import com.saltnote.ui.state.resolveWindowTier
+import com.saltnote.ui.theme.SaltExtendedColors
+import com.saltnote.ui.theme.SaltFontFamilies
+import com.saltnote.ui.theme.SaltNoteTheme
+import com.saltnote.ui.theme.SaltTheme
+import com.saltnote.ui.theme.energyForHaloPreset
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -628,5 +646,119 @@ class SaltUiComponentsTest {
         assertEquals(1, mathNotes.size)
         assertEquals("n1", mathNotes[0].id)
         assertTrue(filterCommandPaletteItems("nonexistent", actions).isEmpty())
+    }
+
+    @Test
+    fun designLanguageV2EnergyTokensCoverPresetsAndThemes() = assertForDesignLanguageThemes { colors ->
+        val expected = mapOf(
+            "builtin.amber_expand" to colors.energyAmber,
+            "builtin.glacier_card" to colors.energyCobalt,
+            "builtin.mineral_ocr" to colors.energyMineral,
+            "builtin.emerald_tutor" to colors.energyEmerald,
+        )
+        val actual = expected.keys.associateWith { colors.energyForHaloPreset(it) }
+        assertEquals(expected, actual)
+        assertEquals(4, actual.values.toSet().size)
+        assertEquals(5, colors.spectrum.size)
+        assertEquals(5, colors.spectrum.toSet().size)
+    }
+
+    @Test
+    fun designLanguageV2EnergyLabelsMeetWcagAaContrast() = assertForDesignLanguageThemes { colors ->
+        val palettes = mapOf(
+            "Cobalt" to colors.energyCobalt,
+            "Amber" to colors.energyAmber,
+            "Emerald" to colors.energyEmerald,
+            "Coral" to colors.energyCoral,
+            "Mineral" to colors.energyMineral,
+        )
+        palettes.forEach { (name, energy) ->
+            val theme = if (colors.isDark) "Dark" else "Light"
+            assertEquals(1f, energy.soft.alpha, "$theme $name soft must be opaque")
+            assertEquals(1f, energy.onSoft.alpha, "$theme $name onSoft must be opaque")
+            val contrast = contrastRatio(energy.onSoft, energy.soft)
+            assertTrue(contrast >= 4.5, "$theme $name soft/onSoft contrast is $contrast:1, expected at least 4.5:1")
+        }
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun inlineCanvasAdaptiveStrokeColorAdaptsAcrossThemes() {
+        for (darkTheme in listOf(false, true)) {
+            runDesktopComposeUiTest(width = 1, height = 1) {
+                lateinit var scheme: ColorScheme
+                setContent {
+                    SaltNoteTheme(darkTheme = darkTheme) {
+                        val themeScheme = MaterialTheme.colorScheme
+                        SideEffect { scheme = themeScheme }
+                    }
+                }
+                runOnIdle {
+                    val theme = if (darkTheme) "Dark" else "Light"
+                    val pen = resolveAdaptiveInlineStrokeColor("pen", scheme.onSurface)
+                    assertEquals(scheme.onSurface, pen, "$theme pen ink")
+                    val contrast = contrastRatio(pen, scheme.surfaceContainerLowest)
+                    assertTrue(contrast >= 7.0, "$theme inline pen contrast is $contrast:1, expected at least 7.0:1")
+
+                    val highlighter = resolveAdaptiveInlineStrokeColor("highlighter", scheme.onSurface)
+                    assertEquals(scheme.onSurface, highlighter.copy(alpha = 1f), "$theme highlighter ink")
+                    assertEquals(
+                        StrokeGeometry.HIGHLIGHTER_ALPHA,
+                        highlighter.alpha,
+                        1f / 255f,
+                        "$theme highlighter alpha",
+                    )
+                }
+            }
+        }
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun saltThemeProvidesBundledFontFamiliesAndCompactInsetDefault() = runDesktopComposeUiTest(width = 1, height = 1) {
+        lateinit var fonts: SaltFontFamilies
+        var compactInset = Dp.Unspecified
+        setContent {
+            SaltNoteTheme {
+                val themeFonts = SaltTheme.fonts
+                val inset = LocalSaltCompactBottomBarInset.current
+                SideEffect {
+                    fonts = themeFonts
+                    compactInset = inset
+                }
+            }
+        }
+        runOnIdle {
+            assertTrue(fonts.ui is FontListFontFamily, "UI family should load bundled fonts")
+            assertTrue(fonts.mono is FontListFontFamily, "Monospace family should load bundled fonts")
+            assertNotEquals(fonts.ui, fonts.mono)
+            assertEquals(0.dp, compactInset)
+        }
+    }
+
+    private fun contrastRatio(foreground: Color, background: Color): Double {
+        val foregroundLuminance = foreground.luminance()
+        val backgroundLuminance = background.luminance()
+        return (maxOf(foregroundLuminance, backgroundLuminance) + 0.05) /
+            (minOf(foregroundLuminance, backgroundLuminance) + 0.05)
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    private fun assertForDesignLanguageThemes(assertions: (SaltExtendedColors) -> Unit) {
+        for (darkTheme in listOf(false, true)) {
+            runDesktopComposeUiTest(width = 1, height = 1) {
+                lateinit var colors: SaltExtendedColors
+                setContent {
+                    SaltNoteTheme(darkTheme = darkTheme) {
+                        val themeColors = SaltTheme.colors
+                        SideEffect { colors = themeColors }
+                    }
+                }
+                runOnIdle {
+                    assertEquals(darkTheme, colors.isDark)
+                    assertions(colors)
+                }
+            }
+        }
     }
 }

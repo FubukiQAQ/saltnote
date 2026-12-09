@@ -2,7 +2,6 @@ package com.saltnote.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
@@ -21,9 +20,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.NoteAdd
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -45,7 +44,7 @@ import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Style
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -71,6 +70,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -81,8 +81,11 @@ import com.saltnote.bridge.InboxKindDto
 import com.saltnote.ui.components.AutoSyncStatusPill
 import com.saltnote.ui.components.SaltAssistChip
 import com.saltnote.ui.components.SaltEmptyState
+import com.saltnote.ui.components.SaltEnergyProgressBar
+import com.saltnote.ui.components.SaltEnergySurface
+import com.saltnote.ui.components.SaltFacetIcon
 import com.saltnote.ui.components.SaltFilterChip
-import com.saltnote.ui.components.SaltHairlineDivider
+import com.saltnote.ui.components.SaltLuminousOrb
 import com.saltnote.ui.components.SaltTonalSection
 import com.saltnote.ui.i18n.LocalSaltStrings
 import com.saltnote.ui.platform.PlatformVoiceRecorderSession
@@ -93,7 +96,10 @@ import com.saltnote.ui.platform.requestMicrophonePermission
 import com.saltnote.ui.platform.startVoiceRecording
 import com.saltnote.ui.state.NavTab
 import com.saltnote.ui.state.SaltAppState
+import com.saltnote.ui.theme.SaltContours
+import com.saltnote.ui.theme.SaltEnergyPair
 import com.saltnote.ui.theme.SaltTheme
+import com.saltnote.ui.theme.saltTabularNums
 import kotlinx.coroutines.delay
 
 internal enum class InboxKindFilter {
@@ -120,6 +126,7 @@ fun FragmentHubScreen(
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalSaltStrings.current
+    val extColors = SaltTheme.colors
     var previewPhotoItem by remember { mutableStateOf<InboxItemViewDto?>(null) }
     var kindFilter by remember { mutableStateOf(InboxKindFilter.All) }
 
@@ -147,16 +154,28 @@ fun FragmentHubScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = strings.inboxTitle,
-                            style = if (isWideScreen) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.headlineSmall,
+                    Row(
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        SaltFacetIcon(
+                            icon = Icons.Rounded.Inbox,
+                            energy = extColors.energyAmber,
+                            containerSize = 36.dp,
+                            iconSize = 19.dp,
                         )
-                        Text(
-                            text = "${state.inboxItems.size} ${strings.notesCountSuffix}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = strings.inboxTitle,
+                                style = if (isWideScreen) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.headlineSmall,
+                            )
+                            Text(
+                                text = "${state.inboxItems.size} ${strings.notesCountSuffix}",
+                                style = MaterialTheme.typography.bodySmall.saltTabularNums(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                     AutoSyncStatusPill(
                         status = state.autoSyncStatus,
@@ -185,6 +204,11 @@ fun FragmentHubScreen(
                 ) {
                     FilledTonalButton(
                         onClick = { state.showCameraCaptureModal = true },
+                        shape = SaltContours.Pill,
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = extColors.energyCobalt.soft,
+                            contentColor = extColors.energyCobalt.onSoft,
+                        ),
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     ) {
@@ -194,6 +218,11 @@ fun FragmentHubScreen(
                     }
                     FilledTonalButton(
                         onClick = { state.showVoiceCaptureModal = true },
+                        shape = SaltContours.Pill,
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = extColors.energyEmerald.soft,
+                            contentColor = extColors.energyEmerald.onSoft,
+                        ),
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     ) {
@@ -203,6 +232,11 @@ fun FragmentHubScreen(
                     }
                     FilledTonalButton(
                         onClick = { state.showQuickTextCaptureModal = true },
+                        shape = SaltContours.Pill,
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = extColors.energyAmber.soft,
+                            contentColor = extColors.energyAmber.onSoft,
+                        ),
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     ) {
@@ -269,6 +303,7 @@ internal fun MicroReviewEntryCard(
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalSaltStrings.current
+    val extColors = SaltTheme.colors
     SaltTonalSection(
         modifier = modifier,
         contentPadding = 16.dp,
@@ -283,20 +318,7 @@ internal fun MicroReviewEntryCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.weight(1f),
             ) {
-                Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    shape = CircleShape,
-                    modifier = Modifier.size(34.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.Rounded.Style,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
+                SaltFacetIcon(Icons.Rounded.Style, extColors.energyEmerald)
                 Column {
                     Text(strings.hubMicroReviewTitle, style = MaterialTheme.typography.titleMedium)
                     Text(
@@ -311,12 +333,7 @@ internal fun MicroReviewEntryCard(
                 }
             }
             if (state.dueCards.isNotEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .size(9.dp)
-                        .clip(CircleShape)
-                        .background(SaltTheme.colors.haloGlacier),
-                )
+                SaltLuminousOrb(extColors.energyEmerald.core, extColors.energyEmerald.luminous, pulsing = false)
             }
         }
 
@@ -329,13 +346,19 @@ internal fun MicroReviewEntryCard(
                 SaltFilterChip(
                     selected = state.microSessionBudgetSecs == secs,
                     onClick = { state.microSessionBudgetSecs = secs },
-                    label = { Text(label) },
+                    label = { Text(label, style = MaterialTheme.typography.labelMedium.saltTabularNums()) },
+                    energy = extColors.energyEmerald,
                 )
             }
             Spacer(Modifier.weight(1f))
             Button(
                 onClick = onStartReview,
+                shape = SaltContours.Pill,
                 enabled = state.dueCards.isNotEmpty(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = extColors.energyEmerald.soft,
+                    contentColor = extColors.energyEmerald.onSoft,
+                ),
             ) {
                 Icon(Icons.Rounded.Bolt, null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
@@ -357,12 +380,14 @@ internal fun InboxKindFilterBar(
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(
             modifier = Modifier
                 .weight(1f)
-                .horizontalScroll(rememberScrollState()),
+                .clipToBounds()
+                .horizontalScroll(rememberScrollState())
+                .padding(end = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -411,177 +436,182 @@ internal fun InboxTimelineCard(
 ) {
     val strings = LocalSaltStrings.current
     val extColors = SaltTheme.colors
+    val kindEnergy = when (item.kind) {
+        InboxKindDto.PhotoNote -> extColors.energyCobalt
+        InboxKindDto.VoiceMemo -> extColors.energyEmerald
+        else -> extColors.energyAmber
+    }
     val thumbPath = item.thumbAssetPath ?: if (item.kind == InboxKindDto.PhotoNote) item.primaryAssetPath else null
     val thumbBmp = remember(vaultPath, thumbPath) {
         thumbPath?.let { loadImageBitmapFromVault(vaultPath, it) }
     }
 
-    Surface(
+    SaltEnergySurface(
         modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        border = BorderStroke(1.dp, extColors.hairlineDivider),
+        energy = kindEnergy,
+        isEnergized = isEnriching,
+        isHighlighted = false,
+        shape = SaltContours.Card,
+        containerColor = extColors.surfaceSection,
+        showTopAura = isEnriching,
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+        Column {
+            if (isEnriching) {
+                SaltEnergyProgressBar(Modifier.progressSemantics(), energy = kindEnergy, height = 3.dp)
+            }
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                val (kindIcon, kindColor) = when (item.kind) {
-                    InboxKindDto.PhotoNote -> Icons.Rounded.CameraAlt to MaterialTheme.colorScheme.primary
-                    InboxKindDto.VoiceMemo -> Icons.Rounded.GraphicEq to extColors.haloGlacier
-                    else -> Icons.Rounded.EditNote to extColors.haloAmber
-                }
-                Icon(kindIcon, null, tint = kindColor, modifier = Modifier.size(18.dp))
-                Text(
-                    text = formatUtcTimestamp(item.createdAtUtc),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                IconButton(onClick = onTogglePrivate, modifier = Modifier.size(28.dp)) {
-                    Icon(
-                        imageVector = if (item.isPrivate) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
-                        contentDescription = strings.privateLabel,
-                        tint = if (item.isPrivate) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-                IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
-                    Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
-                        contentDescription = strings.confirmDelete,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
-
-            if (thumbBmp != null) {
-                Image(
-                    bitmap = thumbBmp,
-                    contentDescription = item.textNote ?: strings.capturePhoto,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(168.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { onPreviewImage() },
-                )
-            }
-
-            if (item.kind == InboxKindDto.VoiceMemo) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    shape = RoundedCornerShape(10.dp),
+                Row(
                     modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        IconButton(onClick = onTogglePlayAudio, modifier = Modifier.size(34.dp)) {
-                            Icon(
-                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = if (isPlaying) strings.audioPause else strings.audioPlay,
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                        val secs = (item.audioDurationMs / 1000).coerceAtLeast(1)
-                        Text(
-                            text = "${secs}s · Opus",
-                            style = MaterialTheme.typography.labelLarge,
-                            modifier = Modifier.weight(1f),
+                    val kindIcon = when (item.kind) {
+                        InboxKindDto.PhotoNote -> Icons.Rounded.CameraAlt
+                        InboxKindDto.VoiceMemo -> Icons.Rounded.GraphicEq
+                        else -> Icons.Rounded.EditNote
+                    }
+                    SaltFacetIcon(kindIcon, kindEnergy)
+                    Text(
+                        text = formatUtcTimestamp(item.createdAtUtc),
+                        style = MaterialTheme.typography.labelMedium.saltTabularNums(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = onTogglePrivate, modifier = Modifier.size(28.dp)) {
+                        Icon(
+                            imageVector = if (item.isPrivate) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                            contentDescription = strings.privateLabel,
+                            tint = if (item.isPrivate) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = strings.confirmDelete,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp),
                         )
                     }
                 }
-            }
 
-            item.textNote?.takeIf { it.isNotBlank() }?.let { note ->
-                Text(note, style = MaterialTheme.typography.bodyMedium)
-            }
-
-            item.summaryText?.takeIf { it.isNotBlank() }?.let { summary ->
-                Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = summary,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(10.dp),
+                if (thumbBmp != null) {
+                    Image(
+                        bitmap = thumbBmp,
+                        contentDescription = item.textNote ?: strings.capturePhoto,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(168.dp)
+                            .clip(SaltContours.Chip)
+                            .clickable { onPreviewImage() },
                     )
                 }
-            }
 
-            item.transcriptText?.takeIf { it.isNotBlank() }?.let { transcript ->
-                Text(
-                    text = transcript,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 4,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            if (item.autoTags.isNotEmpty()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    item.autoTags.take(3).forEach { tag ->
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            shape = RoundedCornerShape(8.dp),
+                if (item.kind == InboxKindDto.VoiceMemo) {
+                    Surface(
+                        color = extColors.surfaceSubtle,
+                        shape = SaltContours.Chip,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            IconButton(onClick = onTogglePlayAudio, modifier = Modifier.size(34.dp)) {
+                                Icon(
+                                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = if (isPlaying) strings.audioPause else strings.audioPlay,
+                                    tint = kindEnergy.core,
+                                )
+                            }
+                            val secs = (item.audioDurationMs / 1000).coerceAtLeast(1)
                             Text(
-                                text = "#$tag",
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                text = "${secs}s · Opus",
+                                style = MaterialTheme.typography.labelLarge.saltTabularNums(),
+                                modifier = Modifier.weight(1f),
                             )
                         }
                     }
                 }
-            }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                val statusLabel = when {
-                    isEnriching || item.transcriptStatus == "processing" -> strings.inboxStatusProcessing
-                    item.transcriptStatus == "waiting_for_lan_relay" -> strings.inboxStatusWaitingLan
-                    item.transcriptStatus == "completed" -> strings.inboxStatusCompleted
-                    item.transcriptStatus == "failed" -> strings.inboxStatusFailed
-                    item.transcriptStatus == "pending" -> strings.inboxStatusPending
-                    else -> null
+                item.textNote?.takeIf { it.isNotBlank() }?.let { note ->
+                    Text(note, style = MaterialTheme.typography.bodyMedium)
                 }
-                if (statusLabel != null) {
+
+                item.summaryText?.takeIf { it.isNotBlank() }?.let { summary ->
+                    Surface(
+                        color = kindEnergy.soft.copy(alpha = if (extColors.isDark) 0.55f else 0.72f),
+                        contentColor = kindEnergy.onSoft,
+                        shape = SaltContours.Chip,
+                        border = BorderStroke(1.dp, kindEnergy.border),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                }
+
+                item.transcriptText?.takeIf { it.isNotBlank() }?.let { transcript ->
+                    Text(
+                        text = transcript,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                if (item.autoTags.isNotEmpty()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        item.autoTags.take(3).forEach { tag ->
+                            Surface(
+                                color = kindEnergy.soft,
+                                contentColor = kindEnergy.onSoft,
+                                shape = SaltContours.Badge,
+                            ) {
+                                Text(
+                                    text = "#$tag",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val statusLabel = when {
+                        isEnriching || item.transcriptStatus == "processing" -> strings.inboxStatusProcessing
+                        item.transcriptStatus == "waiting_for_lan_relay" -> strings.inboxStatusWaitingLan
+                        item.transcriptStatus == "completed" -> strings.inboxStatusCompleted
+                        item.transcriptStatus == "failed" -> strings.inboxStatusFailed
+                        item.transcriptStatus == "pending" -> strings.inboxStatusPending
+                        else -> null
+                    }
                     SaltAssistChip(
                         onClick = onEnrich,
                         enabled = !isEnriching,
-                        label = { Text(statusLabel) },
-                        leadingIcon = if (isEnriching) {
-                            { CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp) }
-                        } else {
-                            { Icon(Icons.Rounded.AutoAwesome, null, modifier = Modifier.size(14.dp)) }
-                        },
-                    )
-                } else {
-                    SaltAssistChip(
-                        onClick = onEnrich,
-                        label = { Text(strings.inboxEnrichAction) },
+                        label = { Text(statusLabel ?: strings.inboxEnrichAction) },
                         leadingIcon = { Icon(Icons.Rounded.AutoAwesome, null, modifier = Modifier.size(14.dp)) },
+                        energy = kindEnergy,
                     )
-                }
-                Spacer(Modifier.weight(1f))
-                if (item.state == "unprocessed") {
-                    TextButton(onClick = onConsumeIntoPage) {
-                        Text(strings.insertIntoPage)
+                    Spacer(Modifier.weight(1f))
+                    if (item.state == "unprocessed") {
+                        TextButton(onClick = onConsumeIntoPage, shape = SaltContours.Pill) {
+                            Text(strings.insertIntoPage)
+                        }
                     }
                 }
             }
@@ -598,8 +628,10 @@ internal fun QuickCaptureActionSheet(
     onDismiss: () -> Unit,
 ) {
     val strings = LocalSaltStrings.current
+    val extColors = SaltTheme.colors
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = SaltContours.Dialog,
         title = { Text(strings.quickCaptureSheetTitle) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -610,16 +642,14 @@ internal fun QuickCaptureActionSheet(
                     SheetCaptureTile(
                         icon = Icons.Rounded.PhotoCamera,
                         label = strings.capturePhoto,
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        onColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        energy = extColors.energyCobalt,
                         onClick = onPhoto,
                         modifier = Modifier.weight(1f),
                     )
                     SheetCaptureTile(
                         icon = Icons.Rounded.Mic,
                         label = strings.captureVoice,
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        onColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        energy = extColors.energyEmerald,
                         onClick = onVoice,
                         modifier = Modifier.weight(1f),
                     )
@@ -631,16 +661,14 @@ internal fun QuickCaptureActionSheet(
                     SheetCaptureTile(
                         icon = Icons.Rounded.Edit,
                         label = strings.captureText,
-                        color = MaterialTheme.colorScheme.tertiaryContainer,
-                        onColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        energy = extColors.energyAmber,
                         onClick = onQuickText,
                         modifier = Modifier.weight(1f),
                     )
                     SheetCaptureTile(
                         icon = Icons.AutoMirrored.Rounded.NoteAdd,
                         label = strings.newNote,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        onColor = MaterialTheme.colorScheme.onSurface,
+                        energy = extColors.energyMineral,
                         onClick = onNewNote,
                         modifier = Modifier.weight(1f),
                     )
@@ -648,7 +676,7 @@ internal fun QuickCaptureActionSheet(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text(strings.close) }
+            TextButton(onClick = onDismiss, shape = SaltContours.Pill) { Text(strings.close) }
         },
     )
 }
@@ -657,27 +685,27 @@ internal fun QuickCaptureActionSheet(
 private fun SheetCaptureTile(
     icon: ImageVector,
     label: String,
-    color: Color,
-    onColor: Color,
+    energy: SaltEnergyPair,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Surface(
         onClick = onClick,
         modifier = modifier.height(78.dp),
-        shape = RoundedCornerShape(14.dp),
-        color = color,
+        shape = SaltContours.Card,
+        color = energy.soft,
+        contentColor = energy.onSoft,
+        border = BorderStroke(1.dp, energy.border),
     ) {
         Column(
             modifier = Modifier.fillMaxSize().padding(12.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            Icon(icon, contentDescription = label, tint = onColor, modifier = Modifier.size(22.dp))
+            SaltFacetIcon(icon, energy)
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Medium,
-                color = onColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -692,6 +720,7 @@ fun QuickVoiceCaptureDialog(
     onDismiss: () -> Unit,
 ) {
     val strings = LocalSaltStrings.current
+    val extColors = SaltTheme.colors
     var hasPermission by remember { mutableStateOf(hasMicrophonePermission()) }
     var isPrivate by remember { mutableStateOf(initialPrivate) }
     var isRecording by remember { mutableStateOf(false) }
@@ -699,6 +728,17 @@ fun QuickVoiceCaptureDialog(
     var noteText by remember { mutableStateOf("") }
     var recorderSession by remember { mutableStateOf<PlatformVoiceRecorderSession?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    fun stopRecording() {
+        isRecording = false
+        val clip = recorderSession?.stopAndRead()
+        recorderSession = null
+        if (clip != null) {
+            onCaptured(clip, isPrivate, noteText.trim().ifBlank { null })
+        } else {
+            errorMsg = "Recording was empty"
+        }
+    }
 
     LaunchedEffect(Unit) {
         if (!hasPermission) {
@@ -725,6 +765,7 @@ fun QuickVoiceCaptureDialog(
     }
 
     AlertDialog(
+        shape = SaltContours.Dialog,
         onDismissRequest = {
             recorderSession?.cancel()
             onDismiss()
@@ -757,40 +798,43 @@ fun QuickVoiceCaptureDialog(
                 if (!hasPermission) {
                     Text(strings.micPermissionPrompt, style = MaterialTheme.typography.bodyMedium)
                     FilledTonalButton(
+                        shape = SaltContours.Pill,
                         onClick = {
                             requestMicrophonePermission { granted -> hasPermission = granted }
                         },
                     ) { Text(strings.grantMicPermission) }
                 } else {
-                    Surface(
-                        onClick = {
-                            if (!isRecording) {
-                                errorMsg = null
-                                val session = startVoiceRecording { err -> errorMsg = err }
-                                if (session != null) {
-                                    recorderSession = session
-                                    isRecording = true
-                                }
-                            } else {
-                                isRecording = false
-                                val clip = recorderSession?.stopAndRead()
-                                recorderSession = null
-                                if (clip != null) {
-                                    onCaptured(clip, isPrivate, noteText.trim().ifBlank { null })
-                                } else {
-                                    errorMsg = "Recording was empty"
-                                }
-                            }
-                        },
-                        shape = CircleShape,
-                        color = if (isRecording) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer,
+                    val recordingEnergy = if (isRecording) extColors.energyCoral else extColors.energyEmerald
+                    SaltEnergySurface(
                         modifier = Modifier.size(84.dp),
+                        energy = recordingEnergy,
+                        isEnergized = isRecording,
+                        isHighlighted = true,
+                        shape = CircleShape,
+                        containerColor = recordingEnergy.soft,
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
+                        Box(
+                            modifier = Modifier.fillMaxSize().clip(CircleShape).clickable(
+                                role = Role.Button,
+                                onClickLabel = if (isRecording) strings.voiceRecordStop else strings.voiceRecordStart,
+                            ) {
+                                if (isRecording) {
+                                    stopRecording()
+                                } else {
+                                    errorMsg = null
+                                    val session = startVoiceRecording { err -> errorMsg = err }
+                                    if (session != null) {
+                                        recorderSession = session
+                                        isRecording = true
+                                    }
+                                }
+                            },
+                            contentAlignment = Alignment.Center,
+                        ) {
                             Icon(
                                 imageVector = if (isRecording) Icons.Rounded.Stop else Icons.Rounded.Mic,
                                 contentDescription = null,
-                                tint = if (isRecording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onPrimaryContainer,
+                                tint = recordingEnergy.onSoft,
                                 modifier = Modifier.size(36.dp),
                             )
                         }
@@ -801,11 +845,12 @@ fun QuickVoiceCaptureDialog(
                     val timeLabel = "${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}"
                     Text(
                         text = if (isRecording) "$timeLabel · ${strings.voiceRecordingHint}" else strings.voiceRecordStart,
-                        style = MaterialTheme.typography.titleSmall,
+                        style = MaterialTheme.typography.titleSmall.saltTabularNums(),
                     )
 
                     OutlinedTextField(
                         value = noteText,
+                        shape = SaltContours.Chip,
                         onValueChange = { noteText = it },
                         label = { Text(strings.captureText) },
                         singleLine = true,
@@ -819,22 +864,12 @@ fun QuickVoiceCaptureDialog(
         },
         confirmButton = {
             if (isRecording) {
-                Button(
-                    onClick = {
-                        isRecording = false
-                        val clip = recorderSession?.stopAndRead()
-                        recorderSession = null
-                        if (clip != null) {
-                            onCaptured(clip, isPrivate, noteText.trim().ifBlank { null })
-                        } else {
-                            errorMsg = "Recording was empty"
-                        }
-                    },
-                ) { Text(strings.voiceRecordStop) }
+                Button(onClick = ::stopRecording, shape = SaltContours.Pill) { Text(strings.voiceRecordStop) }
             }
         },
         dismissButton = {
             TextButton(
+                shape = SaltContours.Pill,
                 onClick = {
                     recorderSession?.cancel()
                     onDismiss()
@@ -856,6 +891,7 @@ fun QuickTextCaptureDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = SaltContours.Dialog,
         title = {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -878,6 +914,7 @@ fun QuickTextCaptureDialog(
         text = {
             OutlinedTextField(
                 value = text,
+                shape = SaltContours.Chip,
                 onValueChange = { text = it },
                 placeholder = { Text(strings.editorPlaceholder) },
                 minLines = 4,
@@ -888,11 +925,12 @@ fun QuickTextCaptureDialog(
         confirmButton = {
             Button(
                 enabled = text.isNotBlank(),
+                shape = SaltContours.Pill,
                 onClick = { onCaptured(text, isPrivate) },
             ) { Text(strings.save) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(strings.cancel) }
+            TextButton(onClick = onDismiss, shape = SaltContours.Pill) { Text(strings.cancel) }
         },
     )
 }
@@ -955,7 +993,7 @@ fun InboxImageLightboxDialog(
                 caption?.takeIf { it.isNotBlank() }?.let { txt ->
                     Surface(
                         color = Color.Black.copy(alpha = 0.6f),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = SaltContours.Chip,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .padding(20.dp),

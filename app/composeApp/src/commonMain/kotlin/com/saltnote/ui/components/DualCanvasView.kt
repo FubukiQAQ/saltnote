@@ -29,7 +29,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AspectRatio
@@ -79,11 +78,13 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -113,7 +114,11 @@ import com.saltnote.ui.platform.pickLocalImageBytes
 import com.saltnote.ui.state.CanvasDockEdge
 import com.saltnote.ui.state.CanvasPaperPattern
 import com.saltnote.ui.state.CanvasPaperTone
+import com.saltnote.ui.theme.SaltContours
+import com.saltnote.ui.theme.SaltEnergyPair
 import com.saltnote.ui.theme.SaltTheme
+import com.saltnote.ui.theme.energyForHaloPreset
+import com.saltnote.ui.theme.saltTabularNums
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -253,6 +258,13 @@ fun DualCanvasView(
     fun canvasDisplayTitle(c: CanvasSnapshotDto): String =
         c.title.ifBlank { if (c.canvasId == "main") strings.defaultMainCanvasTitle else c.canvasId }
 
+    val activeHaloPair = when (selectedTool) {
+        "halo_amber" -> extColors.energyAmber
+        "halo_glacier" -> extColors.energyCobalt
+        "halo_mineral" -> extColors.energyMineral
+        "halo_emerald" -> extColors.energyEmerald
+        else -> null
+    }
     val activeToolColor = when (selectedTool) {
         "halo_amber" -> extColors.haloAmber
         "halo_glacier" -> extColors.haloGlacier
@@ -279,7 +291,6 @@ fun DualCanvasView(
 
     val dotColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
     val paperBg = resolvePaperBackground(paperTone)
-    val defaultPrimaryColor = MaterialTheme.colorScheme.primary
 
     Box(
         modifier = modifier
@@ -323,7 +334,6 @@ fun DualCanvasView(
             zoom = zoom,
             paperPattern = paperPattern,
             dotColor = dotColor,
-            defaultPrimaryColor = defaultPrimaryColor,
         )
 
         // Layer 2: Platform low-latency wet-ink layer with palm rejection & inking callback
@@ -384,7 +394,6 @@ fun DualCanvasView(
             val bbox = halo.anchorBbox ?: return@forEach
             val pinWorldX = halo.pinX ?: (bbox.maxX + 10f)
             val pinWorldY = halo.pinY ?: bbox.minY
-            val pinColor = haloPinColor(halo.presetId, defaultPrimaryColor)
             val isActivePin = halo.haloId == activeHaloId
 
             DraggableHaloPin(
@@ -395,7 +404,6 @@ fun DualCanvasView(
                 panY = panY,
                 zoom = zoom,
                 viewportSize = viewportSize,
-                pinColor = pinColor,
                 isActive = isActivePin,
                 openDescription = strings.openHaloPinDesc,
                 pinHalfPx = with(density) { 14.dp.toPx() },
@@ -408,9 +416,13 @@ fun DualCanvasView(
 
         // Layer 4: Non-overlapping Floating Ink Dock & Dedicated Salt Halo Crystal Capsule
         val saltHaloCapsule: @Composable (Modifier) -> Unit = { capsuleModifier ->
-            SaltFloatingPill(
+            SaltEnergySurface(
                 modifier = capsuleModifier,
-                shape = RoundedCornerShape(24.dp),
+                energy = activeHaloPair,
+                isEnergized = false,
+                isHighlighted = selectedTool.startsWith("halo_"),
+                shape = SaltContours.Pill,
+                containerColor = extColors.floatingChromeBg,
                 shadowElevation = 4.dp,
             ) {
                 Row(
@@ -420,25 +432,25 @@ fun DualCanvasView(
                 ) {
                     HaloPenButton(
                         label = strings.haloAmberShort,
-                        color = extColors.haloAmber,
+                        energy = extColors.energyAmber,
                         selected = selectedTool == "halo_amber",
                         onClick = { onSelectTool(if (selectedTool == "halo_amber") "pen" else "halo_amber") },
                     )
                     HaloPenButton(
                         label = strings.haloGlacierShort,
-                        color = extColors.haloGlacier,
+                        energy = extColors.energyCobalt,
                         selected = selectedTool == "halo_glacier",
                         onClick = { onSelectTool(if (selectedTool == "halo_glacier") "pen" else "halo_glacier") },
                     )
                     HaloPenButton(
                         label = strings.haloMineralShort,
-                        color = extColors.haloMineral,
+                        energy = extColors.energyMineral,
                         selected = selectedTool == "halo_mineral",
                         onClick = { onSelectTool(if (selectedTool == "halo_mineral") "pen" else "halo_mineral") },
                     )
                     HaloPenButton(
                         label = strings.haloEmeraldShort,
-                        color = extColors.haloEmerald,
+                        energy = extColors.energyEmerald,
                         selected = selectedTool == "halo_emerald",
                         onClick = { onSelectTool(if (selectedTool == "halo_emerald") "pen" else "halo_emerald") },
                     )
@@ -452,7 +464,7 @@ fun DualCanvasView(
                 SaltCompactSurface(
                     onClick = { showBrushSettings = true },
                     modifier = Modifier.height(34.dp),
-                    shape = RoundedCornerShape(17.dp),
+                    shape = SaltContours.Pill,
                     color = if (stylusOnlyMode) {
                         MaterialTheme.colorScheme.primaryContainer
                     } else {
@@ -482,7 +494,7 @@ fun DualCanvasView(
                         if (dockEdge == CanvasDockEdge.Top) {
                             Text(
                                 text = "${strokeWidth.roundToInt()}px",
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelSmall.saltTabularNums(),
                             )
                         }
                         Icon(
@@ -497,6 +509,9 @@ fun DualCanvasView(
                 DropdownMenu(
                     expanded = showBrushSettings,
                     onDismissRequest = { showBrushSettings = false },
+                    shape = SaltContours.Section,
+                    containerColor = extColors.surfaceSection,
+                    border = BorderStroke(1.dp, extColors.cardBorderSubtle),
                 ) {
                     Column(
                         modifier = Modifier
@@ -510,7 +525,7 @@ fun DualCanvasView(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(strings.brushSettingsDesc, style = MaterialTheme.typography.labelLarge)
-                            Text("${strokeWidth.roundToInt()}px", style = MaterialTheme.typography.labelMedium)
+                            Text("${strokeWidth.roundToInt()}px", style = MaterialTheme.typography.labelMedium.saltTabularNums())
                         }
                         Slider(
                             value = strokeWidth,
@@ -525,7 +540,7 @@ fun DualCanvasView(
                                 val activePreset = abs(strokeWidth - preset) < 0.7f
                                 SaltCompactSurface(
                                     onClick = { onStrokeWidthChange(preset) },
-                                    shape = RoundedCornerShape(10.dp),
+                                    shape = SaltContours.Chip,
                                     color = if (activePreset) {
                                         MaterialTheme.colorScheme.primaryContainer
                                     } else {
@@ -534,7 +549,7 @@ fun DualCanvasView(
                                 ) {
                                     Text(
                                         text = "${preset.toInt()}px",
-                                        style = MaterialTheme.typography.labelSmall,
+                                        style = MaterialTheme.typography.labelSmall.saltTabularNums(),
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                                     )
                                 }
@@ -567,29 +582,25 @@ fun DualCanvasView(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             listOf(
-                                CanvasPaperTone.Auto to (strings.paperToneAuto to extColors.paperSalt),
-                                CanvasPaperTone.SaltWhite to (strings.paperToneSalt to Color(0xFFFFFFFF)),
-                                CanvasPaperTone.WarmIvory to (strings.paperToneIvory to extColors.paperIvory),
-                                CanvasPaperTone.KraftPaper to (strings.paperToneKraft to extColors.paperKraft),
-                            ).forEach { (tone, labelAndColor) ->
+                                Triple(CanvasPaperTone.Auto, strings.paperToneAuto, extColors.paperSalt),
+                                Triple(CanvasPaperTone.SaltWhite, strings.paperToneSalt, Color.White),
+                                Triple(CanvasPaperTone.WarmIvory, strings.paperToneIvory, extColors.paperIvory),
+                                Triple(CanvasPaperTone.KraftPaper, strings.paperToneKraft, extColors.paperKraft),
+                            ).forEach { (tone, label, previewColor) ->
                                 val isToneSelected = paperTone == tone
                                 SaltCompactSurface(
                                     onClick = { onPaperToneChange(tone) },
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = labelAndColor.second,
+                                    shape = SaltContours.Chip,
+                                    color = previewColor,
+                                    contentColor = if (previewColor.luminance() >= 0.18f) Color.Black else Color.White,
                                     border = BorderStroke(
                                         width = if (isToneSelected) 2.dp else 1.dp,
                                         color = if (isToneSelected) MaterialTheme.colorScheme.primary else extColors.hairlineDivider,
                                     ),
                                 ) {
                                     Text(
-                                        text = labelAndColor.first,
+                                        text = label,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (extColors.isDark && tone != CanvasPaperTone.SaltWhite) {
-                                            MaterialTheme.colorScheme.onSurface
-                                        } else {
-                                            Color(0xFF191C1E)
-                                        },
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                                     )
                                 }
@@ -639,7 +650,7 @@ fun DualCanvasView(
             if (isDockCollapsed) {
                 SaltFloatingPill(
                     modifier = dockModifier,
-                    shape = RoundedCornerShape(24.dp),
+                    shape = SaltContours.Pill,
                 ) {
                     val collapsedContent: @Composable () -> Unit = {
                         val toolIcon = when (selectedTool) {
@@ -701,7 +712,7 @@ fun DualCanvasView(
             } else {
                 SaltFloatingPill(
                     modifier = dockModifier,
-                    shape = RoundedCornerShape(26.dp),
+                    shape = if (dockEdge == CanvasDockEdge.Top) SaltContours.Pill else SaltContours.Section,
                 ) {
                     if (dockEdge == CanvasDockEdge.Top) {
                         Row(
@@ -866,7 +877,7 @@ fun DualCanvasView(
                 .align(Alignment.BottomEnd)
                 .padding(end = rightChromeInset + 14.dp, bottom = 14.dp)
                 .alpha(cornerChromeAlpha),
-            shape = RoundedCornerShape(20.dp),
+            shape = SaltContours.Pill,
             shadowElevation = 3.dp,
         ) {
             Row(
@@ -882,7 +893,7 @@ fun DualCanvasView(
                 }
                 Text(
                     text = "${(zoom * 100).roundToInt()}%",
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelMedium.saltTabularNums(),
                     modifier = Modifier.clickable { onResetViewport() },
                 )
                 IconButton(
@@ -908,6 +919,7 @@ fun DualCanvasView(
             horizontalAlignment = Alignment.Start,
         ) {
             if (selectedTool.startsWith("halo_")) {
+                val energy = activeHaloPair ?: extColors.energyMineral
                 val hint = when (selectedTool) {
                     "halo_amber" -> strings.haloAmberHint
                     "halo_glacier" -> strings.haloGlacierHint
@@ -915,19 +927,23 @@ fun DualCanvasView(
                     else -> strings.haloMineralHint
                 }
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = activeToolColor.copy(alpha = 0.22f),
-                    border = BorderStroke(1.dp, activeToolColor),
+                    shape = SaltContours.Pill,
+                    color = energy.soft,
+                    contentColor = energy.onSoft,
+                    border = BorderStroke(1.dp, energy.border),
                 ) {
-                    Text(
-                        text = hint,
-                        style = MaterialTheme.typography.labelMedium,
+                    Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        SaltLuminousOrb(energy.core, energy.luminous, pulsing = false, size = 10.dp)
+                        Text(text = hint, style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             } else if (selectedTool == "select") {
                 SaltFloatingPill(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = SaltContours.Pill,
                     shadowElevation = 2.dp,
                 ) {
                     Row(
@@ -955,7 +971,7 @@ fun DualCanvasView(
             }
 
             SaltFloatingPill(
-                shape = RoundedCornerShape(18.dp),
+                shape = SaltContours.Pill,
                 shadowElevation = 3.dp,
             ) {
                 Row(
@@ -978,7 +994,7 @@ fun DualCanvasView(
                                     }
                                 },
                                 modifier = Modifier.height(28.dp),
-                                shape = RoundedCornerShape(14.dp),
+                                shape = SaltContours.Pill,
                                 color = if (isSelected) {
                                     MaterialTheme.colorScheme.primaryContainer
                                 } else {
@@ -1135,6 +1151,7 @@ fun CompactCanvasPreview(
     topChromeInset: Dp = 0.dp,
 ) {
     val strings = LocalSaltStrings.current
+    val compactBottomInset = LocalSaltCompactBottomBarInset.current
     val density = LocalDensity.current
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
 
@@ -1155,7 +1172,6 @@ fun CompactCanvasPreview(
 
     val dotColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
     val paperBg = resolvePaperBackground(paperTone)
-    val defaultPrimaryColor = MaterialTheme.colorScheme.primary
 
     Box(
         modifier = modifier
@@ -1180,7 +1196,6 @@ fun CompactCanvasPreview(
             zoom = zoom,
             paperPattern = paperPattern,
             dotColor = dotColor,
-            defaultPrimaryColor = defaultPrimaryColor,
         )
 
         visibleHalos.forEach { halo ->
@@ -1195,7 +1210,6 @@ fun CompactCanvasPreview(
                 panY = panY,
                 zoom = zoom,
                 viewportSize = viewportSize,
-                pinColor = haloPinColor(halo.presetId, defaultPrimaryColor),
                 isActive = halo.haloId == activeHaloId,
                 openDescription = strings.openHaloPinDesc,
                 pinHalfPx = with(density) { 14.dp.toPx() },
@@ -1208,7 +1222,7 @@ fun CompactCanvasPreview(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .padding(top = topChromeInset + 10.dp, start = 10.dp),
-            shape = RoundedCornerShape(16.dp),
+            shape = SaltContours.Pill,
             shadowElevation = 2.dp,
         ) {
             Text(
@@ -1223,9 +1237,9 @@ fun CompactCanvasPreview(
             SaltFloatingPill(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(12.dp)
+                    .padding(start = 12.dp, bottom = 12.dp + compactBottomInset)
                     .widthIn(max = 220.dp),
-                shape = RoundedCornerShape(18.dp),
+                shape = SaltContours.Pill,
                 shadowElevation = 2.dp,
             ) {
                 Row(
@@ -1242,7 +1256,7 @@ fun CompactCanvasPreview(
                         SaltCompactSurface(
                             onClick = { onSwitchCanvas(c.canvasId) },
                             modifier = Modifier.height(28.dp),
-                            shape = RoundedCornerShape(14.dp),
+                            shape = SaltContours.Pill,
                             color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
                         ) {
                             Text(
@@ -1262,8 +1276,8 @@ fun CompactCanvasPreview(
         SaltFloatingPill(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(12.dp),
-            shape = RoundedCornerShape(20.dp),
+                .padding(end = 12.dp, bottom = 12.dp + compactBottomInset),
+            shape = SaltContours.Pill,
             shadowElevation = 2.dp,
         ) {
             Row(
@@ -1273,7 +1287,7 @@ fun CompactCanvasPreview(
             ) {
                 Text(
                     text = "${(zoom * 100).roundToInt()}%",
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelMedium.saltTabularNums(),
                     modifier = Modifier
                         .clickable { onResetViewport() }
                         .padding(horizontal = 6.dp),
@@ -1298,9 +1312,8 @@ private fun CanvasDryContentLayer(
     zoom: Float,
     paperPattern: CanvasPaperPattern,
     dotColor: Color,
-    defaultPrimaryColor: Color,
 ) {
-    val activeHaloAccent = activeHalo?.let { haloPinColor(it.presetId, defaultPrimaryColor) } ?: defaultPrimaryColor
+    val extColors = SaltTheme.colors
     Canvas(modifier = Modifier.fillMaxSize()) {
         val spacing = 32f * zoom
         if (spacing >= 10f && paperPattern != CanvasPaperPattern.Blank) {
@@ -1391,7 +1404,7 @@ private fun CanvasDryContentLayer(
 
             val bbox = activeHalo?.anchorBbox
             if (activeHalo != null && bbox != null) {
-                val accent = activeHaloAccent
+                val activeHaloAccent = extColors.energyForHaloPreset(activeHalo.presetId).core
                 val safeZ = zoom.coerceAtLeast(0.25f)
                 val pad = 8f / safeZ
                 val left = bbox.minX - pad
@@ -1401,13 +1414,13 @@ private fun CanvasDryContentLayer(
                 val corner = CornerRadius(10f / safeZ, 10f / safeZ)
 
                 drawRoundRect(
-                    color = accent.copy(alpha = 0.14f),
+                    color = activeHaloAccent.copy(alpha = 0.14f),
                     topLeft = Offset(left, top),
                     size = Size(width, height),
                     cornerRadius = corner,
                 )
                 drawRoundRect(
-                    color = accent.copy(alpha = 0.85f),
+                    color = activeHaloAccent.copy(alpha = 0.85f),
                     topLeft = Offset(left, top),
                     size = Size(width, height),
                     cornerRadius = corner,
@@ -1425,7 +1438,7 @@ private fun CanvasDryContentLayer(
                 val dy = pinWorldY - anchorY
                 if (dx * dx + dy * dy > 4f) {
                     drawLine(
-                        color = accent.copy(alpha = 0.72f),
+                        color = activeHaloAccent.copy(alpha = 0.72f),
                         start = Offset(anchorX, anchorY),
                         end = Offset(pinWorldX, pinWorldY),
                         strokeWidth = 1.6f / safeZ,
@@ -1438,18 +1451,6 @@ private fun CanvasDryContentLayer(
 }
 
 @Composable
-private fun haloPinColor(presetId: String, defaultColor: Color): Color {
-    val ext = SaltTheme.colors
-    return when (presetId) {
-        "builtin.amber_expand" -> ext.haloAmber
-        "builtin.glacier_card" -> ext.haloGlacier
-        "builtin.mineral_ocr" -> ext.haloMineral
-        "builtin.emerald_tutor" -> ext.haloEmerald
-        else -> defaultColor
-    }
-}
-
-@Composable
 private fun DraggableHaloPin(
     halo: HaloAnnotationDto,
     worldX: Float,
@@ -1458,13 +1459,14 @@ private fun DraggableHaloPin(
     panY: Float,
     zoom: Float,
     viewportSize: IntSize,
-    pinColor: Color,
     isActive: Boolean,
     openDescription: String,
     pinHalfPx: Float,
     onOpen: () -> Unit,
     onMoveCommit: (Float, Float) -> Unit,
 ) {
+    val extColors = SaltTheme.colors
+    val energy = extColors.energyForHaloPreset(halo.presetId)
     var dragDeltaPx by remember(halo.haloId) { mutableStateOf(Offset.Zero) }
     val latestWorld by rememberUpdatedState(Offset(worldX, worldY))
     val latestZoom by rememberUpdatedState(zoom)
@@ -1523,18 +1525,23 @@ private fun DraggableHaloPin(
                 }
             },
         shape = CircleShape,
-        color = pinColor,
+        color = energy.core,
         shadowElevation = if (isActive) 6.dp else 3.dp,
         border = if (isActive) BorderStroke(2.dp, Color.White) else null,
     ) {
-        Icon(
-            imageVector = Icons.Rounded.AutoAwesome,
-            contentDescription = openDescription,
-            tint = Color.White,
+        Box(
             modifier = Modifier
-                .padding(6.dp)
-                .size(16.dp),
-        )
+                .size(28.dp)
+                .background(Brush.linearGradient(listOf(energy.core, energy.intersection, energy.luminous))),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.AutoAwesome,
+                contentDescription = openDescription,
+                tint = Color.Black,
+                modifier = Modifier.size(16.dp),
+            )
+        }
     }
 }
 
@@ -1830,23 +1837,20 @@ private fun ToolToggleIcon(
 @Composable
 private fun HaloPenButton(
     label: String,
-    color: Color,
+    energy: SaltEnergyPair,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
+    val colors = SaltTheme.colors
     SaltCompactSurface(
         onClick = onClick,
         modifier = Modifier.height(34.dp),
-        shape = RoundedCornerShape(17.dp),
-        color = if (selected) {
-            color.copy(alpha = 0.28f)
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerLowest
-        },
-        shadowElevation = 0.dp,
+        shape = SaltContours.Pill,
+        color = if (selected) energy.soft else colors.surfaceSection,
+        contentColor = if (selected) energy.onSoft else MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(
             width = if (selected) 1.5.dp else 1.dp,
-            color = color.copy(alpha = if (selected) 1f else 0.55f),
+            color = if (selected) energy.border else colors.cardBorderSubtle,
         ),
     ) {
         Row(
@@ -1854,17 +1858,11 @@ private fun HaloPenButton(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(9.dp)
-                    .clip(CircleShape)
-                    .background(color),
-            )
+            SaltLuminousOrb(energy.core, energy.luminous, pulsing = false, size = 10.dp)
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface,
             )
         }
     }

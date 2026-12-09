@@ -35,7 +35,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuOpen
@@ -85,6 +84,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -96,6 +96,7 @@ import com.saltnote.bridge.PageSummaryDto
 import com.saltnote.ui.components.CompactCanvasPreview
 import com.saltnote.ui.components.DocumentEditorView
 import com.saltnote.ui.components.DualCanvasView
+import com.saltnote.ui.components.LocalSaltCompactBottomBarInset
 import com.saltnote.ui.components.PageMaterialsView
 import com.saltnote.ui.components.RelatedSparksStrip
 import com.saltnote.ui.components.SaltAssistChip
@@ -115,7 +116,11 @@ import com.saltnote.ui.platform.formatUtcTimestamp
 import com.saltnote.ui.state.EditorViewMode
 import com.saltnote.ui.state.SaltAppState
 import com.saltnote.ui.state.WindowTier
+import com.saltnote.ui.theme.SaltContours
+import com.saltnote.ui.theme.SaltEnergyPair
+import com.saltnote.ui.theme.SaltMotion
 import com.saltnote.ui.theme.SaltTheme
+import com.saltnote.ui.theme.saltTabularNums
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -212,7 +217,7 @@ fun NotesWorkspaceScreen(
                 horizontalArrangement = Arrangement.spacedBy(if (isCompact) 6.dp else 10.dp),
             ) {
                 SaltFloatingPill(
-                    shape = RoundedCornerShape(50),
+                    shape = SaltContours.Pill,
                     shadowElevation = 3.dp,
                     modifier = Modifier.weight(1f),
                 ) {
@@ -304,7 +309,7 @@ fun NotesWorkspaceScreen(
                     )
 
                     SaltFloatingPill(
-                        shape = RoundedCornerShape(50),
+                        shape = SaltContours.Pill,
                         shadowElevation = 3.dp,
                     ) {
                         Row(
@@ -545,19 +550,20 @@ fun NotesWorkspaceScreen(
 
             AnimatedVisibility(
                 visible = showWideSidebar,
-                enter = saltPanelEnter(Alignment.Start),
-                exit = saltPanelExit(Alignment.Start),
+                enter = SaltMotion.floatingPanelEnter(Alignment.Start),
+                exit = SaltMotion.floatingPanelExit(Alignment.Start),
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(start = externalLeftInset + 12.dp, top = 66.dp, bottom = 12.dp),
+                    .padding(start = externalLeftInset, top = 54.dp),
             ) {
                 Box(
                     modifier = Modifier
-                        .requiredWidth(sidebarWidth)
-                        .fillMaxHeight(),
+                        .requiredWidth(sidebarWidth + 24.dp)
+                        .fillMaxHeight()
+                        .padding(12.dp),
                 ) {
                     SaltFloatingPill(
-                        shape = RoundedCornerShape(22.dp),
+                        shape = SaltContours.Section,
                         shadowElevation = 6.dp,
                         modifier = Modifier.fillMaxSize(),
                     ) {
@@ -579,19 +585,20 @@ fun NotesWorkspaceScreen(
 
             AnimatedVisibility(
                 visible = showWideTray,
-                enter = saltPanelEnter(Alignment.End),
-                exit = saltPanelExit(Alignment.End),
+                enter = SaltMotion.floatingPanelEnter(Alignment.End),
+                exit = SaltMotion.floatingPanelExit(Alignment.End),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(end = 12.dp, top = 66.dp, bottom = 12.dp),
+                    .padding(top = 54.dp),
             ) {
                 Box(
                     modifier = Modifier
-                        .requiredWidth(300.dp)
-                        .fillMaxHeight(),
+                        .requiredWidth(324.dp)
+                        .fillMaxHeight()
+                        .padding(12.dp),
                 ) {
                     SaltFloatingPill(
-                        shape = RoundedCornerShape(22.dp),
+                        shape = SaltContours.Section,
                         shadowElevation = 6.dp,
                         modifier = Modifier.fillMaxSize(),
                     ) {
@@ -639,7 +646,7 @@ fun NotesWorkspaceScreen(
                             .padding(12.dp),
                     ) {
                         SaltFloatingPill(
-                            shape = RoundedCornerShape(22.dp),
+                            shape = SaltContours.Section,
                             shadowElevation = 6.dp,
                             modifier = Modifier.fillMaxSize(),
                         ) {
@@ -737,7 +744,7 @@ fun NotesWorkspaceScreen(
                             .padding(12.dp),
                     ) {
                         SaltFloatingPill(
-                            shape = RoundedCornerShape(22.dp),
+                            shape = SaltContours.Section,
                             shadowElevation = 6.dp,
                             modifier = Modifier.fillMaxSize(),
                         ) {
@@ -779,10 +786,15 @@ fun NotesWorkspaceScreen(
                     modifier = Modifier
                         .width(308.dp)
                         .fillMaxHeight()
-                        .padding(12.dp),
+                        .padding(
+                            start = 12.dp,
+                            top = 12.dp,
+                            end = 12.dp,
+                            bottom = 12.dp + LocalSaltCompactBottomBarInset.current,
+                        ),
                 ) {
                     SaltFloatingPill(
-                        shape = RoundedCornerShape(22.dp),
+                        shape = SaltContours.Section,
                         shadowElevation = 10.dp,
                         modifier = Modifier.fillMaxSize(),
                     ) {
@@ -838,6 +850,7 @@ fun NotesWorkspaceScreen(
     pendingDeletePage?.let { (pid, title) ->
         AlertDialog(
             onDismissRequest = { pendingDeletePage = null },
+            shape = SaltContours.Dialog,
             title = { Text(strings.deleteNote) },
             text = { Text("${strings.deleteNoteConfirmPrefix}$title${strings.deleteNoteConfirmSuffix}") },
             confirmButton = {
@@ -846,11 +859,15 @@ fun NotesWorkspaceScreen(
                         state.deletePage(pid)
                         pendingDeletePage = null
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    shape = SaltContours.Pill,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
                 ) { Text(strings.confirmDelete) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeletePage = null }) { Text(strings.cancel) }
+                TextButton(onClick = { pendingDeletePage = null }, shape = SaltContours.Pill) { Text(strings.cancel) }
             },
         )
     }
@@ -870,6 +887,7 @@ private fun VaultSidebar(
     val strings = LocalSaltStrings.current
     val labels = strings.v05BetaStrings
     val extColors = SaltTheme.colors
+    val noteEnergy = extColors.energyCobalt
     val expandedPageIds = remember { mutableStateMapOf<String, Boolean>() }
     var showAllMaterials by remember { mutableStateOf(false) }
 
@@ -927,7 +945,7 @@ private fun VaultSidebar(
                 Text(strings.allNotes, style = MaterialTheme.typography.titleMedium)
                 Text(
                     text = "${state.pages.size} ${strings.notesCountSuffix}",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmall.saltTabularNums(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -937,6 +955,7 @@ private fun VaultSidebar(
             ) {
                 FilledTonalButton(
                     onClick = onRequestNewPage,
+                    shape = SaltContours.Pill,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 ) {
                     Icon(Icons.Rounded.Add, null, modifier = Modifier.size(17.dp))
@@ -948,9 +967,9 @@ private fun VaultSidebar(
 
         // Compact editorial full-capsule search field
         Surface(
-            shape = RoundedCornerShape(50),
-            color = MaterialTheme.colorScheme.surfaceContainerLowest,
-            border = BorderStroke(1.dp, extColors.hairlineDivider),
+            shape = SaltContours.Pill,
+            color = extColors.surfaceSubtle,
+            border = BorderStroke(1.dp, extColors.cardBorderSubtle),
             modifier = Modifier
                 .fillMaxWidth()
                 .height(40.dp),
@@ -1037,7 +1056,7 @@ private fun VaultSidebar(
         if (state.searchQuery.isNotBlank()) {
             Text(
                 text = "${strings.searchResultsPrefix}${state.searchHits.size}${strings.searchResultsSuffix}",
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelMedium.saltTabularNums(),
                 color = MaterialTheme.colorScheme.primary,
             )
             LazyColumn(
@@ -1047,9 +1066,9 @@ private fun VaultSidebar(
                 items(state.searchHits, key = { it.pageId }) { hit ->
                     Surface(
                         onClick = { onPageSelected(hit.pageId) },
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                        border = BorderStroke(1.dp, extColors.hairlineDivider),
+                        shape = SaltContours.Chip,
+                        color = extColors.surfaceSection,
+                        border = BorderStroke(1.dp, extColors.cardBorderSubtle),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
@@ -1097,26 +1116,27 @@ private fun VaultSidebar(
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(SaltContours.Chip)
                             .clickable { onPageSelected(item.meta.pageId) },
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (isSelected) {
-                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
-                        } else {
-                            Color.Transparent
-                        },
+                        shape = SaltContours.Chip,
+                        color = if (isSelected) noteEnergy.soft else Color.Transparent,
+                        contentColor = if (isSelected) noteEnergy.onSoft else MaterialTheme.colorScheme.onSurface,
                     ) {
                         Row(modifier = Modifier.fillMaxWidth()) {
-                            Box(
-                                modifier = Modifier
-                                    .width(3.dp)
-                                    .padding(vertical = 8.dp)
-                                    .height(if (isSelected) 24.dp else 0.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(
-                                        if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
-                                    ),
-                            )
+                            if (isSelected) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(3.dp)
+                                        .padding(top = 8.dp)
+                                        .height(24.dp)
+                                        .background(
+                                            Brush.verticalGradient(listOf(noteEnergy.core, noteEnergy.luminous)),
+                                            SaltContours.Pill,
+                                        ),
+                                )
+                            } else {
+                                Spacer(Modifier.width(3.dp))
+                            }
 
                             Column(
                                 modifier = Modifier
@@ -1203,7 +1223,7 @@ private fun VaultSidebar(
                                     )
                                     Text(
                                         text = formatUtcTimestamp(item.meta.updatedAtUtc).takeLast(5),
-                                        style = MaterialTheme.typography.labelSmall,
+                                        style = MaterialTheme.typography.labelSmall.saltTabularNums(),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
@@ -1275,6 +1295,7 @@ private fun VaultSidebar(
                                             icon = Icons.Rounded.FolderOpen,
                                             label = material.title.ifBlank { material.fileName },
                                             selected = false,
+                                            energy = extColors.energyAmber,
                                             onClick = { state.openMaterialById(material.materialId) },
                                         )
                                     }
@@ -1327,6 +1348,7 @@ private fun SidebarChildItemRow(
     icon: ImageVector,
     label: String,
     selected: Boolean,
+    energy: SaltEnergyPair = SaltTheme.colors.energyCobalt,
     onClick: () -> Unit,
 ) {
     SaltCompactSurface(
@@ -1334,10 +1356,10 @@ private fun SidebarChildItemRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = 22.dp),
-        shape = RoundedCornerShape(8.dp),
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+        shape = SaltContours.Badge,
+        color = if (selected) energy.soft else Color.Transparent,
         border = if (selected) {
-            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+            BorderStroke(1.dp, energy.border)
         } else {
             null
         },
@@ -1351,14 +1373,14 @@ private fun SidebarChildItemRow(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = if (selected) energy.onSoft else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(14.dp),
             )
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                color = if (selected) energy.onSoft else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1372,6 +1394,7 @@ internal fun NewPageDialog(
     onCreate: (title: String, mode: String, isPrivate: Boolean, tags: List<String>) -> Unit,
 ) {
     val strings = LocalSaltStrings.current
+    val colors = SaltTheme.colors
     var title by remember { mutableStateOf("") }
     var mode by remember { mutableStateOf("study") }
     var isPrivate by remember { mutableStateOf(false) }
@@ -1379,11 +1402,13 @@ internal fun NewPageDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = SaltContours.Dialog,
         title = { Text(strings.newNote) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(
                     value = title,
+                    shape = SaltContours.Chip,
                     onValueChange = { title = it },
                     label = { Text(strings.titleLabel) },
                     placeholder = { Text(strings.titlePlaceholder) },
@@ -1392,6 +1417,7 @@ internal fun NewPageDialog(
                 )
                 OutlinedTextField(
                     value = tagsRaw,
+                    shape = SaltContours.Chip,
                     onValueChange = { tagsRaw = it },
                     label = { Text(strings.tagsLabel) },
                     placeholder = { Text(strings.tagPlaceholder) },
@@ -1403,11 +1429,13 @@ internal fun NewPageDialog(
                         selected = mode == "study",
                         onClick = { mode = "study" },
                         label = { Text(strings.studyNote) },
+                        energy = colors.energyCobalt,
                     )
                     SaltFilterChip(
                         selected = mode == "journal",
                         onClick = { mode = "journal" },
                         label = { Text(strings.journalCanvas) },
+                        energy = colors.energyAmber,
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1425,12 +1453,13 @@ internal fun NewPageDialog(
                         .filter { it.isNotEmpty() }
                     onCreate(title, mode, isPrivate, parsedTags)
                 },
+                shape = SaltContours.Pill,
             ) {
                 Text(strings.create)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(strings.cancel) }
+            TextButton(onClick = onDismiss, shape = SaltContours.Pill) { Text(strings.cancel) }
         },
     )
 }
@@ -1445,10 +1474,12 @@ private fun TagManagerDialog(
     onRemoveTag: (String) -> Unit,
 ) {
     val strings = LocalSaltStrings.current
+    val energy = SaltTheme.colors.energyCobalt
     var input by remember { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = SaltContours.Dialog,
         title = { Text(strings.tagsLabel) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1462,6 +1493,7 @@ private fun TagManagerDialog(
                                 selected = true,
                                 onClick = { onRemoveTag(tag) },
                                 label = { Text("#$tag") },
+                                energy = energy,
                                 trailingIcon = {
                                     Icon(
                                         imageVector = Icons.Rounded.Close,
@@ -1480,6 +1512,7 @@ private fun TagManagerDialog(
                 ) {
                     OutlinedTextField(
                         value = input,
+                        shape = SaltContours.Chip,
                         onValueChange = { input = it },
                         label = { Text(strings.addTag) },
                         placeholder = { Text(strings.tagPlaceholder) },
@@ -1495,6 +1528,7 @@ private fun TagManagerDialog(
                             }
                         },
                         enabled = cleaned.isNotEmpty() && cleaned !in existingTags,
+                        shape = SaltContours.Pill,
                     ) { Text(strings.add) }
                 }
                 if (suggestions.isNotEmpty()) {
@@ -1518,7 +1552,7 @@ private fun TagManagerDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text(strings.done) }
+            TextButton(onClick = onDismiss, shape = SaltContours.Pill) { Text(strings.done) }
         },
     )
 }

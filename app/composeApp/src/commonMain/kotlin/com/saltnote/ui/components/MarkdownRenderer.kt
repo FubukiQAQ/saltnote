@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BrokenImage
@@ -47,9 +46,9 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -67,10 +66,8 @@ import androidx.compose.ui.unit.sp
 import com.saltnote.bridge.FlashcardDraftDto
 import com.saltnote.ui.i18n.LocalSaltStrings
 import com.saltnote.ui.platform.loadImageBitmapFromVault
+import com.saltnote.ui.theme.SaltContours
 import com.saltnote.ui.theme.SaltTheme
-import com.saltnote.ui.theme.SaltHaloAmber
-import com.saltnote.ui.theme.SaltHaloGlacier
-import com.saltnote.ui.theme.SaltHaloMineral
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -145,6 +142,7 @@ private fun MarkdownBlocksColumn(
     compact: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val extColors = SaltTheme.colors
     val codeBg = MaterialTheme.colorScheme.surfaceContainerHigh
     val codeFg = MaterialTheme.colorScheme.onSurface
     val linkColor = MaterialTheme.colorScheme.primary
@@ -246,8 +244,9 @@ private fun MarkdownBlocksColumn(
 
                 is MdBlock.Blockquote -> {
                     Surface(
-                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.32f),
-                        shape = RoundedCornerShape(10.dp),
+                        color = extColors.surfaceSubtle,
+                        shape = SaltContours.Chip,
+                        border = BorderStroke(1.dp, extColors.cardBorderSubtle),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(modifier = Modifier.height(IntrinsicSize.Min)) {
@@ -281,20 +280,20 @@ private fun MarkdownBlocksColumn(
 
                 is MdBlock.CodeBlock -> {
                     Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                        color = extColors.surfaceSubtle,
+                        shape = SaltContours.Card,
+                        border = BorderStroke(1.dp, extColors.cardBorderSubtle),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             if (block.lang.isNotBlank()) {
                                 Surface(
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    color = extColors.surfaceSection,
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Text(
                                         text = block.lang.lowercase(),
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = SaltTheme.fonts.mono),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                                     )
@@ -308,7 +307,7 @@ private fun MarkdownBlocksColumn(
                             ) {
                                 Text(
                                     text = block.code,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = SaltTheme.fonts.mono),
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                             }
@@ -348,6 +347,7 @@ private fun MarkdownImageBlock(
     compact: Boolean,
 ) {
     val strings = LocalSaltStrings.current
+    val extColors = SaltTheme.colors
     val vaultPath = LocalVaultPath.current
     val syncVersion = LocalSyncVersion.current
     val fallbackResolver = LocalInboxFallbackResolver.current
@@ -416,9 +416,9 @@ private fun MarkdownImageBlock(
         when (val st = imageState) {
             MarkdownImageState.Loading -> {
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    color = extColors.surfaceSubtle,
+                    shape = SaltContours.Card,
+                    border = BorderStroke(1.dp, extColors.cardBorderSubtle),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(112.dp),
@@ -442,12 +442,12 @@ private fun MarkdownImageBlock(
                 val aspect = (st.bitmap.width.toFloat() / st.bitmap.height.coerceAtLeast(1).toFloat())
                     .coerceIn(0.35f, 3.5f)
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                    color = extColors.surfaceSubtle,
+                    shape = SaltContours.Card,
+                    border = BorderStroke(1.dp, extColors.cardBorderSubtle),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(SaltContours.Card)
                         .clickable(enabled = onOpenLightbox != null) {
                             onOpenLightbox?.invoke(st.resolvedPath, caption)
                         },
@@ -465,7 +465,7 @@ private fun MarkdownImageBlock(
                         if (st.isThumbFallback) {
                             Surface(
                                 color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f),
-                                shape = RoundedCornerShape(50),
+                                shape = SaltContours.Pill,
                                 modifier = Modifier
                                     .align(Alignment.TopStart)
                                     .padding(8.dp),
@@ -492,7 +492,7 @@ private fun MarkdownImageBlock(
                         if (onOpenLightbox != null) {
                             Surface(
                                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
-                                shape = RoundedCornerShape(50),
+                                shape = SaltContours.Pill,
                                 modifier = Modifier
                                     .align(Alignment.BottomEnd)
                                     .padding(8.dp),
@@ -513,9 +513,9 @@ private fun MarkdownImageBlock(
 
             MarkdownImageState.Missing -> {
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    color = extColors.surfaceSubtle,
+                    shape = SaltContours.Card,
+                    border = BorderStroke(1.dp, extColors.cardBorderSubtle),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
@@ -565,52 +565,22 @@ private fun MarkdownImageBlock(
 @Composable
 private fun CalloutBlockCard(callout: MdBlock.Callout) {
     val strings = LocalSaltStrings.current
-    val accent: Color
-    val icon: ImageVector
-    val defaultTitle: String
-    when (callout.kind) {
-        CalloutKind.SaltAmber -> {
-            accent = SaltHaloAmber
-            icon = Icons.Rounded.AutoAwesome
-            defaultTitle = strings.calloutAmberTitle
-        }
-        CalloutKind.SaltGlacier -> {
-            accent = SaltHaloGlacier
-            icon = Icons.Rounded.Style
-            defaultTitle = strings.calloutGlacierTitle
-        }
-        CalloutKind.SaltMineral -> {
-            accent = SaltHaloMineral
-            icon = Icons.Rounded.DocumentScanner
-            defaultTitle = strings.calloutMineralTitle
-        }
-        CalloutKind.SaltEmerald -> {
-            accent = SaltTheme.colors.haloEmerald
-            icon = Icons.Rounded.Psychology
-            defaultTitle = strings.calloutEmeraldTitle
-        }
-        CalloutKind.Tip -> {
-            accent = Color(0xFF2E7D32)
-            icon = Icons.Rounded.Lightbulb
-            defaultTitle = strings.calloutTipTitle
-        }
-        CalloutKind.Warning -> {
-            accent = Color(0xFFD97706)
-            icon = Icons.Rounded.Warning
-            defaultTitle = strings.calloutWarningTitle
-        }
-        CalloutKind.Note -> {
-            accent = MaterialTheme.colorScheme.primary
-            icon = Icons.Rounded.Info
-            defaultTitle = strings.calloutNoteTitle
-        }
+    val extColors = SaltTheme.colors
+    val (energy, icon, defaultTitle) = when (callout.kind) {
+        CalloutKind.SaltAmber -> Triple(extColors.energyAmber, Icons.Rounded.AutoAwesome, strings.calloutAmberTitle)
+        CalloutKind.SaltGlacier -> Triple(extColors.energyCobalt, Icons.Rounded.Style, strings.calloutGlacierTitle)
+        CalloutKind.SaltMineral -> Triple(extColors.energyMineral, Icons.Rounded.DocumentScanner, strings.calloutMineralTitle)
+        CalloutKind.SaltEmerald -> Triple(extColors.energyEmerald, Icons.Rounded.Psychology, strings.calloutEmeraldTitle)
+        CalloutKind.Tip -> Triple(extColors.energyEmerald, Icons.Rounded.Lightbulb, strings.calloutTipTitle)
+        CalloutKind.Warning -> Triple(extColors.energyAmber, Icons.Rounded.Warning, strings.calloutWarningTitle)
+        CalloutKind.Note -> Triple(extColors.energyCobalt, Icons.Rounded.Info, strings.calloutNoteTitle)
     }
     val displayTitle = if (callout.hasCustomTitle && callout.title.isNotBlank()) callout.title else defaultTitle
 
     Surface(
-        color = if (callout.kind == CalloutKind.SaltEmerald) SaltTheme.colors.haloEmeraldSoft else accent.copy(alpha = 0.08f),
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+        color = energy.soft.copy(alpha = if (extColors.isDark) 0.58f else 0.78f),
+        shape = SaltContours.Card,
+        border = BorderStroke(1.dp, energy.border),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(modifier = Modifier.height(IntrinsicSize.Min)) {
@@ -618,7 +588,7 @@ private fun CalloutBlockCard(callout: MdBlock.Callout) {
                 modifier = Modifier
                     .width(4.dp)
                     .fillMaxHeight()
-                    .background(accent),
+                    .background(Brush.verticalGradient(listOf(energy.core, energy.intersection, energy.luminous))),
             )
             Column(
                 modifier = Modifier
@@ -633,14 +603,14 @@ private fun CalloutBlockCard(callout: MdBlock.Callout) {
                     Icon(
                         imageVector = icon,
                         contentDescription = null,
-                        tint = accent,
+                        tint = energy.core,
                         modifier = Modifier.size(16.dp),
                     )
                     Text(
                         text = displayTitle,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = energy.onSoft,
                     )
                 }
 
@@ -649,7 +619,7 @@ private fun CalloutBlockCard(callout: MdBlock.Callout) {
                         callout.legacyCards.forEachIndexed { idx, card ->
                             OutlinedCard(
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(10.dp),
+                                shape = SaltContours.Chip,
                             ) {
                                 Column(
                                     modifier = Modifier.padding(10.dp),
@@ -658,7 +628,7 @@ private fun CalloutBlockCard(callout: MdBlock.Callout) {
                                     Text(
                                         text = "Q${idx + 1}",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = SaltHaloGlacier,
+                                        color = energy.onSoft,
                                         fontWeight = FontWeight.SemiBold,
                                     )
                                     MarkdownContent(markdown = card.front, compact = true)
@@ -688,18 +658,19 @@ private fun MarkdownTableCard(
     codeFg: Color,
     linkColor: Color,
 ) {
+    val extColors = SaltTheme.colors
     val cellStyle = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium
     Surface(
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        shape = SaltContours.Card,
+        border = BorderStroke(1.dp, extColors.cardBorderSubtle),
+        color = extColors.surfaceSubtle,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                    .background(extColors.surfaceSection)
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -716,7 +687,7 @@ private fun MarkdownTableCard(
                 }
             }
             table.rows.forEach { row ->
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                HorizontalDivider(color = extColors.cardBorderSubtle)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1160,6 +1131,7 @@ fun parseInlineMarkdown(
     codeBg: Color,
     codeFg: Color,
     linkColor: Color,
+    monoFontFamily: FontFamily = FontFamily.Monospace,
     onOpenMaterial: ((String) -> Unit)? = null,
 ): AnnotatedString = buildAnnotatedString {
     var i = 0
@@ -1171,7 +1143,7 @@ fun parseInlineMarkdown(
                 val content = input.substring(i + 1, end)
                 pushStyle(
                     SpanStyle(
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = monoFontFamily,
                         background = codeBg,
                         color = codeFg,
                     ),
@@ -1189,7 +1161,7 @@ fun parseInlineMarkdown(
             if (end > i + 2) {
                 val inner = input.substring(i + 2, end)
                 pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
-                append(parseInlineMarkdown(inner, codeBg, codeFg, linkColor, onOpenMaterial))
+                append(parseInlineMarkdown(inner, codeBg, codeFg, linkColor, monoFontFamily, onOpenMaterial))
                 pop()
                 i = end + 2
                 continue
@@ -1201,7 +1173,7 @@ fun parseInlineMarkdown(
             if (end > i + 2) {
                 val inner = input.substring(i + 2, end)
                 pushStyle(SpanStyle(textDecoration = TextDecoration.LineThrough))
-                append(parseInlineMarkdown(inner, codeBg, codeFg, linkColor, onOpenMaterial))
+                append(parseInlineMarkdown(inner, codeBg, codeFg, linkColor, monoFontFamily, onOpenMaterial))
                 pop()
                 i = end + 2
                 continue
@@ -1213,7 +1185,7 @@ fun parseInlineMarkdown(
             if (end > i + 1 && input[end - 1] != ' ') {
                 val inner = input.substring(i + 1, end)
                 pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
-                append(parseInlineMarkdown(inner, codeBg, codeFg, linkColor, onOpenMaterial))
+                append(parseInlineMarkdown(inner, codeBg, codeFg, linkColor, monoFontFamily, onOpenMaterial))
                 pop()
                 i = end + 1
                 continue

@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <defs>
+    <!-- Hue-shifted Cobalt -> Electric Periwinkle -> Luminous Cyan squircle backdrop -->
+    <linearGradient id="bgGrad" x1="56" y1="32" x2="462" y2="484" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1952CC"/>
+      <stop offset="50%" stop-color="#2D77F2"/>
+      <stop offset="100%" stop-color="#5AC7FF"/>
+    </linearGradient>
+
+    <!-- Subtle 1+1=3 luminous periwinkle-cyan ambient bloom in upper-right -->
+    <radialGradient id="topBloom" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse"
+                    gradientTransform="translate(392 114) rotate(134) scale(300 255)">
+      <stop offset="0%" stop-color="#B0F0FF" stop-opacity="0.46"/>
+      <stop offset="48%" stop-color="#928CFF" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#2D77F2" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Subtle bottom-left depth vignette so cascading salt crystals pop crisply -->
+    <radialGradient id="bottomDepth" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse"
+                    gradientTransform="translate(128 398) rotate(-32) scale(230 195)">
+      <stop offset="0%" stop-color="#0C318E" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#0C318E" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Translucent glass body wash -->
+    <linearGradient id="glassFill" x1="-60" y1="-108" x2="55" y2="70" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#9BE8FF" stop-opacity="0.06"/>
+    </linearGradient>
+
+    <!-- Seamless luminous salt mound inside bottle (pure white -> ice cyan -> soft 1+1=3 lavender-rose top glow) -->
+    <linearGradient id="saltMoundGrad" x1="-18" y1="-26" x2="36" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF2F8"/>
+      <stop offset="32%" stop-color="#FFFFFF"/>
+      <stop offset="76%" stop-color="#E7F6FF"/>
+      <stop offset="100%" stop-color="#C3EEFF"/>
+    </linearGradient>
+
+    <!-- Crisp ceramic-white shaker cap -->
+    <linearGradient id="capGrad" x1="-46" y1="88" x2="46" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#DCEAFF"/>
+    </linearGradient>
+
+    <!-- Subtle squircle rim sheen -->
+    <linearGradient id="rimHighlight" x1="88" y1="24" x2="424" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.36"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#0A2B7A" stop-opacity="0.22"/>
+    </linearGradient>
+
+    <!-- Soft ambient drop shadow behind shaker & grains -->
+    <filter id="shakerShadow" x="56" y="54" width="406" height="412" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="9" stdDeviation="11" flood-color="#0A266A" flood-opacity="0.27"/>
+    </filter>
+
+    <!-- Cleanly inset interior cavity clip (creates uniform breathing gap between salt mound and bottle outline) -->
+    <clipPath id="bottleCavityClip">
+      <path d="M -38,-86 L 38,-86 L 52,-68 L 32,51 L -32,51 L -52,-68 Z"/>
+    </clipPath>
+  </defs>
+
+  <!-- Unified Squircle Icon Surface -->
+  <rect x="24" y="24" width="464" height="464" rx="116" fill="url(#bgGrad)"/>
+  <rect x="24" y="24" width="464" height="464" rx="116" fill="url(#topBloom)"/>
+  <rect x="24" y="24" width="464" height="464" rx="116" fill="url(#bottomDepth)"/>
+  <rect x="26.5" y="26.5" width="459" height="459" rx="113.5" stroke="url(#rimHighlight)" stroke-width="5"/>
+
+  <!-- Tilted Salt Shaker + Pouring Crystals -->
+  <g filter="url(#shakerShadow)">
+    <!-- Bottle & Cap rotated 42deg so nozzle points downward-left, optically centered -->
+    <g transform="translate(288, 218) rotate(42)">
+      <!-- Translucent Glass Interior -->
+      <path d="M -52,-104 L 52,-104 L 68,-82 L 45,64 L -45,64 L -68,-82 Z"
+            fill="url(#glassFill)"/>
+
+      <!-- Settled Salt Mound cleanly inset inside cavity (no hard seam!) -->
+      <g clip-path="url(#bottleCavityClip)">
+        <path d="M -78,-4
+                 C -48,-30 -18,-30 12,-10
+                 C 36,6 58,4 86,-16
+                 L 92,98 L -88,98 Z"
+              fill="url(#saltMoundGrad)"
+              transform="rotate(-42) translate(6, 16)"/>
+      </g>
+
+      <!-- Bold Geometric Octagonal/Faceted Bottle Outer Frame -->
+      <path d="M -50,-106
+               L 50,-106
+               C 55,-106 60,-103 63,-98
+               L 72,-82
+               C 74,-77 75,-71 74,-66
+               L 50,62
+               C 49,68 44,72 38,72
+               L -38,72
+               C -44,72 -49,68 -50,62
+               L -74,-66
+               C -75,-71 -74,-77 -72,-82
+               L -63,-98
+               C -60,-103 -55,-106 -50,-106 Z"
+            stroke="#FFFFFF"
+            stroke-width="22"
+            stroke-linejoin="round"
+            stroke-linecap="round"/>
+
+      <!-- Crisp Shaker Collar / Cap separated cleanly below shoulder -->
+      <rect x="-46" y="90" width="92" height="36" rx="14" fill="url(#capGrad)"/>
+      <rect x="-24" y="105" width="48" height="6" rx="3" fill="#256BE0" fill-opacity="0.22"/>
+    </g>
+
+    <!-- Cascading Salt Crystals pouring downward-left from the nozzle (balanced margin from squircle edge) -->
+    <!-- Upper cluster near nozzle -->
+    <circle cx="174" cy="338" r="11.5" fill="#FFFFFF"/>
+    <circle cx="204" cy="360" r="10.5" fill="#FFFFFF"/>
+    <circle cx="155" cy="369" r="11" fill="#A6F6EC"/>
+
+    <!-- Mid cascade -->
+    <circle cx="187" cy="389" r="10.5" fill="#FFFFFF"/>
+    <circle cx="129" cy="387" r="10" fill="#FFFFFF"/>
+
+    <!-- Lower sparkling grains -->
+    <circle cx="162" cy="414" r="11" fill="#FFD97D"/>
+    <circle cx="122" cy="422" r="10.5" fill="#FFFFFF"/>
+  </g>
+</svg>

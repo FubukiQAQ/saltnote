@@ -1,8 +1,6 @@
 package com.saltnote.ui.components
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,7 +15,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -33,7 +30,6 @@ import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.Keyboard
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Style
 import androidx.compose.material.icons.rounded.Psychology
@@ -73,6 +69,9 @@ import com.saltnote.ui.i18n.SaltStrings
 import com.saltnote.ui.state.EditorViewMode
 import com.saltnote.ui.state.NavTab
 import com.saltnote.ui.state.SaltAppState
+import com.saltnote.ui.theme.SaltContours
+import com.saltnote.ui.theme.SaltEnergyPair
+import com.saltnote.ui.theme.SaltExtendedColors
 import com.saltnote.ui.theme.SaltTheme
 
 data class CommandPaletteAction(
@@ -109,6 +108,7 @@ fun SaltCommandPaletteDialog(
     onDismiss: () -> Unit,
 ) {
     val strings = LocalSaltStrings.current
+    val colors = SaltTheme.colors
     val labels = strings.v05BetaStrings
     var query by remember { mutableStateOf("") }
     var selectedIndex by remember { mutableStateOf(0) }
@@ -275,10 +275,10 @@ fun SaltCommandPaletteDialog(
                 .padding(horizontal = 24.dp, vertical = 48.dp),
             contentAlignment = Alignment.TopCenter,
         ) {
-            Surface(
+            SaltEnergySurface(
                 modifier = Modifier
-                    .fillMaxWidth()
                     .widthIn(max = 620.dp)
+                    .fillMaxWidth()
                     .onPreviewKeyEvent { ev ->
                         if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                         when (ev.key) {
@@ -305,10 +305,13 @@ fun SaltCommandPaletteDialog(
                             else -> false
                         }
                     },
-                shape = MaterialTheme.shapes.extraLarge,
-                color = SaltTheme.colors.floatingChromeBg,
-                border = BorderStroke(1.dp, SaltTheme.colors.floatingChromeBorder),
-                shadowElevation = 12.dp,
+                energy = null,
+                isEnergized = query.isNotBlank(),
+                isHighlighted = true,
+                shape = SaltContours.Dialog,
+                containerColor = colors.floatingChromeBg,
+                shadowElevation = 14.dp,
+                showTopAura = true,
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
@@ -318,12 +321,7 @@ fun SaltCommandPaletteDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Search,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp),
-                        )
+                        SaltCrystalLogo(size = 22.dp)
                         Box(modifier = Modifier.weight(1f)) {
                             if (query.isEmpty()) {
                                 Text(
@@ -374,49 +372,48 @@ fun SaltCommandPaletteDialog(
                         ) {
                             itemsIndexed(filtered, key = { _, item -> item.id }) { idx, item ->
                                 val selected = idx == selectedIndex
-                                val icon = commandActionIcon(item)
-                                Row(
+                                val energy = colors.commandActionEnergy(item)
+                                SaltCompactSurface(
+                                    onClick = { executeAction(item) },
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 8.dp, vertical = 2.dp)
-                                        .background(
-                                            color = if (selected) {
-                                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-                                            } else {
-                                                Color.Transparent
-                                            },
-                                            shape = RoundedCornerShape(10.dp),
-                                        )
-                                        .clickable { executeAction(item) }
-                                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                                    shape = SaltContours.Chip,
+                                    color = if (selected) energy.soft else Color.Transparent,
+                                    contentColor = if (selected) energy.onSoft else MaterialTheme.colorScheme.onSurface,
                                 ) {
-                                    Icon(
-                                        imageVector = icon,
-                                        contentDescription = null,
-                                        tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = item.title,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        SaltFacetIcon(
+                                            icon = commandActionIcon(item),
+                                            energy = energy,
+                                            containerSize = 30.dp,
+                                            iconSize = 16.dp,
+                                            active = selected,
                                         )
-                                        if (item.subtitle.isNotBlank()) {
+                                        Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = item.subtitle,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                text = item.title,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
+                                            if (item.subtitle.isNotBlank()) {
+                                                Text(
+                                                    text = item.subtitle,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (selected) energy.onSoft else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
                                         }
+                                        item.shortcut?.let { SaltKeycapHint(keys = it) }
                                     }
-                                    item.shortcut?.let { SaltKeycapHint(keys = it) }
                                 }
                             }
                         }
@@ -424,6 +421,16 @@ fun SaltCommandPaletteDialog(
                 }
             }
         }
+    }
+}
+
+private fun SaltExtendedColors.commandActionEnergy(item: CommandPaletteAction): SaltEnergyPair = when {
+    item.id.startsWith("material:") -> energyAmber
+    else -> when (item.id) {
+        "action:open_materials", "action:add_material", "action:toggle_tray", "nav:hub" -> energyAmber
+        "action:socratic_tutor", "action:weakness_briefing", "action:start_review", "action:focused_weak_review" -> energyEmerald
+        "action:toggle_theme", "action:shortcuts", "action:toggle_nav", "nav:settings" -> energyMineral
+        else -> energyCobalt
     }
 }
 
@@ -451,11 +458,12 @@ fun SaltShortcutCheatsheetDialog(
     onDismiss: () -> Unit,
 ) {
     val strings = LocalSaltStrings.current
+    val colors = SaltTheme.colors
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth()
                 .widthIn(max = 580.dp)
+                .fillMaxWidth()
                 .onPreviewKeyEvent { ev ->
                     if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
                         onDismiss()
@@ -464,9 +472,9 @@ fun SaltShortcutCheatsheetDialog(
                         false
                     }
                 },
-            shape = MaterialTheme.shapes.extraLarge,
-            color = SaltTheme.colors.floatingChromeBg,
-            border = BorderStroke(1.dp, SaltTheme.colors.floatingChromeBorder),
+            shape = SaltContours.Dialog,
+            color = colors.floatingChromeBg,
+            border = BorderStroke(1.dp, colors.floatingChromeBorder),
             shadowElevation = 10.dp,
         ) {
             Column(
@@ -483,15 +491,13 @@ fun SaltShortcutCheatsheetDialog(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Keyboard,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Text(strings.cmdShortcutsTitle, style = MaterialTheme.typography.titleMedium)
+                        SaltFacetIcon(Icons.Rounded.Keyboard, colors.energyCobalt)
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(strings.cmdShortcutsTitle, style = MaterialTheme.typography.titleMedium)
+                            SaltSpectrumAccentBar(width = 40.dp, height = 3.dp)
+                        }
                     }
                     IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
                         Icon(Icons.Rounded.Close, contentDescription = strings.close, modifier = Modifier.size(18.dp))

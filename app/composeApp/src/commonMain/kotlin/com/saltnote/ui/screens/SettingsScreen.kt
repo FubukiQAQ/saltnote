@@ -2,7 +2,6 @@ package com.saltnote.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -19,9 +18,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -44,12 +42,11 @@ import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -79,11 +76,16 @@ import androidx.compose.ui.unit.dp
 import com.saltnote.bridge.ProviderConfigDto
 import com.saltnote.bridge.RouterConfigDto
 import com.saltnote.ui.components.SaltCompactSurface
+import com.saltnote.ui.components.SaltCrystalLogo
+import com.saltnote.ui.components.SaltEnergyProgressBar
+import com.saltnote.ui.components.SaltFacetIcon
 import com.saltnote.ui.components.SaltFilterChip
 import com.saltnote.ui.components.SaltFloatingPill
 import com.saltnote.ui.components.SaltHairlineDivider
 import com.saltnote.ui.components.SaltKeycapHint
+import com.saltnote.ui.components.SaltLuminousOrb
 import com.saltnote.ui.components.SaltSectionHeader
+import com.saltnote.ui.components.SaltSpectrumAccentBar
 import com.saltnote.ui.components.SaltTonalSection
 import com.saltnote.ui.i18n.AiOutputLanguage
 import com.saltnote.ui.i18n.AppLanguage
@@ -95,14 +97,26 @@ import com.saltnote.ui.platform.exportMarkdownBackupWithPicker
 import com.saltnote.ui.platform.isDesktopPlatform
 import com.saltnote.ui.platform.pickVaultDirectory
 import com.saltnote.ui.state.SaltAppState
+import com.saltnote.ui.theme.SaltContours
+import com.saltnote.ui.theme.SaltEnergyPair
+import com.saltnote.ui.theme.SaltExtendedColors
 import com.saltnote.ui.theme.SaltTheme
+import com.saltnote.ui.theme.saltTabularNums
 
 private enum class SettingsCategory(val icon: ImageVector) {
     General(Icons.Rounded.Settings),
     AiModels(Icons.Rounded.Key),
     Intelligence(Icons.Rounded.Psychology),
     StorageAndEditor(Icons.Rounded.FolderOpen),
-    About(Icons.Rounded.Info),
+    About(Icons.Rounded.Info);
+
+    fun energy(colors: SaltExtendedColors): SaltEnergyPair = when (this) {
+        General -> colors.energyMineral
+        AiModels -> colors.energyCobalt
+        Intelligence -> colors.energyEmerald
+        StorageAndEditor -> colors.energyAmber
+        About -> colors.energyCobalt
+    }
 }
 
 private const val VERSION_LABEL = "v0.5-beta"
@@ -111,6 +125,7 @@ private const val VERSION_LABEL = "v0.5-beta"
 fun SettingsScreen(state: SaltAppState, isCompact: Boolean = false) {
     val strings = LocalSaltStrings.current
     val labels = strings.v05BetaStrings
+    val colors = SaltTheme.colors
     val currentRouter = state.routerConfig
     val client = state.client
     var selectedCategory by remember { mutableStateOf(SettingsCategory.General) }
@@ -230,25 +245,27 @@ fun SettingsScreen(state: SaltAppState, isCompact: Boolean = false) {
     }
 
     val details: @Composable ColumnScope.() -> Unit = {
+        val categoryEnergy = selectedCategory.energy(colors)
         when (selectedCategory) {
-            SettingsCategory.General -> GeneralSettings(state)
+            SettingsCategory.General -> GeneralSettings(state, categoryEnergy)
             SettingsCategory.AiModels -> {
                 SaltTonalSection {
                     SaltSectionHeader(
                         icon = Icons.Rounded.Settings,
                         title = labels.settingsDefaultRoutingTitle,
+                        energy = categoryEnergy,
                         trailing = {
-                            Button(onClick = ::saveAllRouterSettings, enabled = currentRouter != null) {
+                            Button(onClick = ::saveAllRouterSettings, enabled = currentRouter != null, shape = SaltContours.Pill) {
                                 Text(strings.saveAllConfig)
                             }
                         },
                     )
-                    RoutingSelector(strings.defaultTextLabel, editableProviders, defaultTextId) { defaultTextId = it }
-                    RoutingSelector(strings.defaultVisionLabel, editableProviders, defaultVisionId) { defaultVisionId = it }
-                    RoutingSelector(strings.defaultAudioLabel, editableProviders, defaultAudioId) { defaultAudioId = it }
+                    RoutingSelector(strings.defaultTextLabel, editableProviders, defaultTextId, categoryEnergy) { defaultTextId = it }
+                    RoutingSelector(strings.defaultVisionLabel, editableProviders, defaultVisionId, categoryEnergy) { defaultVisionId = it }
+                    RoutingSelector(strings.defaultAudioLabel, editableProviders, defaultAudioId, categoryEnergy) { defaultAudioId = it }
                 }
                 SaltTonalSection {
-                    SaltSectionHeader(icon = Icons.Rounded.Key, title = labels.settingsProvidersTitle)
+                    SaltSectionHeader(icon = Icons.Rounded.Key, title = labels.settingsProvidersTitle, energy = categoryEnergy)
                     editableProviders.forEach { provider ->
                         key(provider.id) {
                             val hasSavedSecret = remember(client, provider.apiKeyRef, state.routerSecretEpoch) {
@@ -302,7 +319,7 @@ fun SettingsScreen(state: SaltAppState, isCompact: Boolean = false) {
                         },
                     )
                     Surface(
-                        shape = MaterialTheme.shapes.medium,
+                        shape = SaltContours.Card,
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -313,7 +330,7 @@ fun SettingsScreen(state: SaltAppState, isCompact: Boolean = false) {
                     }
                 }
                 SaltTonalSection {
-                    SaltSectionHeader(icon = Icons.Rounded.Storage, title = strings.embeddingSectionTitle)
+                    SaltSectionHeader(icon = Icons.Rounded.Storage, title = strings.embeddingSectionTitle, energy = categoryEnergy)
                     val eligibleProviders = editableProviders.filter { provider ->
                         provider.baseUrl.isNotBlank() && when (provider.kind) {
                             "ollama_local" -> provider.model.isNotBlank() || embeddingModel.isNotBlank()
@@ -329,16 +346,19 @@ fun SettingsScreen(state: SaltAppState, isCompact: Boolean = false) {
                             selected = embeddingProvider.isBlank(),
                             onClick = { embeddingProvider = "" },
                             label = { Text(strings.embeddingNoneOption) },
+                            energy = categoryEnergy,
                         )
                         eligibleProviders.forEach { provider ->
                             SaltFilterChip(
                                 selected = embeddingProvider == provider.id,
                                 onClick = { embeddingProvider = provider.id },
                                 label = { Text(provider.name) },
+                                energy = categoryEnergy,
                             )
                         }
                     }
                     OutlinedTextField(
+                        shape = SaltContours.Chip,
                         value = embeddingModel,
                         onValueChange = { embeddingModel = it },
                         label = { Text(strings.embeddingModelLabel) },
@@ -346,6 +366,7 @@ fun SettingsScreen(state: SaltAppState, isCompact: Boolean = false) {
                         modifier = Modifier.fillMaxWidth(),
                     )
                     FilledTonalButton(
+                        shape = SaltContours.Pill,
                         onClick = {
                             state.syncVaultEmbeddings(buildRouterConfigDto(), buildSecretSnapshot())
                             clearSavedKeyDrafts()
@@ -379,6 +400,7 @@ fun SettingsScreen(state: SaltAppState, isCompact: Boolean = false) {
                         },
                     )
                     OutlinedTextField(
+                        shape = SaltContours.Chip,
                         value = localWhisperUrl,
                         onValueChange = { localWhisperUrl = it.singleLine().replace(" ", "") },
                         label = { Text(strings.localWhisperUrlLabel) },
@@ -387,6 +409,7 @@ fun SettingsScreen(state: SaltAppState, isCompact: Boolean = false) {
                         modifier = Modifier.fillMaxWidth(),
                     )
                     FilledTonalButton(
+                        shape = SaltContours.Pill,
                         onClick = {
                             currentRouter?.let {
                                 state.saveRouterConfig(
@@ -398,8 +421,8 @@ fun SettingsScreen(state: SaltAppState, isCompact: Boolean = false) {
                     ) { Text(strings.save) }
                 }
             }
-            SettingsCategory.StorageAndEditor -> StorageAndEditorSettings(state)
-            SettingsCategory.About -> AboutSettings(state)
+            SettingsCategory.StorageAndEditor -> StorageAndEditorSettings(state, categoryEnergy)
+            SettingsCategory.About -> AboutSettings(state, categoryEnergy)
         }
     }
 
@@ -411,8 +434,9 @@ fun SettingsScreen(state: SaltAppState, isCompact: Boolean = false) {
                         selected = selectedCategory == category,
                         onClick = { selectedCategory = category },
                         label = { Text(categoryTitle(category)) },
+                        energy = category.energy(colors),
                         trailingIcon = if (showUnsavedDot(category)) {
-                            { SettingsDot(MaterialTheme.colorScheme.primary) }
+                            { SaltLuminousOrb(colors.energyAmber.core, colors.energyAmber.luminous, pulsing = false) }
                         } else {
                             null
                         },
@@ -439,7 +463,7 @@ fun SettingsScreen(state: SaltAppState, isCompact: Boolean = false) {
             ) {
                 SaltFloatingPill(
                     modifier = Modifier.width(232.dp),
-                    shape = RoundedCornerShape(22.dp),
+                    shape = SaltContours.Section,
                     shadowElevation = 3.dp,
                 ) {
                     Column(
@@ -449,6 +473,7 @@ fun SettingsScreen(state: SaltAppState, isCompact: Boolean = false) {
                         SaltSectionHeader(
                             icon = Icons.Rounded.Settings,
                             title = strings.settingsTitle,
+                            energy = colors.energyMineral,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                         )
                         SettingsCategory.entries.forEach { category ->
@@ -456,6 +481,7 @@ fun SettingsScreen(state: SaltAppState, isCompact: Boolean = false) {
                                 title = categoryTitle(category),
                                 status = categoryStatus(category),
                                 icon = category.icon,
+                                energy = category.energy(colors),
                                 selected = selectedCategory == category,
                                 showUnsavedDot = showUnsavedDot(category),
                                 onClick = { selectedCategory = category },
@@ -483,6 +509,7 @@ private fun SettingsCategoryItem(
     title: String,
     status: String,
     icon: ImageVector,
+    energy: SaltEnergyPair,
     selected: Boolean,
     showUnsavedDot: Boolean,
     onClick: () -> Unit,
@@ -491,22 +518,26 @@ private fun SettingsCategoryItem(
     SaltCompactSurface(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth().semantics { this.selected = selected },
-        color = if (selected) scheme.secondaryContainer else Color.Transparent,
-        contentColor = if (selected) scheme.onSecondaryContainer else scheme.onSurface,
+        shape = SaltContours.Chip,
+        color = if (selected) energy.soft else Color.Transparent,
+        contentColor = if (selected) energy.onSoft else scheme.onSurface,
     ) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Icon(icon, null, Modifier.size(20.dp), tint = scheme.primary)
+            SaltFacetIcon(icon, energy, containerSize = 30.dp, iconSize = 16.dp, active = selected)
             Column(Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleSmall)
                 if (status.isNotBlank()) {
                     Text(status, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            if (showUnsavedDot) SettingsDot(scheme.primary)
+            if (showUnsavedDot) {
+                val amber = SaltTheme.colors.energyAmber
+                SaltLuminousOrb(amber.core, amber.luminous, pulsing = false)
+            }
         }
     }
 }
@@ -514,28 +545,38 @@ private fun SettingsCategoryItem(
 @Composable
 private fun UnsavedSettingsBanner(onDiscard: () -> Unit, onSave: () -> Unit) {
     val strings = LocalSaltStrings.current
+    val labels = strings.v05BetaStrings
+    val energy = SaltTheme.colors.energyAmber
     Surface(
         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-        color = MaterialTheme.colorScheme.primaryContainer,
-        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-        shape = MaterialTheme.shapes.medium,
-        border = BorderStroke(1.dp, SaltTheme.colors.warningContainer),
+        color = energy.soft,
+        contentColor = energy.onSoft,
+        shape = SaltContours.Card,
+        border = BorderStroke(1.dp, energy.border),
     ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
-            Text(strings.v05BetaStrings.settingsUnsavedBanner, style = MaterialTheme.typography.titleSmall)
+            Text(labels.settingsUnsavedBanner, style = MaterialTheme.typography.titleSmall)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = onDiscard) { Text(strings.v05BetaStrings.settingsDiscardChanges) }
-                Button(onClick = onSave) { Text(strings.saveAllConfig) }
+                TextButton(
+                    onClick = onDiscard,
+                    shape = SaltContours.Pill,
+                    colors = ButtonDefaults.textButtonColors(contentColor = energy.onSoft),
+                ) { Text(labels.settingsDiscardChanges) }
+                Button(
+                    onClick = onSave,
+                    shape = SaltContours.Pill,
+                    colors = ButtonDefaults.buttonColors(containerColor = energy.onSoft, contentColor = energy.soft),
+                ) { Text(strings.saveAllConfig) }
             }
         }
     }
 }
 
 @Composable
-private fun GeneralSettings(state: SaltAppState) {
+private fun GeneralSettings(state: SaltAppState, energy: SaltEnergyPair) {
     val strings = LocalSaltStrings.current
     SaltTonalSection {
-        SaltSectionHeader(icon = Icons.Rounded.DarkMode, title = strings.v05BetaStrings.appearanceTitle)
+        SaltSectionHeader(icon = Icons.Rounded.DarkMode, title = strings.v05BetaStrings.appearanceTitle, energy = energy)
         SettingsSwitchRow(
             title = strings.darkThemeTitle,
             checked = state.darkTheme,
@@ -556,7 +597,7 @@ private fun GeneralSettings(state: SaltAppState) {
         }
     }
     SaltTonalSection {
-        SaltSectionHeader(icon = Icons.Rounded.Language, title = strings.languageCardTitle)
+        SaltSectionHeader(icon = Icons.Rounded.Language, title = strings.languageCardTitle, energy = energy)
         Text(strings.uiLanguageLabel, style = MaterialTheme.typography.labelLarge)
         SettingsChipRow {
             AppLanguage.entries.forEach { lang ->
@@ -564,6 +605,7 @@ private fun GeneralSettings(state: SaltAppState) {
                     selected = state.uiLanguage.equals(lang.code, ignoreCase = true),
                     onClick = { state.updateLanguageSettings(lang.code, state.aiOutputLanguage) },
                     label = { Text(if (lang == AppLanguage.System) strings.langFollowSystem else lang.nativeLabel) },
+                    energy = energy,
                 )
             }
         }
@@ -575,6 +617,7 @@ private fun GeneralSettings(state: SaltAppState) {
                     selected = state.aiOutputLanguage.equals(lang.code, ignoreCase = true),
                     onClick = { state.updateLanguageSettings(state.uiLanguage, lang.code) },
                     label = { Text(label) },
+                    energy = energy,
                 )
             }
         }
@@ -582,19 +625,19 @@ private fun GeneralSettings(state: SaltAppState) {
 }
 
 @Composable
-private fun StorageAndEditorSettings(state: SaltAppState) {
+private fun StorageAndEditorSettings(state: SaltAppState, energy: SaltEnergyPair) {
     val strings = LocalSaltStrings.current
     val labels = strings.v05BetaStrings
     val vaultPath = state.client.vaultPath
     SaltTonalSection {
-        SaltSectionHeader(icon = Icons.Rounded.FolderOpen, title = strings.vaultDirectoryTitle)
+        SaltSectionHeader(icon = Icons.Rounded.FolderOpen, title = strings.vaultDirectoryTitle, energy = energy)
         SettingsSubtitle(vaultPath)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilledTonalButton(onClick = {
+            FilledTonalButton(shape = SaltContours.Pill, onClick = {
                 copyTextToClipboard(vaultPath)
                 state.notifyMessage(labels.pathCopiedToast)
             }) { Text(labels.copyPathAction) }
-            FilledTonalButton(onClick = {
+            FilledTonalButton(shape = SaltContours.Pill, onClick = {
                 pickVaultDirectory(
                     initialPath = vaultPath,
                     strings = strings,
@@ -602,25 +645,27 @@ private fun StorageAndEditorSettings(state: SaltAppState) {
                     onMessage = state::notifyMessage,
                 )
             }) { Text(strings.switchAction) }
-            FilledTonalButton(onClick = {
+            FilledTonalButton(shape = SaltContours.Pill, onClick = {
                 exportMarkdownBackupWithPicker(state.client, vaultPath, strings, state::notifyMessage)
             }) { Text(strings.exportMarkdownBackup) }
         }
     }
 
     SaltTonalSection {
-        SaltSectionHeader(icon = Icons.Rounded.Storage, title = labels.materialsPrefsTitle)
+        SaltSectionHeader(icon = Icons.Rounded.Storage, title = labels.materialsPrefsTitle, energy = energy)
         Text(labels.materialsDefaultModeLabel, style = MaterialTheme.typography.labelLarge)
         MaterialStorageOption(
             label = labels.storageLocalLinkBadge,
             description = labels.materialsDefaultLocalDesc,
             selected = state.defaultMaterialStorageMode == LOCAL_MATERIAL_STORAGE,
+            energy = energy,
             onSelect = { state.setDefaultMaterialStorageMode(LOCAL_MATERIAL_STORAGE) },
         )
         MaterialStorageOption(
             label = labels.storageVaultSyncedBadge,
             description = labels.materialsDefaultVaultDesc,
             selected = state.defaultMaterialStorageMode == VAULT_MATERIAL_STORAGE,
+            energy = energy,
             onSelect = { state.setDefaultMaterialStorageMode(VAULT_MATERIAL_STORAGE) },
         )
         val localCount = state.allMaterials.count { it.material.storageMode == LOCAL_MATERIAL_STORAGE }
@@ -632,7 +677,7 @@ private fun StorageAndEditorSettings(state: SaltAppState) {
     }
 
     SaltTonalSection {
-        SaltSectionHeader(icon = Icons.Rounded.Edit, title = labels.editorPrefsTitle)
+        SaltSectionHeader(icon = Icons.Rounded.Edit, title = labels.editorPrefsTitle, energy = energy)
         SettingsSwitchRow(
             title = labels.autoPairDelimitersTitle,
             subtitle = labels.autoPairDelimitersSubtitle,
@@ -659,6 +704,7 @@ private fun StorageAndEditorSettings(state: SaltAppState) {
                     selected = state.defaultDocumentLayout == layout,
                     onClick = { state.setDefaultDocumentLayout(layout) },
                     label = { Text(label) },
+                    energy = energy,
                 )
             }
         }
@@ -666,33 +712,50 @@ private fun StorageAndEditorSettings(state: SaltAppState) {
 }
 
 @Composable
-private fun MaterialStorageOption(label: String, description: String, selected: Boolean, onSelect: () -> Unit) {
+private fun MaterialStorageOption(
+    label: String,
+    description: String,
+    selected: Boolean,
+    energy: SaltEnergyPair,
+    onSelect: () -> Unit,
+) {
     SaltCompactSurface(
         onClick = onSelect,
         modifier = Modifier.fillMaxWidth().semantics { this.selected = selected },
-        color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = SaltContours.Chip,
+        color = if (selected) energy.soft else SaltTheme.colors.surfaceSubtle,
+        contentColor = if (selected) energy.onSoft else MaterialTheme.colorScheme.onSurface,
         contentAlignment = Alignment.CenterStart,
     ) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(label, style = MaterialTheme.typography.titleSmall)
-            SettingsSubtitle(description)
+            Text(description, style = MaterialTheme.typography.bodySmall)
         }
     }
 }
 
 @Composable
-private fun AboutSettings(state: SaltAppState) {
+private fun AboutSettings(state: SaltAppState, energy: SaltEnergyPair) {
     val strings = LocalSaltStrings.current
     val labels = strings.v05BetaStrings
     SaltTonalSection {
-        SaltSectionHeader(icon = Icons.Rounded.Info, title = labels.aboutTitle)
-        Text("SaltNote", style = MaterialTheme.typography.headlineSmall)
+        SaltSectionHeader(icon = Icons.Rounded.Info, title = labels.aboutTitle, energy = energy)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SaltCrystalLogo(size = 44.dp)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("SaltNote", style = MaterialTheme.typography.headlineSmall)
+                SaltSpectrumAccentBar(width = 60.dp, height = 4.dp)
+            }
+        }
         AboutValue(labels.aboutVersionLabel, "$VERSION_LABEL (0.5.0-beta)")
         AboutValue(labels.aboutLicenseLabel, "Apache-2.0")
         SettingsSubtitle(labels.aboutArchitectureSummary)
     }
     SaltTonalSection {
-        SaltSectionHeader(icon = Icons.Rounded.Storage, title = labels.deviceInfoTitle)
+        SaltSectionHeader(icon = Icons.Rounded.Storage, title = labels.deviceInfoTitle, energy = energy)
         AboutValue(labels.deviceNameLabel, state.deviceState.deviceName)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             AboutValue(labels.deviceIdLabel, state.deviceState.deviceId, Modifier.weight(1f))
@@ -717,7 +780,11 @@ private fun AboutSettings(state: SaltAppState) {
 private fun AboutValue(label: String, value: String, modifier: Modifier = Modifier) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(label, style = MaterialTheme.typography.labelLarge)
-        SettingsSubtitle(value)
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall.saltTabularNums(),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -771,6 +838,7 @@ private fun RoutingSelector(
     title: String,
     providers: List<ProviderConfigDto>,
     selectedId: String,
+    energy: SaltEnergyPair,
     onSelect: (String) -> Unit,
 ) {
     Column {
@@ -781,6 +849,7 @@ private fun RoutingSelector(
                     selected = selectedId == provider.id,
                     onClick = { onSelect(provider.id) },
                     label = { Text(provider.name) },
+                    energy = energy,
                 )
             }
         }
@@ -788,18 +857,11 @@ private fun RoutingSelector(
 }
 
 @Composable
-private fun SettingsDot(color: Color, description: String? = null) {
-    val dot = Modifier.size(7.dp).background(color, CircleShape)
-    Box(if (description == null) dot else dot.semantics { contentDescription = description })
-}
-
-@Composable
-private fun SettingsBadge(label: String, active: Boolean = false) {
-    val scheme = MaterialTheme.colorScheme
+private fun SettingsBadge(label: String, energy: SaltEnergyPair) {
     Surface(
-        shape = CircleShape,
-        color = if (active) scheme.secondaryContainer else scheme.surfaceContainerHigh,
-        contentColor = if (active) scheme.onSecondaryContainer else scheme.onSurfaceVariant,
+        shape = SaltContours.Badge,
+        color = energy.soft,
+        contentColor = energy.onSoft,
     ) {
         Text(label, Modifier.padding(horizontal = 6.dp, vertical = 2.dp), style = MaterialTheme.typography.labelSmall)
     }
@@ -855,10 +917,12 @@ private fun ProviderCardEditor(
         Triple(strings.defaultAudioChip, isDefaultAudio, onSetDefaultAudio),
     )
     val labels = strings.v05BetaStrings
-    OutlinedCard(
+    val isLocal = provider.isLocalEndpoint()
+    Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
-        border = BorderStroke(1.dp, extColors.hairlineDivider),
+        shape = SaltContours.Card,
+        color = extColors.surfaceSubtle,
+        border = BorderStroke(1.dp, extColors.cardBorderSubtle),
     ) {
         Column {
             SaltCompactSurface(
@@ -878,9 +942,13 @@ private fun ProviderCardEditor(
                         ) {
                             Text(provider.name, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleSmall)
                             if (provider.apiKeyRef.isNotBlank()) {
-                                SettingsDot(
-                                    color = if (hasSavedSecret) extColors.success else MaterialTheme.colorScheme.outlineVariant,
-                                    description = if (hasSavedSecret) strings.savedPlaceholder else labels.providerKeyMissing,
+                                SaltLuminousOrb(
+                                    color = if (hasSavedSecret) extColors.energyEmerald.core else MaterialTheme.colorScheme.outlineVariant,
+                                    pulsing = false,
+                                    size = 7.dp,
+                                    modifier = Modifier.semantics {
+                                        contentDescription = if (hasSavedSecret) strings.savedPlaceholder else labels.providerKeyMissing
+                                    },
                                 )
                             }
                         }
@@ -888,9 +956,12 @@ private fun ProviderCardEditor(
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            SettingsBadge(if (provider.isLocalEndpoint()) labels.providerLocalBadge else labels.providerCloudBadge)
+                            SettingsBadge(
+                                label = if (isLocal) labels.providerLocalBadge else labels.providerCloudBadge,
+                                energy = if (isLocal) extColors.energyEmerald else extColors.energyCobalt,
+                            )
                             roles.forEach { (label, active) ->
-                                if (active) SettingsBadge(label, active = true)
+                                if (active) SettingsBadge(label, extColors.energyCobalt)
                             }
                         }
                         testResult?.let { result ->
@@ -905,7 +976,7 @@ private fun ProviderCardEditor(
                                 )
                                 Text(
                                     "${result.message} (${result.latencyMs} ms)",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = MaterialTheme.typography.bodySmall.saltTabularNums(),
                                     color = statusColor,
                                 )
                             }
@@ -926,7 +997,11 @@ private fun ProviderCardEditor(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     SaltHairlineDivider()
+                    if (isTesting) {
+                        SaltEnergyProgressBar(Modifier.progressSemantics(), energy = extColors.energyCobalt, height = 3.dp)
+                    }
                     OutlinedTextField(
+                        shape = SaltContours.Chip,
                         value = provider.baseUrl,
                         onValueChange = { onUpdate(provider.copy(baseUrl = it.singleLine().replace(" ", ""))) },
                         label = { Text(strings.apiUrlLabel) },
@@ -939,6 +1014,7 @@ private fun ProviderCardEditor(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
+                        shape = SaltContours.Chip,
                         value = provider.model,
                         onValueChange = { onUpdate(provider.copy(model = it.singleLine())) },
                         label = { Text(strings.modelNameLabel) },
@@ -954,6 +1030,7 @@ private fun ProviderCardEditor(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             OutlinedTextField(
+                                shape = SaltContours.Chip,
                                 value = secretDraft,
                                 onValueChange = onSecretDraftChange,
                                 label = { Text(strings.apiKeyLabel) },
@@ -980,7 +1057,7 @@ private fun ProviderCardEditor(
                                 ),
                                 modifier = Modifier.weight(1f),
                             )
-                            FilledTonalButton(onClick = onSaveSecret, enabled = secretDraft.isNotBlank()) {
+                            FilledTonalButton(onClick = onSaveSecret, enabled = secretDraft.isNotBlank(), shape = SaltContours.Pill) {
                                 Text(strings.saveKeyAction)
                             }
                         }
@@ -988,15 +1065,16 @@ private fun ProviderCardEditor(
 
                     SettingsChipRow {
                         roles.forEach { (label, active, onSelect) ->
-                            SaltFilterChip(selected = active, onClick = onSelect, label = { Text(label) })
+                            SaltFilterChip(
+                                selected = active,
+                                onClick = onSelect,
+                                label = { Text(label) },
+                                energy = extColors.energyCobalt,
+                            )
                         }
                     }
-                    FilledTonalButton(onClick = onTestConnectivity, enabled = isTestEnabled) {
-                        if (isTesting) {
-                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                        } else {
-                            Icon(Icons.Rounded.NetworkCheck, null, modifier = Modifier.size(16.dp))
-                        }
+                    FilledTonalButton(onClick = onTestConnectivity, enabled = isTestEnabled, shape = SaltContours.Pill) {
+                        Icon(Icons.Rounded.NetworkCheck, null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(if (isTesting) strings.testingAction else strings.testConnectionAction)
                     }

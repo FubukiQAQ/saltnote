@@ -82,6 +82,13 @@ compose.desktop {
             packageVersion = "1.0.0"
             description = "Local-First Dual-Mode Journal & Study Notes with Salt Halo AI and FSRS"
             vendor = "SaltNote Contributors"
+
+            windows {
+                iconFile.set(project.file("src/desktopMain/resources/saltnote-icon.ico"))
+            }
+            linux {
+                iconFile.set(project.file("src/desktopMain/resources/saltnote-icon.png"))
+            }
         }
     }
 }

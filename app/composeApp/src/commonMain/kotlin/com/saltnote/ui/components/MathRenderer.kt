@@ -1,11 +1,11 @@
 package com.saltnote.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material3.MaterialTheme
@@ -25,6 +25,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -32,6 +33,8 @@ import com.hrm.latex.renderer.Latex
 import com.hrm.latex.renderer.measure.rememberLatexMeasurer
 import com.hrm.latex.renderer.model.LatexConfig
 import com.hrm.latex.renderer.model.LatexTheme
+import com.saltnote.ui.theme.SaltContours
+import com.saltnote.ui.theme.SaltTheme
 
 /**
  * Strips outer LaTeX delimiters (`$$...$$`, `\[...\]`, `$...$`, `\(...\)`) cleanly.
@@ -99,9 +102,11 @@ fun SaltBlockMath(
         )
     }
 
+    val colors = SaltTheme.colors
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.65f),
-        shape = RoundedCornerShape(10.dp),
+        color = colors.surfaceSubtle,
+        shape = SaltContours.Card,
+        border = BorderStroke(1.dp, colors.cardBorderSubtle),
         modifier = modifier.fillMaxWidth(),
     ) {
         Box(
@@ -120,7 +125,7 @@ fun SaltBlockMath(
             } else {
                 Text(
                     text = clean,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = SaltTheme.fonts.mono),
                     color = textColor.copy(alpha = 0.85f),
                 )
             }
@@ -148,13 +153,14 @@ fun SaltRichInlineText(
     modifier: Modifier = Modifier,
 ) {
     val onOpenMaterial = LocalOnOpenMaterial.current
+    val monoFontFamily = SaltTheme.fonts.mono
     val hasPossibleMath = remember(input) {
         input.indexOf('$') >= 0 || input.contains("\\(")
     }
 
     if (!hasPossibleMath) {
-        val plain = remember(input, codeBg, codeFg, linkColor, onOpenMaterial) {
-            parseInlineMarkdown(input, codeBg, codeFg, linkColor, onOpenMaterial)
+        val plain = remember(input, codeBg, codeFg, linkColor, monoFontFamily, onOpenMaterial) {
+            parseInlineMarkdown(input, codeBg, codeFg, linkColor, monoFontFamily, onOpenMaterial)
         }
         Text(
             text = plain,
@@ -165,8 +171,8 @@ fun SaltRichInlineText(
         return
     }
 
-    val parsed = remember(input, codeBg, codeFg, linkColor, onOpenMaterial) {
-        parseInlineMarkdownWithMath(input, codeBg, codeFg, linkColor, onOpenMaterial)
+    val parsed = remember(input, codeBg, codeFg, linkColor, monoFontFamily, onOpenMaterial) {
+        parseInlineMarkdownWithMath(input, codeBg, codeFg, linkColor, monoFontFamily, onOpenMaterial)
     }
 
     if (parsed.mathFormulas.isEmpty()) {
@@ -227,6 +233,7 @@ private fun parseInlineMarkdownWithMath(
     codeBg: Color,
     codeFg: Color,
     linkColor: Color,
+    monoFontFamily: FontFamily = FontFamily.Monospace,
     onOpenMaterial: ((String) -> Unit)?,
 ): ParsedInlineResult {
     val formulas = mutableListOf<Pair<String, String>>()
@@ -236,6 +243,7 @@ private fun parseInlineMarkdownWithMath(
             codeBg = codeBg,
             codeFg = codeFg,
             linkColor = linkColor,
+            monoFontFamily = monoFontFamily,
             onOpenMaterial = onOpenMaterial,
             formulas = formulas,
         )
@@ -248,9 +256,18 @@ private fun AnnotatedString.Builder.appendInlineMarkdownRecursive(
     codeBg: Color,
     codeFg: Color,
     linkColor: Color,
+    monoFontFamily: FontFamily,
     onOpenMaterial: ((String) -> Unit)?,
     formulas: MutableList<Pair<String, String>>,
 ) {
+    fun appendFormula(expression: String) {
+        val id = "math_${formulas.size}"
+        formulas.add(id to expression)
+        withStyle(SpanStyle(fontFamily = monoFontFamily)) {
+            appendInlineContent(id = id, alternateText = expression)
+        }
+    }
+
     var i = 0
     val n = input.length
     while (i < n) {
@@ -268,7 +285,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdownRecursive(
                 val content = input.substring(i + 1, end)
                 pushStyle(
                     SpanStyle(
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = monoFontFamily,
                         background = codeBg,
                         color = codeFg,
                     ),
@@ -286,9 +303,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdownRecursive(
             if (end > i + 2) {
                 val expr = input.substring(i + 2, end).trim()
                 if (expr.isNotEmpty()) {
-                    val id = "math_${formulas.size}"
-                    formulas.add(id to expr)
-                    appendInlineContent(id = id, alternateText = expr)
+                    appendFormula(expr)
                     i = end + 2
                     continue
                 }
@@ -303,9 +318,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdownRecursive(
                 if (end > i + 2) {
                     val expr = input.substring(i + 2, end).trim()
                     if (expr.isNotEmpty()) {
-                        val id = "math_${formulas.size}"
-                        formulas.add(id to expr)
-                        appendInlineContent(id = id, alternateText = expr)
+                        appendFormula(expr)
                         i = end + 2
                         continue
                     }
@@ -315,9 +328,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdownRecursive(
                 if (end > i + 1) {
                     val expr = input.substring(i + 1, end).trim()
                     if (expr.isNotEmpty()) {
-                        val id = "math_${formulas.size}"
-                        formulas.add(id to expr)
-                        appendInlineContent(id = id, alternateText = expr)
+                        appendFormula(expr)
                         i = end + 1
                         continue
                     }
@@ -332,7 +343,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdownRecursive(
             if (end > i + 2) {
                 val inner = input.substring(i + 2, end)
                 pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
-                appendInlineMarkdownRecursive(inner, codeBg, codeFg, linkColor, onOpenMaterial, formulas)
+                appendInlineMarkdownRecursive(inner, codeBg, codeFg, linkColor, monoFontFamily, onOpenMaterial, formulas)
                 pop()
                 i = end + 2
                 continue
@@ -345,7 +356,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdownRecursive(
             if (end > i + 2) {
                 val inner = input.substring(i + 2, end)
                 pushStyle(SpanStyle(textDecoration = TextDecoration.LineThrough))
-                appendInlineMarkdownRecursive(inner, codeBg, codeFg, linkColor, onOpenMaterial, formulas)
+                appendInlineMarkdownRecursive(inner, codeBg, codeFg, linkColor, monoFontFamily, onOpenMaterial, formulas)
                 pop()
                 i = end + 2
                 continue
@@ -358,7 +369,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdownRecursive(
             if (end > i + 1 && input[end - 1] != ' ') {
                 val inner = input.substring(i + 1, end)
                 pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
-                appendInlineMarkdownRecursive(inner, codeBg, codeFg, linkColor, onOpenMaterial, formulas)
+                appendInlineMarkdownRecursive(inner, codeBg, codeFg, linkColor, monoFontFamily, onOpenMaterial, formulas)
                 pop()
                 i = end + 1
                 continue
