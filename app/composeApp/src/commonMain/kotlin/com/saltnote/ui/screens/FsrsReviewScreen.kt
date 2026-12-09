@@ -13,6 +13,7 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.heightIn
@@ -29,8 +30,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -49,7 +50,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -94,14 +94,19 @@ import com.saltnote.bridge.FsrsCardStateDto
 import com.saltnote.bridge.ReviewCardViewDto
 import com.saltnote.ui.components.MarkdownContent
 import com.saltnote.ui.components.LearningCitationChips
+import com.saltnote.ui.components.LocalSaltCompactBottomBarInset
 import com.saltnote.ui.components.RelatedSparkChip
 import com.saltnote.bridge.RelatedNoteSparkDto
 import com.saltnote.ui.components.SaltAssistChip
 import com.saltnote.ui.components.SaltEmptyState
+import com.saltnote.ui.components.SaltEnergyProgressBar
+import com.saltnote.ui.components.SaltEnergySurface
+import com.saltnote.ui.components.SaltFacetIcon
 import com.saltnote.ui.components.SaltFilterChip
 import com.saltnote.ui.components.SaltFloatingPill
 import com.saltnote.ui.components.SaltHairlineDivider
 import com.saltnote.ui.components.SaltSegmentedPill
+import com.saltnote.ui.components.SaltSpectrumAccentBar
 import com.saltnote.ui.components.SaltTonalSection
 import com.saltnote.ui.i18n.LocalSaltStrings
 import com.saltnote.ui.platform.formatUtcTimestamp
@@ -109,7 +114,9 @@ import com.saltnote.ui.platform.isDesktopPlatform
 import com.saltnote.ui.platform.loadImageBitmapFromVault
 import com.saltnote.ui.state.NavTab
 import com.saltnote.ui.state.SaltAppState
+import com.saltnote.ui.theme.SaltContours
 import com.saltnote.ui.theme.SaltTheme
+import com.saltnote.ui.theme.saltTabularNums
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -120,6 +127,7 @@ fun FsrsReviewScreen(
     isCompact: Boolean = false,
 ) {
     val strings = LocalSaltStrings.current
+    val compactBottomInset = LocalSaltCompactBottomBarInset.current
     var showAllCards by remember { mutableStateOf(false) }
     var showSessionSettings by remember { mutableStateOf(false) }
     var showCreateCardDialog by remember { mutableStateOf(false) }
@@ -144,15 +152,25 @@ fun FsrsReviewScreen(
         }
     }
 
+    val screenPadding = if (isCompact) {
+        PaddingValues(
+            start = 14.dp,
+            end = 14.dp,
+            top = 12.dp,
+            bottom = if (showAllCards) 0.dp else 12.dp + compactBottomInset,
+        )
+    } else {
+        PaddingValues(horizontal = 24.dp, vertical = 18.dp)
+    }
     Box(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter,
     ) {
         Column(
             modifier = Modifier
-                .fillMaxSize()
                 .widthIn(max = 980.dp)
-                .padding(horizontal = if (isCompact) 14.dp else 24.dp, vertical = if (isCompact) 12.dp else 18.dp),
+                .fillMaxSize()
+                .padding(screenPadding),
             verticalArrangement = Arrangement.spacedBy(if (isCompact) 10.dp else 14.dp),
         ) {
             // Calm Unified Header: Mode Segmented Pill + Session Settings Popover + New Card
@@ -180,7 +198,7 @@ fun FsrsReviewScreen(
                 if (!showAllCards) {
                     Box {
                         SaltFloatingPill(
-                            shape = RoundedCornerShape(50),
+                            shape = SaltContours.Pill,
                             shadowElevation = 3.dp,
                         ) {
                             IconButton(
@@ -250,6 +268,7 @@ fun FsrsReviewScreen(
 
                 FilledTonalButton(
                     onClick = { showCreateCardDialog = true },
+                    shape = SaltContours.Pill,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 ) {
                     Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
@@ -285,6 +304,7 @@ fun FsrsReviewScreen(
                     state = state,
                     onEditCard = { editingCard = it },
                     onDeleteCard = { deletingCard = it },
+                    contentPadding = PaddingValues(bottom = if (isCompact) 16.dp + compactBottomInset else 0.dp),
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -340,11 +360,13 @@ fun FsrsReviewScreen(
 
     deletingCard?.let { card ->
         AlertDialog(
+            shape = SaltContours.Dialog,
             onDismissRequest = { deletingCard = null },
             title = { Text(strings.deleteCardTitle) },
             text = { Text(strings.deleteCardConfirm) },
             confirmButton = {
                 Button(
+                    shape = SaltContours.Pill,
                     onClick = {
                         state.deleteFlashcard(card.pageId, card.cardId)
                         deletingCard = null
@@ -353,7 +375,7 @@ fun FsrsReviewScreen(
                 ) { Text(strings.confirmDelete) }
             },
             dismissButton = {
-                TextButton(onClick = { deletingCard = null }) { Text(strings.cancel) }
+                TextButton(onClick = { deletingCard = null }, shape = SaltContours.Pill) { Text(strings.cancel) }
             },
         )
     }
@@ -388,7 +410,19 @@ private fun MicroReviewWorkspace(
 
     if (plan == null || state.isBuildingReviewSession) {
         Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            LinearProgressIndicator(modifier = Modifier.widthIn(max = 320.dp).fillMaxWidth())
+            if (state.isBuildingReviewSession) {
+                SaltEnergyProgressBar(
+                    modifier = Modifier.widthIn(max = 320.dp).progressSemantics(),
+                    energy = extColors.energyEmerald,
+                )
+            } else {
+                FilledTonalButton(
+                    onClick = { state.startMicroReviewSession() },
+                    shape = SaltContours.Pill,
+                ) {
+                    Text(strings.hubReadyStart)
+                }
+            }
         }
         return
     }
@@ -401,6 +435,7 @@ private fun MicroReviewWorkspace(
         ) {
             SaltTonalSection(
                 modifier = Modifier.widthIn(max = 540.dp),
+                shape = SaltContours.Dialog,
                 contentPadding = 28.dp,
             ) {
                 Column(
@@ -408,12 +443,13 @@ private fun MicroReviewWorkspace(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CheckCircle,
-                        contentDescription = null,
-                        tint = extColors.success,
-                        modifier = Modifier.size(52.dp),
+                    SaltFacetIcon(
+                        icon = Icons.Rounded.CheckCircle,
+                        energy = extColors.energyEmerald,
+                        containerSize = 56.dp,
+                        iconSize = 30.dp,
                     )
+                    SaltSpectrumAccentBar(energy = extColors.energyEmerald, width = 52.dp, height = 4.dp)
                     Text(
                         text = if (plan.cards.isEmpty() && !hasAnyCardsDue) {
                             strings.hubNoCardsDue
@@ -425,13 +461,13 @@ private fun MicroReviewWorkspace(
                     )
                     if (plan.cards.isNotEmpty()) {
                         Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                            shape = RoundedCornerShape(50),
+                            color = extColors.energyEmerald.soft,
+                            contentColor = extColors.energyEmerald.onSoft,
+                            shape = SaltContours.Pill,
                         ) {
                             Text(
                                 text = "${plan.cards.size} / ${plan.cards.size}",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                style = MaterialTheme.typography.labelLarge.saltTabularNums(),
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                             )
                         }
@@ -443,12 +479,14 @@ private fun MicroReviewWorkspace(
                         if (hasAnyCardsDue) {
                             Button(
                                 onClick = { state.startMicroReviewSession(budgetSeconds = 180) },
+                                shape = SaltContours.Pill,
                                 modifier = Modifier.weight(1f),
                             ) {
                                 Text(strings.microSessionAnotherRound)
                             }
                         } else {
                             Button(
+                                shape = SaltContours.Pill,
                                 onClick = onOpenAllCards,
                                 modifier = Modifier.weight(1f),
                             ) {
@@ -456,6 +494,7 @@ private fun MicroReviewWorkspace(
                             }
                         }
                         FilledTonalButton(
+                            shape = SaltContours.Pill,
                             onClick = onStopToday,
                             modifier = Modifier.weight(1f),
                         ) {
@@ -475,6 +514,12 @@ private fun MicroReviewWorkspace(
         .toInt()
         .coerceAtLeast(1)
     val progress = (doneCards + 1).toFloat() / totalCards.toFloat()
+    val retention = (currentCard.retrievability * 100.0).roundToInt()
+    val retentionEnergy = when {
+        retention >= 75 -> extColors.energyEmerald
+        retention >= 45 -> extColors.energyAmber
+        else -> extColors.energyCoral
+    }
 
     Column(
         modifier = modifier
@@ -505,7 +550,7 @@ private fun MicroReviewWorkspace(
     ) {
         // Soft Session Progress Bar
         Column(
-            modifier = Modifier.fillMaxWidth().widthIn(max = 760.dp),
+            modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(
@@ -515,27 +560,30 @@ private fun MicroReviewWorkspace(
             ) {
                 Text(
                     text = "${doneCards + 1} / $totalCards · ${strings.microSessionRemainingMinPrefix}$estMinutesLeft${strings.microSessionRemainingMinSuffix}",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.labelLarge.saltTabularNums(),
+                    color = extColors.energyEmerald.core,
                 )
                 Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
-                    shape = RoundedCornerShape(50),
+                    color = retentionEnergy.soft,
+                    contentColor = retentionEnergy.onSoft,
+                    border = BorderStroke(1.dp, retentionEnergy.border),
+                    shape = SaltContours.Pill,
                 ) {
                     Text(
-                        text = "R ${(currentCard.retrievability * 100.0).roundToInt()}%",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        text = "R $retention%",
+                        style = MaterialTheme.typography.labelSmall.saltTabularNums(),
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                     )
                 }
             }
             LinearProgressIndicator(
                 progress = { progress },
+                color = extColors.energyEmerald.core,
+                trackColor = extColors.energyEmerald.soft,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(5.dp)
-                    .clip(RoundedCornerShape(3.dp)),
+                    .clip(SaltContours.Pill),
             )
         }
 
@@ -570,16 +618,16 @@ private fun MicroReviewWorkspace(
                 }
 
                 val swipeBorderColor = when (pendingSwipeRating) {
-                    1 -> extColors.ratingAgainFg
-                    4 -> extColors.haloGlacier
-                    3 -> extColors.ratingGoodBg
+                    1 -> extColors.energyCoral.core
+                    3 -> extColors.energyEmerald.core
+                    4 -> extColors.energyCobalt.core
                     else -> extColors.hairlineDivider
                 }
 
                 Surface(
                     modifier = Modifier
-                        .fillMaxSize()
                         .widthIn(max = 760.dp)
+                        .fillMaxSize()
                         .offset { IntOffset(animX.roundToInt(), animY.roundToInt()) }
                         .graphicsLayer {
                             rotationZ = (animX / 45f).coerceIn(-12f, 12f)
@@ -614,8 +662,8 @@ private fun MicroReviewWorkspace(
                         .clickable(enabled = !state.currentCardRevealed) {
                             state.revealCurrentCard(card.toFsrsCardStateDto())
                         },
-                    shape = MaterialTheme.shapes.extraLarge,
-                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    shape = SaltContours.Dialog,
+                    color = extColors.surfaceSection,
                     border = BorderStroke(
                         width = if (pendingSwipeRating != null) 2.dp else 1.dp,
                         color = swipeBorderColor,
@@ -703,6 +751,7 @@ private fun MicroReviewWorkspace(
                                 SaltAssistChip(
                                     onClick = { state.requestLeechRemediation(card) },
                                     label = { Text(strings.leechBadgeLabel) },
+                                    energy = extColors.energyCoral,
                                     trailingIcon = { Icon(Icons.Rounded.Tune, strings.leechRemediateAction, Modifier.size(16.dp)) },
                                 )
                             }
@@ -739,7 +788,7 @@ private fun MicroReviewWorkspace(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
                                                         .clickable { state.activeSlicePreviewCard = card },
-                                                    shape = MaterialTheme.shapes.medium,
+                                                    shape = SaltContours.Card,
                                                     border = BorderStroke(1.dp, extColors.hairlineDivider),
                                                 ) {
                                                     Row(
@@ -755,7 +804,7 @@ private fun MicroReviewWorkspace(
                                                             contentScale = ContentScale.Crop,
                                                             modifier = Modifier
                                                                 .size(56.dp)
-                                                                .clip(RoundedCornerShape(8.dp)),
+                                                                .clip(SaltContours.Badge),
                                                         )
                                                         Column(modifier = Modifier.weight(1f)) {
                                                             Text(
@@ -799,7 +848,7 @@ private fun MicroReviewWorkspace(
                             }
                             Surface(
                                 color = containerColor.copy(alpha = 0.94f),
-                                shape = MaterialTheme.shapes.medium,
+                                shape = SaltContours.Card,
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
                                     .padding(top = 56.dp),
@@ -821,8 +870,8 @@ private fun MicroReviewWorkspace(
         // Bottom Rating Dock: 0.35f on compact mobile, compact dock on wide desktop
         Column(
             modifier = (if (isCompact) Modifier.weight(0.35f) else Modifier.padding(top = 4.dp, bottom = 6.dp))
-                .fillMaxWidth()
-                .widthIn(max = 760.dp),
+                .widthIn(max = 760.dp)
+                .fillMaxWidth(),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -832,7 +881,7 @@ private fun MicroReviewWorkspace(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(52.dp),
-                    shape = RoundedCornerShape(50),
+                    shape = SaltContours.Pill,
                 ) {
                     Icon(Icons.Rounded.Visibility, null, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(8.dp))
@@ -883,7 +932,7 @@ private fun MicroReviewWorkspace(
                     }
                 } else {
                     SaltFloatingPill(
-                        shape = RoundedCornerShape(50),
+                        shape = SaltContours.Pill,
                         shadowElevation = 4.dp,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -942,6 +991,7 @@ private fun MicroReviewWorkspace(
 @Composable
 private fun ActiveRecallTools(state: SaltAppState, card: ReviewCardViewDto) {
     val strings = LocalSaltStrings.current
+    val extColors = SaltTheme.colors
     var hintExpanded by remember(card.cardId) { mutableStateOf(false) }
     var quizExpanded by remember(card.cardId) { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -953,11 +1003,13 @@ private fun ActiveRecallTools(state: SaltAppState, card: ReviewCardViewDto) {
                     if (hintExpanded) state.requestCurrentCardHint(card)
                 },
                 label = { Text(strings.activeRecallHintAction) },
+                energy = extColors.energyEmerald,
             )
             SaltFilterChip(
                 selected = state.feynmanExpanded,
                 onClick = { state.feynmanExpanded = !state.feynmanExpanded },
                 label = { Text(strings.activeRecallFeynmanAction) },
+                energy = extColors.energyEmerald,
             )
             SaltFilterChip(
                 selected = quizExpanded,
@@ -966,21 +1018,23 @@ private fun ActiveRecallTools(state: SaltAppState, card: ReviewCardViewDto) {
                     if (quizExpanded) state.generateCurrentCardTransferQuiz(card)
                 },
                 label = { Text(strings.activeRecallTransferQuizAction) },
+                energy = extColors.energyEmerald,
             )
         }
 
         if (hintExpanded) {
-            if (state.isLoadingCardHint) LinearProgressIndicator(Modifier.fillMaxWidth())
-            state.activeCardHint?.takeIf { it.isNotBlank() }?.let { hint ->
-                SaltTonalSection(containerColor = SaltTheme.colors.haloEmeraldSoft, contentPadding = 12.dp) {
+            val hint = state.activeCardHint?.takeIf { it.isNotBlank() }
+            if (state.isLoadingCardHint || hint != null) {
+                ActiveRecallPanel(isLoading = state.isLoadingCardHint) {
                     Text(strings.activeRecallHintTitle, style = MaterialTheme.typography.labelLarge)
-                    MarkdownContent(hint, compact = true)
+                    if (hint != null) MarkdownContent(hint, compact = true)
                 }
             }
         }
 
         if (state.feynmanExpanded) {
             OutlinedTextField(
+                shape = SaltContours.Chip,
                 value = state.feynmanInput,
                 onValueChange = { state.feynmanInput = it },
                 placeholder = { Text(strings.activeRecallFeynmanPlaceholder) },
@@ -991,59 +1045,66 @@ private fun ActiveRecallTools(state: SaltAppState, card: ReviewCardViewDto) {
             )
             FilledTonalButton(
                 onClick = { state.submitFeynmanExplanation(card) },
+                shape = SaltContours.Pill,
                 enabled = state.feynmanInput.isNotBlank() && !state.isEvaluatingFeynman,
             ) {
                 Text(strings.activeRecallFeynmanSubmit)
             }
-            if (state.isEvaluatingFeynman) LinearProgressIndicator(Modifier.fillMaxWidth())
-            state.feynmanEvaluation?.let { evaluation ->
-                SaltTonalSection(contentPadding = 12.dp) {
-                    Text("${strings.activeRecallFeynmanScorePrefix}${evaluation.masteryScore} / 100",
-                        style = MaterialTheme.typography.titleSmall)
-                    if (evaluation.strengths.isNotEmpty()) {
-                        Text(strings.activeRecallStrengths, style = MaterialTheme.typography.labelLarge)
-                        evaluation.strengths.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
-                    }
-                    if (evaluation.gaps.isNotEmpty()) {
-                        Text(strings.activeRecallGaps, style = MaterialTheme.typography.labelLarge)
-                        evaluation.gaps.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
-                    }
-                    MarkdownContent(evaluation.coachFeedbackMarkdown, compact = true)
-                    evaluation.mnemonicHook?.takeIf { it.isNotBlank() }?.let {
-                        Text(strings.leechMnemonicLabel, style = MaterialTheme.typography.labelLarge)
-                        MarkdownContent(it, compact = true)
-                    }
-                    LearningCitationChips(evaluation.citations) { pageId -> state.openPage(pageId) }
-                    val rating = when (evaluation.suggestedRating) {
-                        1 -> strings.ratingAgain
-                        2 -> strings.ratingHard
-                        3 -> strings.ratingGood
-                        4 -> strings.ratingEasy
-                        else -> null
-                    }
-                    if (rating != null) {
-                        SaltAssistChip(
-                            onClick = { state.adoptFeynmanRating(card, evaluation.suggestedRating) },
-                            enabled = !state.isEvaluatingFeynman,
-                            label = { Text(strings.activeRecallAdoptRatingPrefix + rating) },
+            val evaluation = state.feynmanEvaluation
+            if (state.isEvaluatingFeynman || evaluation != null) {
+                ActiveRecallPanel(isLoading = state.isEvaluatingFeynman) {
+                    if (evaluation != null) {
+                        Text(
+                            text = "${strings.activeRecallFeynmanScorePrefix}${evaluation.masteryScore} / 100",
+                            style = MaterialTheme.typography.titleSmall.saltTabularNums(),
                         )
+                        if (evaluation.strengths.isNotEmpty()) {
+                            Text(strings.activeRecallStrengths, style = MaterialTheme.typography.labelLarge)
+                            evaluation.strengths.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        }
+                        if (evaluation.gaps.isNotEmpty()) {
+                            Text(strings.activeRecallGaps, style = MaterialTheme.typography.labelLarge)
+                            evaluation.gaps.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        }
+                        MarkdownContent(evaluation.coachFeedbackMarkdown, compact = true)
+                        evaluation.mnemonicHook?.takeIf { it.isNotBlank() }?.let {
+                            Text(strings.leechMnemonicLabel, style = MaterialTheme.typography.labelLarge)
+                            MarkdownContent(it, compact = true)
+                        }
+                        LearningCitationChips(evaluation.citations) { pageId -> state.openPage(pageId) }
+                        val rating = when (evaluation.suggestedRating) {
+                            1 -> strings.ratingAgain
+                            2 -> strings.ratingHard
+                            3 -> strings.ratingGood
+                            4 -> strings.ratingEasy
+                            else -> null
+                        }
+                        if (rating != null) {
+                            SaltAssistChip(
+                                onClick = { state.adoptFeynmanRating(card, evaluation.suggestedRating) },
+                                enabled = !state.isEvaluatingFeynman,
+                                label = { Text(strings.activeRecallAdoptRatingPrefix + rating) },
+                            )
+                        }
                     }
                 }
             }
         }
 
         if (quizExpanded) {
-            if (state.isLoadingTransferQuiz) LinearProgressIndicator(Modifier.fillMaxWidth())
-            state.activeTransferQuiz?.let { quiz ->
-                SaltTonalSection(contentPadding = 12.dp) {
-                    MarkdownContent(quiz.questionMarkdown, compact = true)
-                    if (state.transferQuizAnswerRevealed) {
-                        SaltHairlineDivider()
-                        MarkdownContent(quiz.answerMarkdown, compact = true)
-                    } else {
-                        if (quiz.hintMarkdown.isNotBlank()) MarkdownContent(quiz.hintMarkdown, compact = true)
-                        TextButton(onClick = { state.transferQuizAnswerRevealed = true }) {
-                            Text(strings.activeRecallTransferReveal)
+            val quiz = state.activeTransferQuiz
+            if (state.isLoadingTransferQuiz || quiz != null) {
+                ActiveRecallPanel(isLoading = state.isLoadingTransferQuiz) {
+                    if (quiz != null) {
+                        MarkdownContent(quiz.questionMarkdown, compact = true)
+                        if (state.transferQuizAnswerRevealed) {
+                            SaltHairlineDivider()
+                            MarkdownContent(quiz.answerMarkdown, compact = true)
+                        } else {
+                            if (quiz.hintMarkdown.isNotBlank()) MarkdownContent(quiz.hintMarkdown, compact = true)
+                            TextButton(onClick = { state.transferQuizAnswerRevealed = true }, shape = SaltContours.Pill) {
+                                Text(strings.activeRecallTransferReveal)
+                            }
                         }
                     }
                 }
@@ -1053,27 +1114,61 @@ private fun ActiveRecallTools(state: SaltAppState, card: ReviewCardViewDto) {
 }
 
 @Composable
+private fun ActiveRecallPanel(isLoading: Boolean, content: @Composable ColumnScope.() -> Unit) {
+    val extColors = SaltTheme.colors
+    SaltEnergySurface(
+        modifier = Modifier.fillMaxWidth(),
+        energy = extColors.energyEmerald,
+        isEnergized = isLoading,
+        isHighlighted = true,
+        shape = SaltContours.Card,
+        containerColor = extColors.surfaceSubtle,
+        showTopAura = true,
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (isLoading) {
+                SaltEnergyProgressBar(Modifier.progressSemantics(), energy = extColors.energyEmerald)
+            }
+            content()
+        }
+    }
+}
+
+@Composable
 private fun LeechRemediationDialog(state: SaltAppState, card: ReviewCardViewDto) {
     val strings = LocalSaltStrings.current
+    val extColors = SaltTheme.colors
     val proposal = state.activeLeechProposal
     val drafts = remember(card.cardId, proposal) {
         mutableStateListOf(*proposal?.replacementCards.orEmpty().toTypedArray())
     }
     AlertDialog(
+        shape = SaltContours.Dialog,
         onDismissRequest = state::dismissLeechDialog,
-        title = { Text(strings.leechDialogTitle) },
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                SaltFacetIcon(Icons.Rounded.Tune, extColors.energyCoral)
+                Text(strings.leechDialogTitle)
+            }
+        },
         text = {
             Column(
                 Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 if (state.isLoadingLeechProposal || state.isApplyingLeechSplit) {
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    SaltEnergyProgressBar(Modifier.progressSemantics(), energy = extColors.energyCoral)
                 }
                 state.leechErrorMessage?.let { message ->
                     Text(message, color = MaterialTheme.colorScheme.error)
                     if (proposal == null) {
-                        TextButton(onClick = { state.requestLeechRemediation(card) }) {
+                        TextButton(onClick = { state.requestLeechRemediation(card) }, shape = SaltContours.Pill) {
                             Text(strings.leechRemediateAction)
                         }
                     }
@@ -1086,10 +1181,13 @@ private fun LeechRemediationDialog(state: SaltAppState, card: ReviewCardViewDto)
                         MarkdownContent(proposal.mnemonic, compact = true)
                     }
                     drafts.forEachIndexed { index, draft ->
-                        SaltTonalSection(contentPadding = 10.dp) {
+                        SaltTonalSection(shape = SaltContours.Card, contentPadding = 10.dp) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("${strings.cardPrefix}${index + 1}", Modifier.weight(1f),
-                                    style = MaterialTheme.typography.labelMedium)
+                                Text(
+                                    text = "${strings.cardPrefix}${index + 1}",
+                                    modifier = Modifier.weight(1f),
+                                    style = MaterialTheme.typography.labelMedium.saltTabularNums(),
+                                )
                                 IconButton(
                                     onClick = { drafts.removeAt(index) },
                                     enabled = drafts.size > 1 && !state.isApplyingLeechSplit,
@@ -1098,6 +1196,7 @@ private fun LeechRemediationDialog(state: SaltAppState, card: ReviewCardViewDto)
                                 }
                             }
                             OutlinedTextField(
+                                shape = SaltContours.Chip,
                                 value = draft.front,
                                 onValueChange = { drafts[index] = draft.copy(front = it) },
                                 label = { Text(strings.cardFrontLabel) },
@@ -1105,6 +1204,7 @@ private fun LeechRemediationDialog(state: SaltAppState, card: ReviewCardViewDto)
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             OutlinedTextField(
+                                shape = SaltContours.Chip,
                                 value = draft.back,
                                 onValueChange = { drafts[index] = draft.copy(back = it) },
                                 label = { Text(strings.cardBackLabel) },
@@ -1119,6 +1219,7 @@ private fun LeechRemediationDialog(state: SaltAppState, card: ReviewCardViewDto)
         confirmButton = {
             if (proposal != null) {
                 FilledTonalButton(
+                    shape = SaltContours.Pill,
                     onClick = { state.applyLeechSplit(card, drafts.toList(), proposal.diagnosis) },
                     enabled = !state.isApplyingLeechSplit && drafts.isNotEmpty() &&
                         drafts.all { it.front.isNotBlank() && it.back.isNotBlank() },
@@ -1128,7 +1229,7 @@ private fun LeechRemediationDialog(state: SaltAppState, card: ReviewCardViewDto)
             }
         },
         dismissButton = {
-            TextButton(onClick = state::dismissLeechDialog, enabled = !state.isApplyingLeechSplit) {
+            TextButton(onClick = state::dismissLeechDialog, enabled = !state.isApplyingLeechSplit, shape = SaltContours.Pill) {
                 Text(strings.cancel)
             }
         },
@@ -1149,14 +1250,16 @@ private fun ReviewRatingButton(
             containerColor = bg,
             contentColor = fg,
         ),
-        shape = RoundedCornerShape(50),
+        shape = SaltContours.Pill,
         modifier = modifier.height(46.dp),
         contentPadding = PaddingValues(horizontal = 4.dp),
     ) {
         Text(
             text = label,
+            style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -1187,7 +1290,7 @@ private fun SlicePreviewDialog(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(16.dp),
-            shape = MaterialTheme.shapes.extraLarge,
+            shape = SaltContours.Dialog,
             tonalElevation = 4.dp,
         ) {
             Column(
@@ -1223,7 +1326,7 @@ private fun SlicePreviewDialog(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .clip(MaterialTheme.shapes.large)
+                            .clip(SaltContours.Card)
                             .background(MaterialTheme.colorScheme.surfaceContainerLowest)
                             .clipToBounds()
                             .pointerInput(card.cardId) {
@@ -1259,7 +1362,7 @@ private fun SlicePreviewDialog(
                 card.contextExcerpt?.takeIf { it.isNotBlank() }?.let { excerpt ->
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        shape = MaterialTheme.shapes.medium,
+                        shape = SaltContours.Card,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
@@ -1291,12 +1394,14 @@ private fun SlicePreviewDialog(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     TextButton(
+                        shape = SaltContours.Pill,
                         onClick = onDismiss,
                         modifier = Modifier.weight(1f),
                     ) {
                         Text(strings.close)
                     }
                     Button(
+                        shape = SaltContours.Pill,
                         onClick = onEnterFullPage,
                         modifier = Modifier.weight(1f),
                     ) {
@@ -1315,6 +1420,7 @@ private fun AllCardsManagerView(
     state: SaltAppState,
     onEditCard: (FsrsCardStateDto) -> Unit,
     onDeleteCard: (FsrsCardStateDto) -> Unit,
+    contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalSaltStrings.current
@@ -1364,7 +1470,7 @@ private fun AllCardsManagerView(
 
         // Compact Search Bar
         Surface(
-            shape = RoundedCornerShape(12.dp),
+            shape = SaltContours.Chip,
             color = MaterialTheme.colorScheme.surfaceContainerLowest,
             border = BorderStroke(1.dp, extColors.hairlineDivider),
             modifier = Modifier.fillMaxWidth().height(42.dp),
@@ -1415,12 +1521,13 @@ private fun AllCardsManagerView(
         } else {
             LazyColumn(
                 modifier = Modifier.weight(1f),
+                contentPadding = contentPadding,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(filteredCards, key = { it.cardId }) { card ->
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = MaterialTheme.shapes.medium,
+                        shape = SaltContours.Card,
                         color = MaterialTheme.colorScheme.surfaceContainerLowest,
                         border = BorderStroke(1.dp, extColors.hairlineDivider),
                     ) {
@@ -1436,7 +1543,7 @@ private fun AllCardsManagerView(
                                 MarkdownContent(markdown = card.front, compact = true)
                                 Text(
                                     text = "${strings.nextReviewPrefix}${formatUtcTimestamp(card.dueAtUtc)} · ${strings.reviewsCountPrefix}${card.reps}${strings.reviewsCountSuffix}",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = MaterialTheme.typography.bodySmall.saltTabularNums(),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
@@ -1457,7 +1564,7 @@ private fun AllCardsManagerView(
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
-                            TextButton(onClick = { state.jumpToCardAnchor(card) }) {
+                            TextButton(onClick = { state.jumpToCardAnchor(card) }, shape = SaltContours.Pill) {
                                 Text(strings.sourceNoteShort)
                             }
                         }
@@ -1496,11 +1603,13 @@ private fun FlashcardEditorDialog(
     var back by remember(initialBack) { mutableStateOf(initialBack) }
 
     AlertDialog(
+        shape = SaltContours.Dialog,
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
+                    shape = SaltContours.Chip,
                     value = front,
                     onValueChange = { front = it },
                     label = { Text(strings.cardFrontLabel) },
@@ -1508,6 +1617,7 @@ private fun FlashcardEditorDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
+                    shape = SaltContours.Chip,
                     value = back,
                     onValueChange = { back = it },
                     label = { Text(strings.cardBackLabel) },
@@ -1518,12 +1628,13 @@ private fun FlashcardEditorDialog(
         },
         confirmButton = {
             Button(
+                shape = SaltContours.Pill,
                 onClick = { onSave(front, back) },
                 enabled = front.isNotBlank() && back.isNotBlank(),
             ) { Text(strings.save) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(strings.cancel) }
+            TextButton(onClick = onDismiss, shape = SaltContours.Pill) { Text(strings.cancel) }
         },
     )
 }
@@ -1536,14 +1647,14 @@ private fun StatMetricCard(
 ) {
     Surface(
         modifier = modifier,
-        shape = MaterialTheme.shapes.medium,
+        shape = SaltContours.Card,
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
         border = BorderStroke(1.dp, SaltTheme.colors.hairlineDivider),
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(4.dp))
-            Text(value, style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary)
+            Text(value, style = MaterialTheme.typography.headlineSmall.saltTabularNums(), color = MaterialTheme.colorScheme.primary)
         }
     }
 }

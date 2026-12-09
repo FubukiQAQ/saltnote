@@ -7,7 +7,9 @@ import androidx.compose.ui.graphics.ImageBitmap
 import com.saltnote.bridge.MaterialItemViewDto
 import com.saltnote.bridge.StrokeSample
 import com.saltnote.ui.i18n.SaltStrings
+import com.saltnote.ui.theme.SaltFontFamilies
 
+expect fun platformSaltFontFamilies(): SaltFontFamilies
 expect fun defaultVaultDirectory(): String
 expect fun defaultDeviceName(): String
 expect fun systemLanguageTag(): String

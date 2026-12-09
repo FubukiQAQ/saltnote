@@ -1,21 +1,93 @@
-name: SaltNote Alpha Release
+name: SaltNote Release
 
 on:
   push:
+    branches: [ main, master ]
     tags:
       - 'v*'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  detect-versions:
+    name: Detect release versions
+    if: github.ref_type == 'tag' || (!github.event.deleted && github.ref_name == github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    outputs:
+      releases: ${{ steps.versions.outputs.releases }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Resolve pushed tags and version changes
+        id: versions
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+
+          version_file = "app/androidApp/build.gradle.kts"
+
+          def git(*args):
+              return subprocess.check_output(["git", *args], encoding="utf-8").strip()
+
+          def version_at(commit):
+              if not git("ls-tree", commit, "--", version_file):
+                  return None
+              contents = git("show", f"{commit}:{version_file}")
+              match = re.search(r'^\s*versionName\s*=\s*"([^"]+)"', contents, re.MULTILINE)
+              return match[1] if match else None
+
+          head = git("rev-parse", "HEAD")
+          releases = {}
+          if os.environ["GITHUB_REF_TYPE"] == "tag":
+              releases[os.environ["GITHUB_REF_NAME"]] = head
+          else:
+              before = os.environ["BEFORE"]
+              commits = [head]
+              if before != "0" * 40:
+                  if subprocess.run(["git", "cat-file", "-e", before]).returncode != 0:
+                      git("fetch", "--no-tags", "origin", before)
+                  commits = git("rev-list", "--first-parent", "--reverse", f"{before}..{head}").splitlines()
+
+              for commit in commits:
+                  version = version_at(commit)
+                  parents = git("rev-list", "--parents", "-n", "1", commit).split()[1:]
+                  if not version or (parents and version == version_at(parents[0])):
+                      continue
+
+                  if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?(?:\+[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?", version):
+                      raise SystemExit(f"Invalid versionName {version!r} at {commit}")
+                  # Keep SaltNote's existing tag spelling: 0.5.0-beta becomes v0.5-beta.
+                  tag = "v" + re.sub(r"^(0\.[0-9]+)\.0(?=-)", r"\1", version)
+                  if tag in releases:
+                      raise SystemExit(f"Multiple version changes in this push produce {tag}")
+                  releases[tag] = commit
+
+          matrix = [{"tag": tag, "sha": sha} for tag, sha in releases.items()]
+          print(json.dumps(matrix))
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"releases={json.dumps(matrix)}", file=output)
+          PY
+
   build-desktop:
-    name: Build Desktop (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    name: Build Desktop (${{ matrix.release.tag }}, ${{ matrix.platform.os }})
+    needs: detect-versions
+    if: needs.detect-versions.outputs.releases != '[]'
+    runs-on: ${{ matrix.platform.os }}
+    env:
+      TAG: ${{ matrix.release.tag }}
+      ARTIFACT: ${{ matrix.platform.artifact }}
     strategy:
       fail-fast: false
       matrix:
-        include:
+        release: ${{ fromJSON(needs.detect-versions.outputs.releases) }}
+        platform:
           - os: ubuntu-latest
             artifact: linux-x64
           - os: windows-latest
@@ -24,6 +96,8 @@ jobs:
             artifact: macos-arm64
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.release.sha }}
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -32,33 +106,44 @@ jobs:
       - name: Build Desktop UniFFI & Distributable
         run: ./gradlew :app:nativeBridge:buildRustDesktop :app:nativeBridge:generateUniFFIBindings :app:nativeBridge:desktopTest :app:composeApp:createDistributable --console=plain
       - name: Package Windows ZIP
-        if: matrix.os == 'windows-latest'
+        if: matrix.platform.os == 'windows-latest'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Compress-Archive -Path "app/composeApp/build/compose/binaries/main/app/*" -DestinationPath "dist/SaltNote-${{ github.ref_name }}-${{ matrix.artifact }}.zip" -Force
+          Compress-Archive -Path "app/composeApp/build/compose/binaries/main/app/*" -DestinationPath "dist/SaltNote-${env:TAG}-${env:ARTIFACT}.zip" -Force
       - name: Package Linux tar.gz
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.platform.os == 'ubuntu-latest'
         run: |
           mkdir -p dist
-          tar -C app/composeApp/build/compose/binaries/main/app -czf "dist/SaltNote-${{ github.ref_name }}-${{ matrix.artifact }}.tar.gz" .
+          tar -C app/composeApp/build/compose/binaries/main/app -czf "dist/SaltNote-$TAG-$ARTIFACT.tar.gz" .
       - name: Package macOS ZIP
-        if: matrix.os == 'macos-latest'
+        if: matrix.platform.os == 'macos-latest'
         run: |
           mkdir -p dist
           APP_DIR=$(find app/composeApp/build/compose/binaries/main/app -maxdepth 1 -mindepth 1 | head -n1)
-          ditto -c -k --keepParent "$APP_DIR" "dist/SaltNote-${{ github.ref_name }}-${{ matrix.artifact }}.zip"
+          ditto -c -k --keepParent "$APP_DIR" "dist/SaltNote-$TAG-$ARTIFACT.zip"
       - uses: actions/upload-artifact@v7
         with:
-          name: desktop-${{ matrix.artifact }}
+          name: release-${{ matrix.release.sha }}-desktop-${{ matrix.platform.artifact }}
           path: dist/*
           if-no-files-found: error
+          overwrite: true
 
   build-android:
-    name: Build Android ARM64 APKs
+    name: Build Android ARM64 APKs (${{ matrix.release.tag }})
+    needs: detect-versions
+    if: needs.detect-versions.outputs.releases != '[]'
     runs-on: ubuntu-latest
+    env:
+      TAG: ${{ matrix.release.tag }}
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ${{ fromJSON(needs.detect-versions.outputs.releases) }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.release.sha }}
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -85,61 +170,106 @@ jobs:
           echo "Built Release APK size: ${SIZE_MB} MB (${SIZE_BYTES} bytes)"
           test "$SIZE_MB" -le 35
           mkdir -p dist
-          cp "$DBG_APK" "dist/SaltNote-${{ github.ref_name }}-android-arm64-debug.apk"
-          cp "$REL_APK" "dist/SaltNote-${{ github.ref_name }}-android-arm64-release-unsigned.apk"
+          cp "$DBG_APK" "dist/SaltNote-$TAG-android-arm64-debug.apk"
+          cp "$REL_APK" "dist/SaltNote-$TAG-android-arm64-release-unsigned.apk"
       - uses: actions/upload-artifact@v7
         with:
-          name: android-arm64
+          name: release-${{ matrix.release.sha }}-android-arm64
           path: dist/*.apk
           if-no-files-found: error
+          overwrite: true
 
   publish-release:
-    name: Publish GitHub Release
-    needs: [ build-desktop, build-android ]
+    name: Publish GitHub Release (${{ matrix.release.tag }})
+    needs: [ detect-versions, build-desktop, build-android ]
+    if: ${{ !cancelled() && needs.detect-versions.result == 'success' && needs.detect-versions.outputs.releases != '[]' }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ${{ fromJSON(needs.detect-versions.outputs.releases) }}
+    concurrency:
+      group: saltnote-release-${{ matrix.release.tag }}
+      cancel-in-progress: false
     permissions:
       contents: write
+    env:
+      TAG: ${{ matrix.release.tag }}
+      TARGET_SHA: ${{ matrix.release.sha }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.release.sha }}
       - name: Download build artifacts
         uses: actions/download-artifact@v8
         with:
           path: release-assets
+          pattern: release-${{ matrix.release.sha }}-*
           merge-multiple: true
       - name: Generate SHA256 checksums
         working-directory: release-assets
         run: |
+          for suffix in windows-x64.zip linux-x64.tar.gz macos-arm64.zip android-arm64-debug.apk android-arm64-release-unsigned.apk; do
+            if [[ ! -f "SaltNote-$TAG-$suffix" ]]; then
+              echo "Missing release asset: SaltNote-$TAG-$suffix" >&2
+              exit 1
+            fi
+          done
           ls -lh
           sha256sum SaltNote-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
         run: |
+          TAG_REFS="$(git ls-remote --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}")"
+          TAG_SHA="$(awk '$2 ~ /\^\{\}$/ { peeled = $1 } !sha { sha = $1 } END { print peeled ? peeled : sha }' <<< "$TAG_REFS")"
+          if [[ -n "$TAG_SHA" && "$TAG_SHA" != "$TARGET_SHA" ]]; then
+            echo "Tag $TAG already points to $TAG_SHA, expected $TARGET_SHA" >&2
+            exit 1
+          fi
+
+          TITLE="SaltNote ($TAG)"
+          case "$TAG" in
+            *-beta|*-beta.*) TITLE="SaltNote Beta ($TAG)" ;;
+          esac
+
           NOTES_FILE="$(mktemp)"
-          cat <<'EOF' | sed 's/^ *|//' > "$NOTES_FILE"
-          |## SaltNote Alpha (v0.1-alpha)
-          |
-          |永久免费开源（Apache-2.0）、本地优先（Local-First）、零后端依赖、支持 BYOK 多模态 AI 与 Material Design 3 界面的跨平台双模手账与学习笔记应用。
-          |
-          |### 核心特性
-          |- **双模记录**：画布模式（压感笔迹、荧光笔、橡皮擦、图片插入）与文档模式（Markdown 渲染 + 行内嵌入画布块）无缝切换，基于 Loro CRDT 与 WAL 崩溃恢复持久化。
-          |- **随手圈（Salt Halo）**：琥珀黄（概念扩充）、冰川蓝（FSRS 闪卡提炼）、矿石灰（WebP/PNG 切片多模态 OCR），支持 `#private` 页面硬阻断公网 AI、仅允许本机或局域网 Ollama。
-          |- **零后端同步与检索复习**：OpenDAL WebDAV 增量同步、mDNS + QUIC / Ed25519 局域网 P2P 同步、SQLite FTS5 + 子串检索、FSRS-rs 间隔重复复习。
-          |
-          |### 产物说明
-          |- **Android (ARM64)**：
-          |  - `*-android-arm64-debug.apk`：调试签名安装包，可直接安装测试。
-          |  - `*-android-arm64-release-unsigned.apk`：Release 未签名包（<= 35 MB 体积门禁通过）。
-          |- **Desktop**：
-          |  - `*-windows-x64.zip`：解压后运行 `SaltNote/SaltNote.exe`。
-          |  - `*-linux-x64.tar.gz`：解压后运行 `SaltNote/bin/SaltNote`。
-          |  - `*-macos-arm64.zip`：解压后运行 `SaltNote.app`（Apple Silicon）。
+          if [[ "$TAG" == v0.5-beta ]]; then
+            cat > "$NOTES_FILE" <<'EOF'
+          SaltNote 是一款采用 Apache-2.0 协议开源的本地优先手账与学习笔记应用，支持自带 API 密钥（BYOK）的多模态 AI，无需中心后端。
+
+          ### 工作区更新
+
+          - **资料夹**支持链接本机的 PowerPoint、Word、Excel 和 PDF 文件，也可将文件导入 Vault 随笔记同步。笔记中的 `salt-material://` 链接可直接打开资料。
+          - **文档编辑**支持 Markdown、KaTeX 公式和内联画布。文档中的 Salt Halo 优先使用所选文字，无选区时使用光标附近的上下文。自动配对支持 Markdown、数学和中英文标点。
+          - **设置**按常规、AI 服务、智能学习、存储与编辑器、关于分组，适配宽屏侧栏和紧凑标签页，切换分组时保留未保存的 AI 配置。界面支持简体中文、繁体中文、英语、日语和韩语。
+
+          ### 核心功能
+
+          - **双模笔记与盐池采集**支持在同一页使用多个画布和子文档，采集文字、照片和语音。Android 支持接收系统分享、小组件和快捷设置磁贴。
+          - **Salt Halo 与主动回忆**提供概念扩充、闪卡提炼、OCR 和翡翠绿苏格拉底诊断。支持多轮追问、FSRS 间隔复习和 Mastery Radar 学习回顾。
+          - **本地检索与同步**支持 Vault 全文检索、WebDAV 增量同步和局域网点对点同步。标记为 `#private` 的页面会拦截发往公网 AI 服务的请求。
+          EOF
+          elif [[ -f "docs/saltnote_$TAG.md" ]]; then
+            cat "docs/saltnote_$TAG.md" > "$NOTES_FILE"
+          else
+            git log -1 --format=%B "$TARGET_SHA" > "$NOTES_FILE"
+          fi
+
+          cat >> "$NOTES_FILE" <<'EOF'
+
+          ### 下载与校验
+
+          - **Android（ARM64）**使用 `*-android-arm64-debug.apk` 直接安装体验。`*-android-arm64-release-unsigned.apk` 需要签名后才能安装。
+          - **Windows（x64）**解压 `*-windows-x64.zip`，运行 `SaltNote/SaltNote.exe`。
+          - **Linux（x64）**解压 `*-linux-x64.tar.gz`，运行 `SaltNote/bin/SaltNote`。
+          - **macOS（Apple Silicon）**解压 `*-macos-arm64.zip`，打开 `SaltNote.app`。
+          - 使用 `SHA256SUMS.txt` 校验以上安装包和压缩包的 SHA-256。
           EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber
-            gh release edit "$TAG" --title "SaltNote Alpha ($TAG)" --notes-file "$NOTES_FILE" --prerelease
+            gh release edit "$TAG" --title "$TITLE" --notes-file "$NOTES_FILE" --prerelease
           else
-            gh release create "$TAG" release-assets/* --title "SaltNote Alpha ($TAG)" --notes-file "$NOTES_FILE" --prerelease --target "$GITHUB_SHA"
+            gh release create "$TAG" release-assets/* --title "$TITLE" --notes-file "$NOTES_FILE" --prerelease --target "$TARGET_SHA"
           fi

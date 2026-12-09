@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <group
+        android:scaleX="0.14"
+        android:scaleY="0.14"
+        android:translateX="17.3"
+        android:translateY="17.3">
+        <group
+            android:rotation="42"
+            android:translateX="288"
+            android:translateY="218">
+            <group>
+                <clip-path android:pathData="M -38,-86 L 38,-86 L 52,-68 L 32,51 L -32,51 L -52,-68 Z" />
+                <group android:rotation="-42">
+                    <group android:translateX="6" android:translateY="16">
+                        <path
+                            android:fillColor="#FFFFFF"
+                            android:pathData="M -78,-4 C -48,-30 -18,-30 12,-10 C 36,6 58,4 86,-16 L 92,98 L -88,98 Z" />
+                    </group>
+                </group>
+            </group>
+
+            <path
+                android:strokeColor="#FFFFFF"
+                android:strokeWidth="22"
+                android:strokeLineCap="round"
+                android:strokeLineJoin="round"
+                android:pathData="M -50,-106 L 50,-106 C 55,-106 60,-103 63,-98 L 72,-82
+                    C 74,-77 75,-71 74,-66 L 50,62 C 49,68 44,72 38,72 L -38,72
+                    C -44,72 -49,68 -50,62 L -74,-66 C -75,-71 -74,-77 -72,-82
+                    L -63,-98 C -60,-103 -55,-106 -50,-106 Z" />
+            <path
+                android:fillColor="#FFFFFF"
+                android:pathData="M -32,90 H 32 A 14,14 0 0 1 46,104 V 112 A 14,14 0 0 1 32,126 H -32
+                    A 14,14 0 0 1 -46,112 V 104 A 14,14 0 0 1 -32,90 Z" />
+        </group>
+
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M 162.5,338 a 11.5,11.5 0 1 0 23,0 a 11.5,11.5 0 1 0 -23,0 Z
+                M 193.5,360 a 10.5,10.5 0 1 0 21,0 a 10.5,10.5 0 1 0 -21,0 Z
+                M 144,369 a 11,11 0 1 0 22,0 a 11,11 0 1 0 -22,0 Z
+                M 176.5,389 a 10.5,10.5 0 1 0 21,0 a 10.5,10.5 0 1 0 -21,0 Z
+                M 119,387 a 10,10 0 1 0 20,0 a 10,10 0 1 0 -20,0 Z
+                M 151,414 a 11,11 0 1 0 22,0 a 11,11 0 1 0 -22,0 Z
+                M 111.5,422 a 10.5,10.5 0 1 0 21,0 a 10.5,10.5 0 1 0 -21,0 Z" />
+    </group>
+</vector>

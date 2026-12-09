@@ -2,12 +2,6 @@ package com.saltnote.ui.components
 
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -17,19 +11,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.progressSemantics
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -44,13 +34,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,7 +49,13 @@ import androidx.compose.ui.unit.dp
 import com.saltnote.ui.i18n.LocalSaltStrings
 import com.saltnote.ui.state.AutoSyncStateKind
 import com.saltnote.ui.state.AutoSyncStatus
+import com.saltnote.ui.theme.SaltContours
+import com.saltnote.ui.theme.SaltEnergyPair
+import com.saltnote.ui.theme.SaltMotion
 import com.saltnote.ui.theme.SaltTheme
+import com.saltnote.ui.theme.saltTabularNums
+
+val LocalSaltCompactBottomBarInset = staticCompositionLocalOf { 0.dp }
 
 /**
  * Material 3 FilterChip hardened against Compose Multiplatform / Skia hover-shadow artifacts.
@@ -75,24 +71,26 @@ fun SaltFilterChip(
     trailingIcon: (@Composable () -> Unit)? = null,
     selectedContainerColor: Color = MaterialTheme.colorScheme.secondaryContainer,
     selectedLabelColor: Color = MaterialTheme.colorScheme.onSecondaryContainer,
+    energy: SaltEnergyPair? = null,
 ) {
+    val selectedInk = energy?.onSoft ?: selectedLabelColor
     FilterChip(
         selected = selected,
         onClick = onClick,
         label = label,
         modifier = modifier,
         enabled = enabled,
-        shape = RoundedCornerShape(50),
+        shape = SaltContours.Pill,
         leadingIcon = leadingIcon,
         trailingIcon = trailingIcon,
         colors = FilterChipDefaults.filterChipColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+            containerColor = SaltTheme.colors.surfaceSection,
             labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
             iconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            selectedContainerColor = selectedContainerColor,
-            selectedLabelColor = selectedLabelColor,
-            selectedLeadingIconColor = selectedLabelColor,
-            selectedTrailingIconColor = selectedLabelColor,
+            selectedContainerColor = energy?.soft ?: selectedContainerColor,
+            selectedLabelColor = selectedInk,
+            selectedLeadingIconColor = selectedInk,
+            selectedTrailingIconColor = selectedInk,
         ),
         elevation = FilterChipDefaults.filterChipElevation(
             elevation = 0.dp,
@@ -106,7 +104,7 @@ fun SaltFilterChip(
             enabled = enabled,
             selected = selected,
             borderColor = SaltTheme.colors.hairlineDivider,
-            selectedBorderColor = Color.Transparent,
+            selectedBorderColor = energy?.border ?: Color.Transparent,
             borderWidth = 1.dp,
         ),
     )
@@ -124,20 +122,21 @@ fun SaltAssistChip(
     leadingIcon: (@Composable () -> Unit)? = null,
     trailingIcon: (@Composable () -> Unit)? = null,
     border: BorderStroke? = null,
+    energy: SaltEnergyPair? = null,
 ) {
     AssistChip(
         onClick = onClick,
         label = label,
         modifier = modifier,
         enabled = enabled,
-        shape = RoundedCornerShape(50),
+        shape = SaltContours.Pill,
         leadingIcon = leadingIcon,
         trailingIcon = trailingIcon,
         colors = AssistChipDefaults.assistChipColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-            labelColor = MaterialTheme.colorScheme.onSurface,
-            leadingIconContentColor = MaterialTheme.colorScheme.primary,
-            trailingIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            containerColor = energy?.soft ?: SaltTheme.colors.surfaceSection,
+            labelColor = energy?.onSoft ?: MaterialTheme.colorScheme.onSurface,
+            leadingIconContentColor = energy?.onSoft ?: MaterialTheme.colorScheme.primary,
+            trailingIconContentColor = energy?.onSoft ?: MaterialTheme.colorScheme.onSurfaceVariant,
         ),
         elevation = AssistChipDefaults.assistChipElevation(
             elevation = 0.dp,
@@ -149,51 +148,33 @@ fun SaltAssistChip(
         ),
         border = border ?: AssistChipDefaults.assistChipBorder(
             enabled = enabled,
-            borderColor = SaltTheme.colors.hairlineDivider,
+            borderColor = energy?.border ?: SaltTheme.colors.hairlineDivider,
             borderWidth = 1.dp,
         ),
     )
 }
 
-/**
- * Direction B frosted-paper floating capsule without expensive real-time blur.
- */
-const val SaltPanelDurationMs: Int = 240
+const val SaltPanelDurationMs: Int = SaltMotion.PanelDurationMs
 
 fun saltPanelEnter(expandFrom: Alignment.Horizontal): EnterTransition =
-    expandHorizontally(
-        animationSpec = tween(durationMillis = SaltPanelDurationMs, easing = FastOutSlowInEasing),
-        expandFrom = expandFrom,
-    ) + fadeIn(
-        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
-    )
+    SaltMotion.panelEnter(expandFrom)
 
 fun saltPanelExit(shrinkTowards: Alignment.Horizontal): ExitTransition =
-    shrinkHorizontally(
-        animationSpec = tween(durationMillis = SaltPanelDurationMs, easing = FastOutSlowInEasing),
-        shrinkTowards = shrinkTowards,
-    ) + fadeOut(
-        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-    )
+    SaltMotion.panelExit(shrinkTowards)
 
 @Composable
 fun SaltFloatingPill(
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(50),
+    shape: Shape = SaltContours.Pill,
     shadowElevation: Dp = 4.dp,
     borderColor: Color = SaltTheme.colors.floatingChromeBorder,
     containerColor: Color = SaltTheme.colors.floatingChromeBg,
     content: @Composable () -> Unit,
 ) {
-    val resolvedColor = if (shadowElevation > 0.dp && containerColor.alpha < 1f) {
-        containerColor.copy(alpha = 1f)
-    } else {
-        containerColor
-    }
     Surface(
         modifier = modifier,
         shape = shape,
-        color = resolvedColor,
+        color = containerColor.opaqueForSaltShadow(shadowElevation),
         shadowElevation = shadowElevation,
         tonalElevation = 0.dp,
         border = BorderStroke(1.dp, borderColor),
@@ -201,15 +182,12 @@ fun SaltFloatingPill(
     )
 }
 
-/**
- * Direction A editorial tonal container without heavy shadows or nested-box clutter.
- */
 @Composable
 fun SaltTonalSection(
     modifier: Modifier = Modifier,
     shape: Shape = MaterialTheme.shapes.large,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLowest,
-    borderColor: Color = SaltTheme.colors.hairlineDivider,
+    containerColor: Color = SaltTheme.colors.surfaceSection,
+    borderColor: Color = SaltTheme.colors.cardBorderSubtle,
     contentPadding: Dp = 18.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -235,6 +213,16 @@ fun SaltSectionHeader(
     modifier: Modifier = Modifier,
     badgeText: String? = null,
     trailing: (@Composable RowScope.() -> Unit)? = null,
+) = SaltSectionHeader(icon, title, modifier, badgeText, energy = null, trailing = trailing)
+
+@Composable
+fun SaltSectionHeader(
+    icon: ImageVector,
+    title: String,
+    modifier: Modifier = Modifier,
+    badgeText: String? = null,
+    energy: SaltEnergyPair? = null,
+    trailing: (@Composable RowScope.() -> Unit)? = null,
 ) {
     Row(
         modifier = modifier.fillMaxWidth(),
@@ -246,27 +234,32 @@ fun SaltSectionHeader(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.weight(1f),
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp),
-            )
+            if (energy != null) {
+                SaltFacetIcon(icon = icon, energy = energy)
+            } else {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
             )
             if (!badgeText.isNullOrBlank()) {
                 Surface(
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = SaltContours.Pill,
+                    color = energy?.soft ?: MaterialTheme.colorScheme.secondaryContainer,
                 ) {
                     Text(
                         text = badgeText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        style = MaterialTheme.typography.labelSmall.saltTabularNums(),
+                        color = energy?.onSoft ?: MaterialTheme.colorScheme.onSecondaryContainer,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                     )
                 }
@@ -291,16 +284,15 @@ fun SaltEmptyState(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceContainerLow, MaterialTheme.shapes.medium)
+            .background(SaltTheme.colors.surfaceSubtle, SaltContours.Card)
             .padding(horizontal = 16.dp, vertical = 22.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-            modifier = Modifier.size(24.dp),
+        SaltFacetIcon(
+            icon = icon,
+            energy = SaltTheme.colors.energyMineral,
+            active = false,
         )
         Text(
             text = message,
@@ -318,16 +310,15 @@ fun SaltKeycapHint(
 ) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(6.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(1.dp, SaltTheme.colors.hairlineDivider),
+        shape = SaltContours.Badge,
+        color = SaltTheme.colors.surfaceSubtle,
+        border = BorderStroke(1.dp, SaltTheme.colors.cardBorderSubtle),
     ) {
         Text(
             text = keys,
             style = MaterialTheme.typography.labelSmall.copy(
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Medium,
-            ),
+                fontFamily = SaltTheme.fonts.mono,
+            ).saltTabularNums(),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
         )
@@ -354,7 +345,7 @@ fun SaltCompactSurface(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    shape: Shape = RoundedCornerShape(10.dp),
+    shape: Shape = SaltContours.Chip,
     color: Color = MaterialTheme.colorScheme.surfaceContainerLowest,
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
     border: BorderStroke? = null,
@@ -365,7 +356,7 @@ fun SaltCompactSurface(
     Surface(
         modifier = modifier,
         shape = shape,
-        color = color,
+        color = color.opaqueForSaltShadow(shadowElevation),
         contentColor = contentColor,
         border = border,
         shadowElevation = shadowElevation,
@@ -391,9 +382,9 @@ fun <T> SaltSegmentedPill(
 ) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(50),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, SaltTheme.colors.hairlineDivider),
+        shape = SaltContours.Pill,
+        color = SaltTheme.colors.surfaceSubtle,
+        border = BorderStroke(1.dp, SaltTheme.colors.cardBorderSubtle),
     ) {
         Row(
             modifier = Modifier.padding(3.dp),
@@ -404,9 +395,9 @@ fun <T> SaltSegmentedPill(
                 val isSelected = value == selected
                 SaltCompactSurface(
                     onClick = { onSelect(value) },
-                    shape = RoundedCornerShape(50),
-                    color = if (isSelected) MaterialTheme.colorScheme.surfaceContainerLowest else Color.Transparent,
-                    shadowElevation = if (isSelected) 1.dp else 0.dp,
+                    shape = SaltContours.Pill,
+                    color = if (isSelected) SaltTheme.colors.surfaceSection else Color.Transparent,
+                    border = if (isSelected) BorderStroke(1.dp, SaltTheme.colors.hairlineDivider) else null,
                 ) {
                     Text(
                         text = label,
@@ -433,41 +424,34 @@ fun AutoSyncStatusPill(
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalSaltStrings.current
-    val extColors = SaltTheme.colors
-    val (label, dotColor) = when (status.kind) {
-        AutoSyncStateKind.Syncing -> strings.autoSyncStatusSyncing to MaterialTheme.colorScheme.primary
-        AutoSyncStateKind.Synced -> strings.autoSyncStatusSynced to extColors.success
-        AutoSyncStateKind.PendingOffline -> strings.autoSyncStatusPending to extColors.warning
-        AutoSyncStateKind.Error -> strings.autoSyncStatusError to MaterialTheme.colorScheme.error
-        AutoSyncStateKind.Idle -> strings.autoSyncStatusIdle to MaterialTheme.colorScheme.outline
+    val colors = SaltTheme.colors
+    val isSyncing = status.kind == AutoSyncStateKind.Syncing
+    val (label, energy) = when (status.kind) {
+        AutoSyncStateKind.Syncing -> strings.autoSyncStatusSyncing to colors.energyCobalt
+        AutoSyncStateKind.Synced -> strings.autoSyncStatusSynced to colors.energyEmerald
+        AutoSyncStateKind.PendingOffline -> strings.autoSyncStatusPending to colors.energyAmber
+        AutoSyncStateKind.Error -> strings.autoSyncStatusError to colors.energyCoral
+        AutoSyncStateKind.Idle -> strings.autoSyncStatusIdle to colors.energyMineral
     }
     SaltCompactSurface(
         onClick = onClick,
         modifier = modifier,
-        shape = RoundedCornerShape(50),
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        border = BorderStroke(1.dp, extColors.hairlineDivider),
-        shadowElevation = 0.dp,
+        shape = SaltContours.Pill,
+        color = colors.surfaceSection,
+        border = BorderStroke(1.dp, colors.hairlineDivider),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            if (status.kind == AutoSyncStateKind.Syncing) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(11.dp),
-                    strokeWidth = 1.8.dp,
-                    color = dotColor,
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(dotColor),
-                )
-            }
+            SaltLuminousOrb(
+                color = energy.core,
+                luminousColor = energy.luminous,
+                pulsing = isSyncing,
+                size = 11.dp,
+                modifier = if (isSyncing) Modifier.progressSemantics() else Modifier,
+            )
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
@@ -490,6 +474,7 @@ internal fun SaltRenameItemDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = SaltContours.Dialog,
         title = { Text(title) },
         text = {
             OutlinedTextField(
@@ -497,6 +482,7 @@ internal fun SaltRenameItemDialog(
                 onValueChange = { name = it },
                 label = { Text(strings.nameLabel) },
                 singleLine = true,
+                shape = SaltContours.Chip,
                 modifier = Modifier.fillMaxWidth(),
             )
         },
@@ -504,12 +490,13 @@ internal fun SaltRenameItemDialog(
             Button(
                 onClick = { onConfirm(name.trim()) },
                 enabled = name.trim().isNotEmpty(),
+                shape = SaltContours.Pill,
             ) {
                 Text(strings.save)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = onDismiss, shape = SaltContours.Pill) {
                 Text(strings.cancel)
             }
         },
@@ -526,11 +513,13 @@ internal fun SaltConfirmDeleteDialog(
     val strings = LocalSaltStrings.current
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = SaltContours.Dialog,
         title = { Text(title) },
         text = { Text(message, style = MaterialTheme.typography.bodyMedium) },
         confirmButton = {
             Button(
                 onClick = onConfirm,
+                shape = SaltContours.Pill,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.error,
                     contentColor = MaterialTheme.colorScheme.onError,
@@ -540,7 +529,7 @@ internal fun SaltConfirmDeleteDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = onDismiss, shape = SaltContours.Pill) {
                 Text(strings.cancel)
             }
         },

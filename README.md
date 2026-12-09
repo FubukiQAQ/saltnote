@@ -89,6 +89,7 @@ cargo test --workspace --locked --no-fail-fast review_regression_ -- --ignored
 ## 文档导航
 
 - [系统架构参考文档（v0.5b）](docs/ARCHITECTURE.md) —— 模块拓扑、Loro CRDT + SQLite 双层存储、UniFFI 桥接、隐私边界、双引擎同步与排障速查
+- [Design Language 2.0 设计系统参考文档](docs/DESIGN_SYSTEM_V2.md)
 - [v0.5b 资料夹、文档编辑与设置发布说明](docs/saltnote_v0.5-beta.md)
 - [v0.5a AI Native Learning 发布说明](docs/saltnote_v0.5-alpha.md)
 - [v0.2-alpha 盐池采集与碎片化 FSRS 设计文档](docs/saltnote_v0.2-alpha.md)

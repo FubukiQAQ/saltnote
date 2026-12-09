@@ -86,6 +86,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -100,9 +103,11 @@ import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import com.saltnote.bridge.MaterialItemViewDto
 import com.saltnote.bridge.StrokeSample
+import com.saltnote.compose.R
 import com.saltnote.ui.components.SaltFilterChip
 import com.saltnote.ui.components.StrokeGeometry
 import com.saltnote.ui.i18n.SaltStrings
+import com.saltnote.ui.theme.SaltFontFamilies
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -115,6 +120,28 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+
+private val cachedAndroidFontFamilies: SaltFontFamilies by lazy {
+    SaltFontFamilies(
+        ui = runCatching {
+            FontFamily(
+                Font(R.font.plus_jakarta_sans_regular, FontWeight.Normal),
+                Font(R.font.plus_jakarta_sans_medium, FontWeight.Medium),
+                Font(R.font.plus_jakarta_sans_semibold, FontWeight.SemiBold),
+                Font(R.font.plus_jakarta_sans_bold, FontWeight.Bold),
+            )
+        }.getOrDefault(FontFamily.SansSerif),
+        mono = runCatching {
+            FontFamily(
+                Font(R.font.jetbrains_mono_regular, FontWeight.Normal),
+                Font(R.font.jetbrains_mono_medium, FontWeight.Medium),
+                Font(R.font.jetbrains_mono_semibold, FontWeight.SemiBold),
+            )
+        }.getOrDefault(FontFamily.Monospace),
+    )
+}
+
+actual fun platformSaltFontFamilies(): SaltFontFamilies = cachedAndroidFontFamilies
 
 object AndroidPlatformContext {
     lateinit var appContext: Context

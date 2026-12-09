@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,7 +17,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.CloudUpload
@@ -45,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -57,7 +58,11 @@ import com.saltnote.ui.platform.VAULT_MATERIAL_STORAGE
 import com.saltnote.ui.platform.isDesktopPlatform
 import com.saltnote.ui.state.SaltAppState
 import com.saltnote.ui.state.WindowTier
+import com.saltnote.ui.theme.SaltContours
+import com.saltnote.ui.theme.SaltEnergyPair
+import com.saltnote.ui.theme.SaltExtendedColors
 import com.saltnote.ui.theme.SaltTheme
+import com.saltnote.ui.theme.saltTabularNums
 import kotlin.math.roundToLong
 
 private enum class MaterialFilter {
@@ -70,6 +75,14 @@ private enum class MaterialFilter {
         Word -> strings.materialFilterWord
         Excel -> strings.materialFilterExcel
         Other -> strings.materialFilterOther
+    }
+
+    fun energy(colors: SaltExtendedColors): SaltEnergyPair = when (this) {
+        All, Other -> colors.energyMineral
+        Pdf -> colors.energyCoral
+        Ppt -> colors.energyAmber
+        Word -> colors.energyCobalt
+        Excel -> colors.energyEmerald
     }
 }
 
@@ -113,6 +126,8 @@ private fun filterMaterials(
 fun PageMaterialsView(state: SaltAppState, windowTier: WindowTier, modifier: Modifier = Modifier) {
     val strings = LocalSaltStrings.current
     val labels = strings.v05BetaStrings
+    val isCompact = windowTier == WindowTier.Compact
+    val compactBottomInset = LocalSaltCompactBottomBarInset.current
     val pageId = state.activePage?.meta?.pageId
     var filter by remember(pageId) { mutableStateOf(MaterialFilter.All) }
     var search by remember(pageId) { mutableStateOf("") }
@@ -122,16 +137,27 @@ fun PageMaterialsView(state: SaltAppState, windowTier: WindowTier, modifier: Mod
     val filtered = remember(items, filter, search) { filterMaterials(items, filter, search) }
     val columns = if (windowTier == WindowTier.Expanded) 2 else 1
 
+    val screenPadding = if (isCompact) {
+        PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 0.dp)
+    } else {
+        PaddingValues(20.dp)
+    }
     Column(
-        modifier = modifier.fillMaxSize().padding(if (windowTier == WindowTier.Compact) 12.dp else 20.dp),
+        modifier = modifier.fillMaxSize().padding(screenPadding),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilledTonalButton(onClick = { state.addMaterialToActivePage(LOCAL_MATERIAL_STORAGE) }) {
+            FilledTonalButton(
+                onClick = { state.addMaterialToActivePage(LOCAL_MATERIAL_STORAGE) },
+                shape = SaltContours.Pill,
+            ) {
                 Icon(Icons.Rounded.Link, null, modifier = Modifier.padding(end = 6.dp).size(18.dp))
                 Text(labels.addMaterialLocalLink)
             }
-            FilledTonalButton(onClick = { state.addMaterialToActivePage(VAULT_MATERIAL_STORAGE) }) {
+            FilledTonalButton(
+                onClick = { state.addMaterialToActivePage(VAULT_MATERIAL_STORAGE) },
+                shape = SaltContours.Pill,
+            ) {
                 Icon(Icons.Rounded.CloudUpload, null, modifier = Modifier.padding(end = 6.dp).size(18.dp))
                 Text(labels.importMaterialToVault)
             }
@@ -146,6 +172,7 @@ fun PageMaterialsView(state: SaltAppState, windowTier: WindowTier, modifier: Mod
             LazyVerticalGrid(
                 columns = GridCells.Fixed(columns),
                 modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(bottom = if (isCompact) 14.dp + compactBottomInset else 0.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -165,15 +192,21 @@ fun PageMaterialsView(state: SaltAppState, windowTier: WindowTier, modifier: Mod
     deleting?.let { item ->
         AlertDialog(
             onDismissRequest = { deleting = null },
+            shape = SaltContours.Dialog,
             title = { Text(labels.deleteMaterialAction) },
             text = { Text(labels.deleteMaterialConfirm) },
             confirmButton = {
-                TextButton(onClick = {
-                    state.deleteMaterial(item)
-                    deleting = null
-                }) { Text(strings.confirmDelete, color = MaterialTheme.colorScheme.error) }
+                TextButton(
+                    onClick = {
+                        state.deleteMaterial(item)
+                        deleting = null
+                    },
+                    shape = SaltContours.Pill,
+                ) { Text(strings.confirmDelete, color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text(strings.cancel) } },
+            dismissButton = {
+                TextButton(onClick = { deleting = null }, shape = SaltContours.Pill) { Text(strings.cancel) }
+            },
         )
     }
 }
@@ -186,6 +219,7 @@ fun SidebarAllMaterialsView(
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalSaltStrings.current
+    val colors = SaltTheme.colors
     var filter by remember { mutableStateOf(MaterialFilter.All) }
     var search by remember { mutableStateOf("") }
     val filtered = remember(materials, filter, search) { filterMaterials(materials, filter, search) }
@@ -199,8 +233,9 @@ fun SidebarAllMaterialsView(
                     SaltCompactSurface(
                         onClick = { onOpenMaterial(item) },
                         modifier = Modifier.fillMaxWidth(),
-                        shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = SaltContours.Card,
+                        color = colors.surfaceSubtle,
+                        border = BorderStroke(1.dp, colors.cardBorderSubtle),
                     ) {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)) {
                             MaterialCardHeading(item.material)
@@ -236,8 +271,10 @@ private fun MaterialSearchControls(
     onFilterChange: (MaterialFilter) -> Unit,
 ) {
     val labels = LocalSaltStrings.current.v05BetaStrings
+    val colors = SaltTheme.colors
     OutlinedTextField(
         value = search,
+        shape = SaltContours.Chip,
         onValueChange = onSearchChange,
         singleLine = true,
         label = { Text(labels.materialSearchPlaceholder) },
@@ -250,6 +287,7 @@ private fun MaterialSearchControls(
                 selected = filter == kind,
                 onClick = { onFilterChange(kind) },
                 label = { Text(kind.label(labels), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                energy = kind.energy(colors),
             )
         }
     }
@@ -265,13 +303,14 @@ private fun PageMaterialCard(
     val strings = LocalSaltStrings.current
     val labels = strings.v05BetaStrings
     val material = item.material
+    val colors = SaltTheme.colors
     var showMenu by remember { mutableStateOf(false) }
     SaltCompactSurface(
         onClick = { state.openMaterial(item) },
         modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, SaltTheme.colors.hairlineDivider),
+        shape = SaltContours.Card,
+        color = colors.surfaceSection,
+        border = BorderStroke(1.dp, colors.cardBorderSubtle),
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -355,19 +394,11 @@ private fun MaterialMenuItem(
 
 @Composable
 private fun MaterialCardHeading(material: PageMaterialDto) {
-    val colors = SaltTheme.colors
-    val (accent, background) = when (material.formatGroup()) {
-        MaterialFilter.Pdf -> MaterialTheme.colorScheme.error to MaterialTheme.colorScheme.errorContainer
-        MaterialFilter.Ppt -> colors.haloAmber to colors.haloAmberSoft
-        MaterialFilter.Word -> colors.haloGlacier to colors.haloGlacierSoft
-        MaterialFilter.Excel -> colors.haloEmerald to colors.haloEmeraldSoft
-        else -> colors.haloMineral to colors.haloMineralSoft
-    }
+    val energy = material.formatGroup().energy(SaltTheme.colors)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         MaterialBadge(
             material.fileExt.take(8).uppercase().ifBlank { LocalSaltStrings.current.v05BetaStrings.materialFilterOther },
-            accent,
-            background,
+            energy,
         )
         Column(Modifier.weight(1f)) {
             Text(
@@ -379,7 +410,7 @@ private fun MaterialCardHeading(material: PageMaterialDto) {
             )
             Text(
                 text = "${material.fileName} · ${formatMaterialSize(material.fileSizeBytes)}",
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodySmall.saltTabularNums(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -393,26 +424,30 @@ private fun MaterialStorageBadge(item: MaterialItemViewDto) {
     val labels = LocalSaltStrings.current.v05BetaStrings
     val colors = SaltTheme.colors
     val material = item.material
-    val (label, accent, background) = when {
+    val (label, energy) = when {
         material.storageMode == VAULT_MATERIAL_STORAGE && item.vaultAssetReady ->
-            Triple(labels.storageVaultSyncedBadge, colors.haloEmerald, colors.haloEmeraldSoft)
+            labels.storageVaultSyncedBadge to colors.energyEmerald
         material.storageMode == VAULT_MATERIAL_STORAGE ->
-            Triple(labels.materialPendingSyncBadge, colors.haloAmber, colors.haloAmberSoft)
+            labels.materialPendingSyncBadge to colors.energyAmber
         item.localUriOrPath.isNullOrBlank() && material.sourceDeviceName.isNotBlank() ->
-            Triple("${labels.materialOnlyOnDevicePrefix} · ${material.sourceDeviceName}", colors.haloMineral, colors.haloMineralSoft)
-        else -> Triple(labels.storageLocalLinkBadge, colors.haloMineral, colors.haloMineralSoft)
+            "${labels.materialOnlyOnDevicePrefix} · ${material.sourceDeviceName}" to colors.energyMineral
+        else -> labels.storageLocalLinkBadge to colors.energyMineral
     }
-    MaterialBadge(label, accent, background)
+    MaterialBadge(label, energy, shape = SaltContours.Pill)
 }
 
 @Composable
-private fun MaterialBadge(label: String, accent: Color, background: Color) {
-    Surface(shape = RoundedCornerShape(8.dp), color = background) {
+private fun MaterialBadge(label: String, energy: SaltEnergyPair, shape: Shape = SaltContours.Badge) {
+    Surface(
+        shape = shape,
+        color = energy.soft,
+        contentColor = energy.onSoft,
+        border = BorderStroke(1.dp, energy.border),
+    ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Medium,
-            color = accent,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -441,11 +476,13 @@ private fun EditMaterialDialog(material: PageMaterialDto, onDismiss: () -> Unit,
     var note by remember(material.materialId) { mutableStateOf(material.note) }
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = SaltContours.Dialog,
         title = { Text(labels.editMaterialDialogTitle) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = title,
+                    shape = SaltContours.Chip,
                     onValueChange = { title = it },
                     label = { Text(labels.materialTitleLabel) },
                     singleLine = true,
@@ -453,6 +490,7 @@ private fun EditMaterialDialog(material: PageMaterialDto, onDismiss: () -> Unit,
                 )
                 OutlinedTextField(
                     value = note,
+                    shape = SaltContours.Chip,
                     onValueChange = { note = it },
                     label = { Text(labels.materialNoteLabel) },
                     placeholder = { Text(labels.materialNotePlaceholder) },
@@ -462,7 +500,13 @@ private fun EditMaterialDialog(material: PageMaterialDto, onDismiss: () -> Unit,
                 )
             }
         },
-        confirmButton = { Button(onClick = { onSave(title.trim(), note) }, enabled = title.isNotBlank()) { Text(strings.save) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(strings.cancel) } },
+        confirmButton = {
+            Button(
+                onClick = { onSave(title.trim(), note) },
+                enabled = title.isNotBlank(),
+                shape = SaltContours.Pill,
+            ) { Text(strings.save) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss, shape = SaltContours.Pill) { Text(strings.cancel) } },
     )
 }

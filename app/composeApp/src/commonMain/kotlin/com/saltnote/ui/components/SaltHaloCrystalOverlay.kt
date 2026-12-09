@@ -1,29 +1,22 @@
 package com.saltnote.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MergeType
@@ -41,9 +34,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -56,14 +47,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.saltnote.ui.i18n.LocalSaltStrings
 import com.saltnote.ui.state.ActiveCrystalBubble
+import com.saltnote.ui.theme.SaltContours
+import com.saltnote.ui.theme.SaltEnergyPair
 import com.saltnote.ui.theme.SaltTheme
+import com.saltnote.ui.theme.energyForHaloPreset
+import com.saltnote.ui.theme.saltTabularNums
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -83,6 +77,7 @@ fun SaltHaloCrystalOverlay(
 ) {
     val strings = LocalSaltStrings.current
     val extColors = SaltTheme.colors
+    val energy = extColors.energyForHaloPreset(bubble.presetId)
     val isGlacierCard = bubble.presetId == "builtin.glacier_card"
     val isEmeraldTutor = bubble.presetId == "builtin.emerald_tutor"
     val canContinue = !bubble.isStreaming && bubble.errorMessage == null && bubble.persistedHalo != null
@@ -95,113 +90,83 @@ fun SaltHaloCrystalOverlay(
         "builtin.emerald_tutor" -> strings.haloEmeraldShort
         else -> bubble.presetName
     }
-    val accent = when (bubble.presetId) {
-        "builtin.amber_expand" -> extColors.haloAmber
-        "builtin.glacier_card" -> extColors.haloGlacier
-        "builtin.mineral_ocr" -> extColors.haloMineral
-        "builtin.emerald_tutor" -> extColors.haloEmerald
-        else -> MaterialTheme.colorScheme.primary
-    }
-    val softAccent = when (bubble.presetId) {
-        "builtin.amber_expand" -> extColors.haloAmberSoft
-        "builtin.glacier_card" -> extColors.haloGlacierSoft
-        "builtin.mineral_ocr" -> extColors.haloMineralSoft
-        "builtin.emerald_tutor" -> extColors.haloEmeraldSoft
-        else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
-    }
     var showRawFallback by remember(bubble.presetId, bubble.persistedHalo?.haloId) { mutableStateOf(false) }
 
-    val pulseTransition = rememberInfiniteTransition(label = "halo-crystal-pulse")
-    val pulseAlpha by pulseTransition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 0.95f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "halo-border-alpha",
-    )
-    val activeBorderAlpha = if (bubble.isStreaming) pulseAlpha else 0.72f
-
-    Surface(
+    SaltEnergySurface(
         modifier = modifier.widthIn(min = 300.dp, max = 460.dp),
-        shape = MaterialTheme.shapes.large,
-        color = extColors.floatingChromeBg,
-        shadowElevation = 10.dp,
-        border = BorderStroke(1.5.dp, accent.copy(alpha = activeBorderAlpha)),
+        energy = energy,
+        isEnergized = bubble.isStreaming,
+        isHighlighted = !bubble.isStreaming && bubble.errorMessage == null,
+        shape = SaltContours.Section,
+        containerColor = extColors.floatingChromeBg,
+        shadowElevation = 12.dp,
+        showTopAura = true,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Subtle Salt Crystal top aura header
-            Surface(
-                color = softAccent,
-                modifier = Modifier.fillMaxWidth(),
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(energy.soft.copy(alpha = 0.55f))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    // Rotated diamond Salt Crystal motif
-                    Box(
-                        modifier = Modifier
-                            .size(10.dp)
-                            .rotate(45f)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(accent),
-                    )
-                    Spacer(Modifier.width(10.dp))
+                SaltFacetIcon(
+                    icon = when {
+                        isEmeraldTutor -> Icons.Rounded.Psychology
+                        isGlacierCard -> Icons.Rounded.Style
+                        else -> Icons.Rounded.AutoAwesome
+                    },
+                    energy = energy,
+                    containerSize = 30.dp,
+                    iconSize = 16.dp,
+                    active = true,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = presetDisplayName,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = energy.onSoft,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                SaltLuminousOrb(
+                    color = energy.core,
+                    luminousColor = energy.luminous,
+                    pulsing = bubble.isStreaming,
+                    size = 9.dp,
+                )
+                Spacer(Modifier.width(6.dp))
+                if (!bubble.isStreaming && bubble.persistedHalo != null) {
+                    IconButton(onClick = onDeleteHalo, modifier = Modifier.size(30.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = strings.deleteHaloDesc,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                }
+                IconButton(onClick = onToggleCollapse, modifier = Modifier.size(30.dp)) {
                     Icon(
-                        imageVector = when {
-                            isEmeraldTutor -> Icons.Rounded.Psychology
-                            isGlacierCard -> Icons.Rounded.Style
-                            else -> Icons.Rounded.AutoAwesome
-                        },
-                        contentDescription = null,
-                        tint = accent,
-                        modifier = Modifier.size(17.dp),
+                        imageVector = if (bubble.isCollapsed) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess,
+                        contentDescription = strings.collapseBubbleDesc,
+                        modifier = Modifier.size(18.dp),
                     )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = presetDisplayName,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f),
+                }
+                IconButton(onClick = onCloseAndCancel, modifier = Modifier.size(30.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = strings.closeAndCancelBubbleDesc,
+                        modifier = Modifier.size(18.dp),
                     )
-                    if (!bubble.isStreaming && bubble.persistedHalo != null) {
-                        IconButton(onClick = onDeleteHalo, modifier = Modifier.size(30.dp)) {
-                            Icon(
-                                imageVector = Icons.Rounded.DeleteOutline,
-                                contentDescription = strings.deleteHaloDesc,
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(17.dp),
-                            )
-                        }
-                    }
-                    IconButton(onClick = onToggleCollapse, modifier = Modifier.size(30.dp)) {
-                        Icon(
-                            imageVector = if (bubble.isCollapsed) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess,
-                            contentDescription = strings.collapseBubbleDesc,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                    IconButton(onClick = onCloseAndCancel, modifier = Modifier.size(30.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = strings.closeAndCancelBubbleDesc,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
                 }
             }
 
             if (bubble.isStreaming) {
-                LinearProgressIndicator(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(3.dp),
-                    color = accent,
-                    trackColor = softAccent,
+                SaltEnergyProgressBar(
+                    modifier = Modifier.progressSemantics(),
+                    energy = energy,
+                    height = 3.5.dp,
                 )
             } else {
                 SaltHairlineDivider()
@@ -254,11 +219,15 @@ fun SaltHaloCrystalOverlay(
                                         if (turn.role == "user") {
                                             Surface(
                                                 modifier = Modifier.align(Alignment.End),
-                                                shape = MaterialTheme.shapes.medium,
-                                                color = softAccent,
+                                                shape = SaltContours.Card,
+                                                color = energy.soft,
                                             ) {
                                                 Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-                                                    Text(strings.haloUserTurnLabel, style = MaterialTheme.typography.labelSmall)
+                                                    Text(
+                                                        strings.haloUserTurnLabel,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = energy.onSoft,
+                                                    )
                                                     Text(turn.content, style = MaterialTheme.typography.bodySmall)
                                                 }
                                             }
@@ -282,16 +251,19 @@ fun SaltHaloCrystalOverlay(
                                 CrystalDraftCards(
                                     bubble = bubble,
                                     onRemoveDraftCard = onRemoveDraftCard,
-                                    accent = accent,
+                                    energy = energy,
                                 )
                                 if (isGlacierCard && bubble.cardDrafts.isEmpty() && bubble.markdown.isNotBlank()) {
-                                    TextButton(onClick = { showRawFallback = !showRawFallback }) {
+                                    TextButton(
+                                        onClick = { showRawFallback = !showRawFallback },
+                                        shape = SaltContours.Pill,
+                                    ) {
                                         Text(if (showRawFallback) strings.hideRawOutput else strings.viewRawOutput)
                                     }
                                     if (showRawFallback) {
                                         Text(
                                             bubble.markdown,
-                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = SaltTheme.fonts.mono),
                                         )
                                     }
                                 }
@@ -313,11 +285,13 @@ fun SaltHaloCrystalOverlay(
                                         onClick = { onQuickAction("next_hint") },
                                         enabled = controlsEnabled,
                                         label = { Text(strings.haloQuickNextHint) },
+                                        energy = energy,
                                     )
                                     SaltAssistChip(
                                         onClick = { onQuickAction("reveal_solution") },
                                         enabled = controlsEnabled,
                                         label = { Text(strings.haloQuickRevealSolution) },
+                                        energy = energy,
                                     )
                                     SaltAssistChip(
                                         onClick = onCrystallizeCards,
@@ -326,6 +300,7 @@ fun SaltHaloCrystalOverlay(
                                             Text(if (bubble.isExtractingMisconception) strings.crystallizingCards
                                                 else strings.crystallizeMisconceptionCards)
                                         },
+                                        energy = energy,
                                     )
                                 } else {
                                     listOf(
@@ -333,7 +308,11 @@ fun SaltHaloCrystalOverlay(
                                         "simplify" to strings.haloQuickSimplify,
                                         "quiz" to strings.haloQuickQuiz,
                                     ).forEach { (action, label) ->
-                                        SaltAssistChip(onClick = { onQuickAction(action) }, label = { Text(label) })
+                                        SaltAssistChip(
+                                            onClick = { onQuickAction(action) },
+                                            label = { Text(label) },
+                                            energy = energy,
+                                        )
                                     }
                                 }
                             }
@@ -350,6 +329,7 @@ fun SaltHaloCrystalOverlay(
                                 maxLines = 3,
                                 enabled = controlsEnabled,
                                 modifier = Modifier.weight(1f),
+                                shape = SaltContours.Card,
                             )
                             IconButton(
                                 enabled = controlsEnabled && followUp.isNotBlank(),
@@ -358,22 +338,25 @@ fun SaltHaloCrystalOverlay(
                                     followUp = ""
                                 },
                             ) {
-                                Icon(Icons.AutoMirrored.Rounded.Send, strings.haloSendDesc, tint = accent)
+                                Icon(Icons.AutoMirrored.Rounded.Send, strings.haloSendDesc, tint = energy.core)
                             }
                         }
                     }
 
                     if (!bubble.isStreaming && bubble.errorMessage == null && bubble.markdown.isNotBlank()) {
+                        val showImport = (isGlacierCard || isEmeraldTutor) && bubble.cardDrafts.isNotEmpty()
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            if ((isGlacierCard || isEmeraldTutor) && bubble.cardDrafts.isNotEmpty()) {
+                            if (showImport) {
                                 Button(
                                     onClick = onImportCards,
                                     enabled = !bubble.cardsImported && controlsEnabled,
+                                    shape = SaltContours.Pill,
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = accent,
+                                        containerColor = energy.core,
+                                        contentColor = if (energy.core.luminance() > 0.179f) Color.Black else Color.White,
                                     ),
                                     modifier = Modifier.weight(1f),
                                 ) {
@@ -381,25 +364,26 @@ fun SaltHaloCrystalOverlay(
                                     Spacer(Modifier.width(6.dp))
                                     Text(if (bubble.cardsImported) strings.importedToFsrs else strings.importToFsrs)
                                 }
-                                FilledTonalButton(
-                                    onClick = onFuseIntoBody,
-                                    enabled = controlsEnabled && !bubble.fused && bubble.persistedHalo != null,
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Icon(Icons.AutoMirrored.Rounded.MergeType, null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(if (bubble.fused) strings.insertedBodyShort else strings.insertBodyShort)
+                            }
+                            FilledTonalButton(
+                                onClick = onFuseIntoBody,
+                                enabled = controlsEnabled && !bubble.fused && bubble.persistedHalo != null,
+                                shape = SaltContours.Pill,
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = energy.soft,
+                                    contentColor = energy.onSoft,
+                                ),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.MergeType, null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                val label = when {
+                                    showImport && bubble.fused -> strings.insertedBodyShort
+                                    showImport -> strings.insertBodyShort
+                                    bubble.fused -> strings.fusedIntoBody
+                                    else -> strings.fuseIntoBody
                                 }
-                            } else {
-                                FilledTonalButton(
-                                    onClick = onFuseIntoBody,
-                                    enabled = controlsEnabled && !bubble.fused && bubble.persistedHalo != null,
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Icon(Icons.AutoMirrored.Rounded.MergeType, null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(if (bubble.fused) strings.fusedIntoBody else strings.fuseIntoBody)
-                                }
+                                Text(label)
                             }
                         }
                     }
@@ -413,28 +397,34 @@ fun SaltHaloCrystalOverlay(
 private fun CrystalDraftCards(
     bubble: ActiveCrystalBubble,
     onRemoveDraftCard: (Int) -> Unit,
-    accent: androidx.compose.ui.graphics.Color,
+    energy: SaltEnergyPair,
 ) {
     val strings = LocalSaltStrings.current
+    val extColors = SaltTheme.colors
     if (bubble.cardDrafts.isEmpty()) {
         Text(strings.noValidCardsMessage, style = MaterialTheme.typography.bodySmall)
         return
     }
     Text(
         "${strings.extractedCardsPrefix}${bubble.cardDrafts.size}${strings.extractedCardsSuffix}",
-        style = MaterialTheme.typography.labelMedium,
-        color = accent,
+        style = MaterialTheme.typography.labelMedium.saltTabularNums(),
+        color = energy.core,
     )
     bubble.cardDrafts.forEachIndexed { index, draft ->
-        OutlinedCard(
+        Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = MaterialTheme.shapes.small,
-            border = BorderStroke(1.dp, SaltTheme.colors.hairlineDivider),
+            shape = SaltContours.Chip,
+            color = extColors.surfaceSubtle,
+            border = BorderStroke(1.dp, extColors.cardBorderSubtle),
         ) {
             Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("${strings.cardPrefix}${index + 1}", Modifier.weight(1f),
-                        style = MaterialTheme.typography.labelMedium, color = accent)
+                    Text(
+                        "${strings.cardPrefix}${index + 1}",
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.labelMedium.saltTabularNums(),
+                        color = energy.core,
+                    )
                     if (!bubble.cardsImported && !bubble.isImportingCards && !bubble.isStreaming &&
                         !bubble.isExtractingMisconception && bubble.cardDrafts.size > 1
                     ) {

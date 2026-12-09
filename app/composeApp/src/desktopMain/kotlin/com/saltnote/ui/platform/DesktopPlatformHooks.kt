@@ -48,6 +48,9 @@ import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.platform.Font
 import androidx.compose.ui.unit.dp
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.MultiFormatReader
@@ -60,6 +63,7 @@ import com.saltnote.ui.components.SaltFilterChip
 import com.saltnote.ui.components.StrokeGeometry
 import com.saltnote.ui.i18n.LocalSaltStrings
 import com.saltnote.ui.i18n.SaltStrings
+import com.saltnote.ui.theme.SaltFontFamilies
 import org.jetbrains.skia.Canvas as SkiaCanvas
 import org.jetbrains.skia.EncodedImageFormat
 import org.jetbrains.skia.Image as SkiaImage
@@ -90,6 +94,34 @@ import javax.swing.filechooser.FileNameExtensionFilter
 import kotlin.concurrent.thread
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+
+private val cachedDesktopFontFamilies: SaltFontFamilies by lazy {
+    SaltFontFamilies(
+        ui = runCatching {
+            FontFamily(
+                bundledDesktopFont("fonts/plus_jakarta_sans_regular.ttf", FontWeight.Normal),
+                bundledDesktopFont("fonts/plus_jakarta_sans_medium.ttf", FontWeight.Medium),
+                bundledDesktopFont("fonts/plus_jakarta_sans_semibold.ttf", FontWeight.SemiBold),
+                bundledDesktopFont("fonts/plus_jakarta_sans_bold.ttf", FontWeight.Bold),
+            )
+        }.getOrDefault(FontFamily.SansSerif),
+        mono = runCatching {
+            FontFamily(
+                bundledDesktopFont("fonts/jetbrains_mono_regular.ttf", FontWeight.Normal),
+                bundledDesktopFont("fonts/jetbrains_mono_medium.ttf", FontWeight.Medium),
+                bundledDesktopFont("fonts/jetbrains_mono_semibold.ttf", FontWeight.SemiBold),
+            )
+        }.getOrDefault(FontFamily.Monospace),
+    )
+}
+
+private fun bundledDesktopFont(resource: String, weight: FontWeight) =
+    Font(resource = resource, weight = weight).also {
+        // Compose resolves the bytes later, so verify the resource before choosing the family.
+        checkNotNull(Thread.currentThread().contextClassLoader?.getResource(resource))
+    }
+
+actual fun platformSaltFontFamilies(): SaltFontFamilies = cachedDesktopFontFamilies
 
 private fun saltNoteDesktopConfigDir(): File {
     val os = (System.getProperty("os.name") ?: "").lowercase()

@@ -2,11 +2,11 @@ package com.saltnote.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,9 +15,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Archive
@@ -36,12 +35,10 @@ import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -62,7 +59,11 @@ import com.saltnote.bridge.LanPeerInfoDto
 import com.saltnote.bridge.WebDavConfigDto
 import com.saltnote.ui.components.AutoSyncStatusPill
 import com.saltnote.ui.components.LanPairingCodec
+import com.saltnote.ui.components.SaltEnergyProgressBar
+import com.saltnote.ui.components.SaltEnergySurface
+import com.saltnote.ui.components.SaltFacetIcon
 import com.saltnote.ui.components.SaltHairlineDivider
+import com.saltnote.ui.components.SaltLuminousOrb
 import com.saltnote.ui.components.SaltQrCodeView
 import com.saltnote.ui.components.SaltSectionHeader
 import com.saltnote.ui.components.SaltTonalSection
@@ -74,7 +75,9 @@ import com.saltnote.ui.platform.formatUtcTimestamp
 import com.saltnote.ui.platform.readTextFromClipboard
 import com.saltnote.ui.platform.supportsLiveCameraQrScan
 import com.saltnote.ui.state.SaltAppState
+import com.saltnote.ui.theme.SaltContours
 import com.saltnote.ui.theme.SaltTheme
+import com.saltnote.ui.theme.saltTabularNums
 
 @Composable
 fun SyncScreen(state: SaltAppState) {
@@ -101,8 +104,8 @@ fun SyncScreen(state: SaltAppState) {
     ) {
         Column(
             modifier = Modifier
-                .fillMaxSize()
                 .widthIn(max = 860.dp)
+                .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -112,7 +115,19 @@ fun SyncScreen(state: SaltAppState) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(strings.syncTitle, style = MaterialTheme.typography.headlineMedium)
+                Row(
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    SaltFacetIcon(
+                        icon = Icons.Rounded.CloudSync,
+                        energy = extColors.energyCobalt,
+                        containerSize = 36.dp,
+                        iconSize = 19.dp,
+                    )
+                    Text(strings.syncTitle, style = MaterialTheme.typography.headlineMedium)
+                }
                 AutoSyncStatusPill(
                     status = state.autoSyncStatus,
                     onClick = { state.triggerManualAutoSync() },
@@ -120,14 +135,12 @@ fun SyncScreen(state: SaltAppState) {
             }
 
             // Metered vs Wi-Fi Sync Guard Status Banner
+            val bannerEnergy = if (state.isMeteredNetwork) extColors.energyAmber else extColors.energyEmerald
             Surface(
-                color = if (state.isMeteredNetwork) {
-                    extColors.warningContainer
-                } else {
-                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
-                },
-                shape = MaterialTheme.shapes.medium,
-                border = BorderStroke(1.dp, extColors.hairlineDivider),
+                color = bannerEnergy.soft,
+                contentColor = bannerEnergy.onSoft,
+                shape = SaltContours.Card,
+                border = BorderStroke(1.dp, bannerEnergy.border),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
@@ -135,14 +148,9 @@ fun SyncScreen(state: SaltAppState) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Icon(
-                        imageVector = if (state.isMeteredNetwork) Icons.Rounded.SignalCellularAlt else Icons.Rounded.Wifi,
-                        contentDescription = null,
-                        tint = if (state.isMeteredNetwork) {
-                            extColors.onWarningContainer
-                        } else {
-                            MaterialTheme.colorScheme.primary
-                        },
+                    SaltFacetIcon(
+                        icon = if (state.isMeteredNetwork) Icons.Rounded.SignalCellularAlt else Icons.Rounded.Wifi,
+                        energy = bannerEnergy,
                     )
                     Text(
                         text = if (state.isMeteredNetwork) {
@@ -151,18 +159,17 @@ fun SyncScreen(state: SaltAppState) {
                             strings.unmeteredNetworkBanner
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (state.isMeteredNetwork) {
-                            extColors.onWarningContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSecondaryContainer
-                        },
                     )
                 }
             }
 
             // Section 0: Auto-Sync Policy
             SaltTonalSection {
-                Text(strings.autoSyncSettingsTitle, style = MaterialTheme.typography.titleMedium)
+                SaltSectionHeader(
+                    icon = Icons.Rounded.Refresh,
+                    title = strings.autoSyncSettingsTitle,
+                    energy = extColors.energyMineral,
+                )
                 SyncPrefSwitchRow(
                     label = strings.lanAutoStartLabel,
                     checked = state.syncPrefs.lanAutoStart,
@@ -197,6 +204,7 @@ fun SyncScreen(state: SaltAppState) {
                 SaltSectionHeader(
                     icon = Icons.Rounded.Wifi,
                     title = strings.lanSyncTitle,
+                    energy = extColors.energyCobalt,
                     trailing = {
                         Switch(
                             checked = state.lanNodeInfo != null,
@@ -217,10 +225,13 @@ fun SyncScreen(state: SaltAppState) {
                         )
                     }
 
-                    OutlinedCard(
+                    SaltEnergySurface(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = MaterialTheme.shapes.medium,
-                        border = BorderStroke(1.dp, extColors.hairlineDivider),
+                        energy = extColors.energyCobalt,
+                        isEnergized = state.isSyncingLan,
+                        isHighlighted = true,
+                        shape = SaltContours.Card,
+                        containerColor = extColors.surfaceSubtle,
                     ) {
                         Row(
                             modifier = Modifier
@@ -243,11 +254,11 @@ fun SyncScreen(state: SaltAppState) {
                                 )
                                 Text(
                                     text = "${strings.addressLabel}: ${node.hostIp.ifBlank { "…" }}:${node.port}",
-                                    style = MaterialTheme.typography.labelLarge,
+                                    style = MaterialTheme.typography.labelLarge.saltTabularNums(),
                                 )
                                 Text(
                                     text = "${strings.fingerprintLabel}: ${node.fingerprint.take(24)}…",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = MaterialTheme.typography.bodySmall.saltTabularNums(),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 if (node.pairingPin.isNotBlank()) {
@@ -256,14 +267,14 @@ fun SyncScreen(state: SaltAppState) {
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
                                         Surface(
-                                            color = MaterialTheme.colorScheme.secondaryContainer,
-                                            shape = RoundedCornerShape(8.dp),
+                                            color = extColors.energyCobalt.soft,
+                                            contentColor = extColors.energyCobalt.onSoft,
+                                            shape = SaltContours.Badge,
                                         ) {
                                             Text(
                                                 text = "${strings.pairingPinLabel}: ${node.pairingPin}",
-                                                style = MaterialTheme.typography.labelLarge,
+                                                style = MaterialTheme.typography.labelLarge.saltTabularNums(),
                                                 fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
                                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                                             )
                                         }
@@ -279,8 +290,9 @@ fun SyncScreen(state: SaltAppState) {
                                         }
                                     }
                                 }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     FilledTonalButton(
+                                        shape = SaltContours.Pill,
                                         onClick = {
                                             copyTextToClipboard(pairingUri)
                                             state.notifyMessage(strings.pairingCopiedToast)
@@ -291,6 +303,7 @@ fun SyncScreen(state: SaltAppState) {
                                         Text(strings.copyPairingCode)
                                     }
                                     Button(
+                                        shape = SaltContours.Pill,
                                         onClick = { showQrScannerDialog = true },
                                         enabled = !state.isSyncingLan,
                                     ) {
@@ -322,7 +335,7 @@ fun SyncScreen(state: SaltAppState) {
                         )
                         Text(
                             "${strings.pairedDevicesLabel} (${state.pairedPeers.size})",
-                            style = MaterialTheme.typography.titleSmall,
+                            style = MaterialTheme.typography.titleSmall.saltTabularNums(),
                         )
                     }
                     if (state.lanNodeInfo != null) {
@@ -345,13 +358,15 @@ fun SyncScreen(state: SaltAppState) {
                                 it.certFingerprint.equals(paired.certFingerprint, ignoreCase = true)
                         }
                         val isOnline = livePeer != null
+                        val presenceEnergy = if (isOnline) extColors.energyEmerald else extColors.energyMineral
                         val targetHost = livePeer?.host ?: paired.lastHost
                         val targetPort = livePeer?.port ?: paired.lastPort
 
-                        OutlinedCard(
+                        Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = MaterialTheme.shapes.small,
-                            border = BorderStroke(1.dp, extColors.hairlineDivider),
+                            shape = SaltContours.Card,
+                            color = extColors.surfaceSubtle,
+                            border = BorderStroke(1.dp, extColors.cardBorderSubtle),
                         ) {
                             Row(
                                 modifier = Modifier
@@ -359,13 +374,11 @@ fun SyncScreen(state: SaltAppState) {
                                     .padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(9.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (isOnline) extColors.success else MaterialTheme.colorScheme.outline,
-                                        ),
+                                SaltLuminousOrb(
+                                    color = presenceEnergy.core,
+                                    luminousColor = presenceEnergy.luminous,
+                                    pulsing = false,
+                                    size = 9.dp,
                                 )
                                 Spacer(Modifier.width(8.dp))
                                 Icon(
@@ -381,48 +394,23 @@ fun SyncScreen(state: SaltAppState) {
                                     ) {
                                         Text(paired.deviceName, style = MaterialTheme.typography.titleSmall)
                                         Surface(
-                                            color = if (isOnline) {
-                                                extColors.successContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.surfaceContainerHighest
-                                            },
-                                            shape = RoundedCornerShape(50),
+                                            color = presenceEnergy.soft,
+                                            contentColor = presenceEnergy.onSoft,
+                                            shape = SaltContours.Pill,
                                         ) {
                                             Text(
                                                 text = if (isOnline) strings.onlineLabel else strings.offlineLabel,
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = if (isOnline) extColors.onSuccessContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                             )
                                         }
                                         if (livePeer?.relayAvailable == true) {
-                                            Surface(
-                                                color = MaterialTheme.colorScheme.primaryContainer,
-                                                shape = RoundedCornerShape(50),
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                                ) {
-                                                    Icon(
-                                                        Icons.Rounded.Bolt,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(12.dp),
-                                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                    )
-                                                    Text(
-                                                        text = strings.relayBadgeLabel,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                    )
-                                                }
-                                            }
+                                            RelayBadge()
                                         }
                                     }
                                     Text(
                                         text = "$targetHost:$targetPort · ${strings.lastSyncPrefix}${formatUtcTimestamp(paired.lastSyncUtc)}",
-                                        style = MaterialTheme.typography.bodySmall,
+                                        style = MaterialTheme.typography.bodySmall.saltTabularNums(),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
@@ -432,6 +420,7 @@ fun SyncScreen(state: SaltAppState) {
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Button(
+                                    shape = SaltContours.Pill,
                                     onClick = {
                                         state.syncWithLanPeer(targetHost, targetPort, paired.certFingerprint)
                                     },
@@ -459,13 +448,14 @@ fun SyncScreen(state: SaltAppState) {
                         SaltHairlineDivider()
                         Text(
                             "${strings.nearbyDevicesLabel} (${unpairedNearby.size})",
-                            style = MaterialTheme.typography.titleSmall,
+                            style = MaterialTheme.typography.titleSmall.saltTabularNums(),
                         )
                         unpairedNearby.forEach { peer ->
-                            OutlinedCard(
+                            Surface(
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = MaterialTheme.shapes.small,
-                                border = BorderStroke(1.dp, extColors.hairlineDivider),
+                                shape = SaltContours.Card,
+                                color = extColors.surfaceSubtle,
+                                border = BorderStroke(1.dp, extColors.cardBorderSubtle),
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -482,37 +472,17 @@ fun SyncScreen(state: SaltAppState) {
                                         ) {
                                             Text(peer.deviceName, style = MaterialTheme.typography.titleSmall)
                                             if (peer.relayAvailable) {
-                                                Surface(
-                                                    color = MaterialTheme.colorScheme.primaryContainer,
-                                                    shape = RoundedCornerShape(50),
-                                                ) {
-                                                    Row(
-                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                                    ) {
-                                                        Icon(
-                                                            Icons.Rounded.Bolt,
-                                                            contentDescription = null,
-                                                            modifier = Modifier.size(12.dp),
-                                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                        )
-                                                        Text(
-                                                            text = strings.relayBadgeLabel,
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                        )
-                                                    }
-                                                }
+                                                RelayBadge()
                                             }
                                         }
                                         Text(
                                             text = "${peer.host}:${peer.port}",
-                                            style = MaterialTheme.typography.bodySmall,
+                                            style = MaterialTheme.typography.bodySmall.saltTabularNums(),
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
                                     FilledTonalButton(
+                                        shape = SaltContours.Pill,
                                         onClick = {
                                             pairPinInput = ""
                                             pendingPairPeer = peer
@@ -530,7 +500,7 @@ fun SyncScreen(state: SaltAppState) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(SaltContours.Chip)
                             .clickable { showManualConnect = !showManualConnect }
                             .padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -542,6 +512,7 @@ fun SyncScreen(state: SaltAppState) {
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             FilledTonalButton(
+                                shape = SaltContours.Pill,
                                 onClick = {
                                     val clip = readTextFromClipboard().orEmpty()
                                     val parsed = LanPairingCodec.parse(clip)
@@ -574,7 +545,9 @@ fun SyncScreen(state: SaltAppState) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedTextField(
+                                    shape = SaltContours.Chip,
                                     value = manualHost,
+                                    textStyle = MaterialTheme.typography.bodyLarge.saltTabularNums(),
                                     onValueChange = { manualHost = it },
                                     label = { Text(strings.ipAddressLabel) },
                                     placeholder = { Text("192.168.1.100") },
@@ -582,7 +555,9 @@ fun SyncScreen(state: SaltAppState) {
                                     modifier = Modifier.weight(1f),
                                 )
                                 OutlinedTextField(
+                                    shape = SaltContours.Chip,
                                     value = manualPort,
+                                    textStyle = MaterialTheme.typography.bodyLarge.saltTabularNums(),
                                     onValueChange = { manualPort = it },
                                     label = { Text(strings.portLabel) },
                                     singleLine = true,
@@ -590,6 +565,7 @@ fun SyncScreen(state: SaltAppState) {
                                 )
                             }
                             OutlinedTextField(
+                                shape = SaltContours.Chip,
                                 value = manualFp,
                                 onValueChange = { manualFp = it },
                                 label = { Text(strings.peerFingerprintLabel) },
@@ -597,13 +573,16 @@ fun SyncScreen(state: SaltAppState) {
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             OutlinedTextField(
+                                shape = SaltContours.Chip,
                                 value = manualPin,
+                                textStyle = MaterialTheme.typography.bodyLarge.saltTabularNums(),
                                 onValueChange = { manualPin = it },
                                 label = { Text(strings.enterPinLabel) },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             FilledTonalButton(
+                                shape = SaltContours.Pill,
                                 onClick = {
                                     val p = manualPort.toIntOrNull()
                                     if (p != null && manualHost.isNotBlank() && manualFp.isNotBlank()) {
@@ -628,12 +607,17 @@ fun SyncScreen(state: SaltAppState) {
                 SaltSectionHeader(
                     icon = Icons.Rounded.CloudSync,
                     title = strings.webdavSync,
+                    energy = extColors.energyEmerald,
                     trailing = {
                         Switch(checked = webDavEnabled, onCheckedChange = { webDavEnabled = it })
                     },
                 )
 
+                if (state.isSyncingWebDav) {
+                    SaltEnergyProgressBar(Modifier.progressSemantics(), energy = extColors.energyEmerald, height = 3.dp)
+                }
                 OutlinedTextField(
+                    shape = SaltContours.Chip,
                     value = endpoint,
                     onValueChange = { endpoint = it },
                     label = { Text(strings.serverUrlLabel) },
@@ -646,6 +630,7 @@ fun SyncScreen(state: SaltAppState) {
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     OutlinedTextField(
+                        shape = SaltContours.Chip,
                         value = rootPath,
                         onValueChange = { rootPath = it },
                         label = { Text(strings.remoteDirLabel) },
@@ -653,6 +638,7 @@ fun SyncScreen(state: SaltAppState) {
                         modifier = Modifier.weight(1f),
                     )
                     OutlinedTextField(
+                        shape = SaltContours.Chip,
                         value = username,
                         onValueChange = { username = it },
                         label = { Text(strings.usernameLabel) },
@@ -662,6 +648,7 @@ fun SyncScreen(state: SaltAppState) {
                 }
                 val hasSaved = state.client.secretVault.hasSecret(state.webDavConfig.passwordKeyRef)
                 OutlinedTextField(
+                    shape = SaltContours.Chip,
                     value = passwordInput,
                     onValueChange = { passwordInput = it },
                     label = { Text(strings.passwordLabel) },
@@ -677,6 +664,7 @@ fun SyncScreen(state: SaltAppState) {
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     FilledTonalButton(
+                        shape = SaltContours.Pill,
                         onClick = {
                             state.saveWebDavConfig(
                                 WebDavConfigDto(
@@ -693,25 +681,19 @@ fun SyncScreen(state: SaltAppState) {
                     ) { Text(strings.saveConfig) }
 
                     Button(
+                        shape = SaltContours.Pill,
                         onClick = { state.triggerWebDavSync() },
                         enabled = !state.isSyncingWebDav && webDavEnabled,
                     ) {
-                        if (state.isSyncingWebDav) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                            )
-                            Spacer(Modifier.width(8.dp))
-                        }
                         Text(strings.syncNow)
                     }
                 }
 
                 state.lastSyncReport?.let { r ->
                     Surface(
-                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
-                        shape = MaterialTheme.shapes.small,
+                        color = extColors.energyEmerald.soft,
+                        contentColor = extColors.energyEmerald.onSoft,
+                        shape = SaltContours.Chip,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
@@ -720,12 +702,12 @@ fun SyncScreen(state: SaltAppState) {
                         ) {
                             Text(
                                 text = "${strings.lastSyncPrefix}${strings.uploadedLabel} ${r.uploadedDeltas} · ${strings.downloadedLabel} ${r.downloadedDeltas}",
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.bodySmall.saltTabularNums(),
                             )
                             if (r.deferredAssets > 0) {
                                 Text(
                                     text = "${strings.deferredAssetsPrefix}${r.deferredAssets}",
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = MaterialTheme.typography.labelMedium.saltTabularNums(),
                                     color = MaterialTheme.colorScheme.tertiary,
                                 )
                             }
@@ -736,24 +718,24 @@ fun SyncScreen(state: SaltAppState) {
 
             // Section 3: Markdown Backup Export
             SaltTonalSection {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Icon(Icons.Rounded.Archive, null, tint = MaterialTheme.colorScheme.primary)
-                    Text(strings.exportMarkdownBackup, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                    FilledTonalButton(
-                        onClick = {
-                            exportMarkdownBackupWithPicker(
-                                client = state.client,
-                                initialPath = state.client.vaultPath,
-                                strings = strings,
-                                onResult = { msg -> state.notifyMessage(msg) },
-                            )
-                        },
-                    ) { Text(strings.exportLabel) }
-                }
+                SaltSectionHeader(
+                    icon = Icons.Rounded.Archive,
+                    title = strings.exportMarkdownBackup,
+                    energy = extColors.energyAmber,
+                    trailing = {
+                        FilledTonalButton(
+                            shape = SaltContours.Pill,
+                            onClick = {
+                                exportMarkdownBackupWithPicker(
+                                    client = state.client,
+                                    initialPath = state.client.vaultPath,
+                                    strings = strings,
+                                    onResult = { msg -> state.notifyMessage(msg) },
+                                )
+                            },
+                        ) { Text(strings.exportLabel) }
+                    },
+                )
             }
         }
     }
@@ -771,15 +753,18 @@ fun SyncScreen(state: SaltAppState) {
     pendingPairPeer?.let { target ->
         AlertDialog(
             onDismissRequest = { pendingPairPeer = null },
+            shape = SaltContours.Dialog,
             title = { Text(strings.enterPinDialogTitle) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = "${target.deviceName} (${target.host}:${target.port})",
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodyMedium.saltTabularNums(),
                     )
                     OutlinedTextField(
+                        shape = SaltContours.Chip,
                         value = pairPinInput,
+                        textStyle = MaterialTheme.typography.bodyLarge.saltTabularNums(),
                         onValueChange = { pairPinInput = it },
                         label = { Text(strings.enterPinLabel) },
                         singleLine = true,
@@ -789,6 +774,7 @@ fun SyncScreen(state: SaltAppState) {
             },
             confirmButton = {
                 Button(
+                    shape = SaltContours.Pill,
                     onClick = {
                         val secret = pairPinInput.trim()
                         pendingPairPeer = null
@@ -800,9 +786,28 @@ fun SyncScreen(state: SaltAppState) {
                 ) { Text(strings.pairAndSyncAction) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingPairPeer = null }) { Text(strings.cancel) }
+                TextButton(onClick = { pendingPairPeer = null }, shape = SaltContours.Pill) { Text(strings.cancel) }
             },
         )
+    }
+}
+
+@Composable
+private fun RelayBadge() {
+    val energy = SaltTheme.colors.energyAmber
+    Surface(
+        color = energy.soft,
+        contentColor = energy.onSoft,
+        shape = SaltContours.Pill,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(12.dp))
+            Text(LocalSaltStrings.current.relayBadgeLabel, style = MaterialTheme.typography.labelSmall)
+        }
     }
 }
 

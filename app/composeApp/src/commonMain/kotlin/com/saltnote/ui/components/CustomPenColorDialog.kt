@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -46,7 +45,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -54,6 +52,7 @@ import androidx.compose.ui.window.Dialog
 import com.saltnote.bridge.DEFAULT_PEN_PALETTE_ARGB
 import com.saltnote.ui.i18n.LocalSaltStrings
 import com.saltnote.ui.state.argbLongToColor
+import com.saltnote.ui.theme.SaltContours
 import com.saltnote.ui.theme.SaltTheme
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -194,7 +193,7 @@ fun CustomPenColorDialog(
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             modifier = Modifier.fillMaxWidth().widthIn(max = 420.dp),
-            shape = RoundedCornerShape(24.dp),
+            shape = SaltContours.Dialog,
             color = SaltTheme.colors.floatingChromeBg,
             shadowElevation = 12.dp,
             border = BorderStroke(1.dp, SaltTheme.colors.floatingChromeBorder),
@@ -224,8 +223,8 @@ fun CustomPenColorDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(176.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp)),
+                        .clip(SaltContours.Card)
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, SaltContours.Card),
                 ) {
                     Canvas(
                         modifier = Modifier
@@ -279,8 +278,8 @@ fun CustomPenColorDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(26.dp)
-                        .clip(RoundedCornerShape(50))
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(50)),
+                        .clip(SaltContours.Pill)
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, SaltContours.Pill),
                 ) {
                     Canvas(
                         modifier = Modifier
@@ -328,8 +327,8 @@ fun CustomPenColorDialog(
                         modifier = Modifier
                             .height(46.dp)
                             .width(84.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
+                            .clip(SaltContours.Chip)
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, SaltContours.Chip),
                     ) {
                         Box(
                             modifier = Modifier
@@ -346,6 +345,7 @@ fun CustomPenColorDialog(
                     }
                     OutlinedTextField(
                         value = hexInput,
+                        shape = SaltContours.Chip,
                         onValueChange = { next ->
                             val sanitized = next.take(9)
                             hexInput = sanitized
@@ -370,7 +370,7 @@ fun CustomPenColorDialog(
                         } else {
                             null
                         },
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = SaltTheme.fonts.mono),
                     )
                 }
 
@@ -406,6 +406,7 @@ fun CustomPenColorDialog(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     TextButton(
+                        shape = SaltContours.Pill,
                         onClick = {
                             onResetDefaults()
                             onDismiss()
@@ -416,14 +417,14 @@ fun CustomPenColorDialog(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = onDismiss,
-                            shape = RoundedCornerShape(50),
+                            shape = SaltContours.Pill,
                         ) {
                             Text(strings.cancel)
                         }
                         Button(
                             onClick = { onApply(currentColor) },
                             enabled = !hexError,
-                            shape = RoundedCornerShape(50),
+                            shape = SaltContours.Pill,
                         ) {
                             Text(strings.applyColor)
                         }
@@ -482,6 +483,9 @@ fun SaltColorSwatchDot(
     val ringColor = MaterialTheme.colorScheme.primary
     val hairlineColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f)
     val softHairlineColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)
+    val luminance = color.luminance()
+    val drawDarkHairline = SaltTheme.colors.isDark && luminance < 0.14f
+    val darkHairlineColor = Color.White.copy(alpha = 0.28f)
 
     Box(
         modifier = modifier
@@ -504,17 +508,17 @@ fun SaltColorSwatchDot(
                     color = color,
                     radius = fillRadius,
                 )
-                if (color.luminance() > 0.80f) {
-                    val hairline = 0.75.dp.toPx()
+                if (drawDarkHairline || luminance > 0.80f) {
+                    val hairline = if (drawDarkHairline) 1.dp.toPx() else 0.75.dp.toPx()
                     drawCircle(
-                        color = hairlineColor,
+                        color = if (drawDarkHairline) darkHairlineColor else hairlineColor,
                         radius = (fillRadius - hairline / 2f).coerceAtLeast(1f),
                         style = Stroke(width = hairline),
                     )
                 }
                 if (showSelectedCenterDot) {
                     drawCircle(
-                        color = if (color.luminance() > 0.65f) {
+                        color = if (luminance > 0.65f) {
                             Color.Black.copy(alpha = 0.72f)
                         } else {
                             Color.White.copy(alpha = 0.92f)
@@ -528,10 +532,10 @@ fun SaltColorSwatchDot(
                     color = color,
                     radius = fillRadius,
                 )
-                if (color.luminance() > 0.78f) {
+                if (drawDarkHairline || luminance > 0.78f) {
                     val hairline = 1.dp.toPx()
                     drawCircle(
-                        color = softHairlineColor,
+                        color = if (drawDarkHairline) darkHairlineColor else softHairlineColor,
                         radius = (fillRadius - hairline / 2f).coerceAtLeast(1f),
                         style = Stroke(width = hairline),
                     )

@@ -83,6 +83,11 @@ private object DryStrokePathCache {
     }
 }
 
+fun resolveAdaptiveInlineStrokeColor(brush: String, themeInkColor: Color): Color {
+    val alpha = if (StrokeGeometry.isHighlighter(brush)) StrokeGeometry.HIGHLIGHTER_ALPHA else 1f
+    return themeInkColor.copy(alpha = alpha)
+}
+
 /**
  * WYSIWYG native-DPI anti-aliased quadratic-Bezier dry-ink renderer.
  * Uses `StrokeGeometry` 1:1 with Android & Desktop wet-ink surfaces so wet->dry handoff
@@ -94,6 +99,7 @@ fun DrawScope.drawWysiwygStrokes(
     viewportMinY: Float,
     viewportMaxX: Float,
     viewportMaxY: Float,
+    overrideColor: Color? = null,
 ) {
     for (stroke in strokes) {
         if (
@@ -104,16 +110,20 @@ fun DrawScope.drawWysiwygStrokes(
         ) {
             continue
         }
-        drawSingleWysiwygStroke(stroke)
+        drawSingleWysiwygStroke(stroke, overrideColor)
     }
 }
 
-private fun DrawScope.drawSingleWysiwygStroke(stroke: RenderStrokeDto) {
+private fun DrawScope.drawSingleWysiwygStroke(stroke: RenderStrokeDto, overrideColor: Color?) {
     val data = stroke.pointsXyp
     val count = data.size / 3
     if (count == 0) return
 
-    val color: Color = StrokeGeometry.composeColor(stroke.brush, stroke.colorArgb)
+    val color: Color = if (overrideColor != null) {
+        resolveAdaptiveInlineStrokeColor(stroke.brush, overrideColor)
+    } else {
+        StrokeGeometry.composeColor(stroke.brush, stroke.colorArgb)
+    }
 
     if (count == 1) {
         val x = data[0]

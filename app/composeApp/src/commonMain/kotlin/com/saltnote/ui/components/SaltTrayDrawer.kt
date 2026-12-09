@@ -3,7 +3,6 @@ package com.saltnote.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,7 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CameraAlt
@@ -32,6 +30,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -58,7 +57,10 @@ import com.saltnote.ui.i18n.LocalSaltStrings
 import com.saltnote.ui.platform.formatUtcTimestamp
 import com.saltnote.ui.platform.loadImageBitmapFromVault
 import com.saltnote.ui.state.SaltAppState
+import com.saltnote.ui.theme.SaltContours
 import com.saltnote.ui.theme.SaltTheme
+import com.saltnote.ui.theme.energyForHaloPreset
+import com.saltnote.ui.theme.saltTabularNums
 
 /**
  * Collapsible right-side Salt Tray (盐池抽屉) for Tablet & Desktop workspaces.
@@ -90,14 +92,20 @@ fun SaltTrayDrawer(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(strings.saltTrayTitle, style = MaterialTheme.typography.titleMedium)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    SaltFacetIcon(Icons.Rounded.Inbox, extColors.energyAmber, containerSize = 28.dp, iconSize = 15.dp)
+                    Text(strings.saltTrayTitle, style = MaterialTheme.typography.titleMedium)
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
                         text = "${unprocessed.size} ${strings.notesCountSuffix}",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodySmall.saltTabularNums(),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     AutoSyncStatusPill(
@@ -138,7 +146,7 @@ fun SaltTrayDrawer(
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(MaterialTheme.shapes.medium)
+                            .clip(SaltContours.Card)
                             .combinedClickable(
                                 onClick = { state.consumeInboxIntoActivePage(item) },
                                 onLongClick = {
@@ -147,9 +155,9 @@ fun SaltTrayDrawer(
                                     }
                                 },
                             ),
-                        shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                        border = BorderStroke(1.dp, extColors.hairlineDivider),
+                        shape = SaltContours.Card,
+                        color = extColors.surfaceSection,
+                        border = BorderStroke(1.dp, extColors.cardBorderSubtle),
                     ) {
                         Column(
                             modifier = Modifier.padding(10.dp),
@@ -160,15 +168,15 @@ fun SaltTrayDrawer(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                val (icon, badgeTint) = when (item.kind) {
-                                    InboxKindDto.PhotoNote -> Icons.Rounded.CameraAlt to MaterialTheme.colorScheme.primary
-                                    InboxKindDto.VoiceMemo -> Icons.Rounded.GraphicEq to extColors.haloGlacier
-                                    else -> Icons.Rounded.EditNote to extColors.haloAmber
+                                val (icon, energy) = when (item.kind) {
+                                    InboxKindDto.PhotoNote -> Icons.Rounded.CameraAlt to extColors.energyCobalt
+                                    InboxKindDto.VoiceMemo -> Icons.Rounded.GraphicEq to extColors.energyEmerald
+                                    else -> Icons.Rounded.EditNote to extColors.energyAmber
                                 }
-                                Icon(icon, null, tint = badgeTint, modifier = Modifier.size(15.dp))
+                                SaltFacetIcon(icon, energy, containerSize = 24.dp, iconSize = 15.dp)
                                 Text(
                                     text = formatUtcTimestamp(item.createdAtUtc).takeLast(5),
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = MaterialTheme.typography.labelSmall.saltTabularNums(),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.weight(1f),
                                 )
@@ -196,7 +204,7 @@ fun SaltTrayDrawer(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(104.dp)
-                                        .clip(RoundedCornerShape(8.dp)),
+                                        .clip(SaltContours.Badge),
                                 )
                             }
 
@@ -213,12 +221,12 @@ fun SaltTrayDrawer(
                                         Icon(
                                             imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                             contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
+                                            tint = extColors.energyEmerald.core,
                                             modifier = Modifier.size(16.dp),
                                         )
                                     }
                                     val secs = (item.audioDurationMs / 1000).coerceAtLeast(1)
-                                    Text("${secs}s", style = MaterialTheme.typography.labelMedium)
+                                    Text("${secs}s", style = MaterialTheme.typography.labelMedium.saltTabularNums())
                                 }
                             }
 
@@ -252,6 +260,7 @@ fun SaltTrayDrawer(
                                         }
                                     },
                                     trailingIcon = { Icon(Icons.AutoMirrored.Rounded.ArrowForward, null, Modifier.size(14.dp)) },
+                                    energy = extColors.energyCobalt,
                                 )
                             }
                             Row(
@@ -261,6 +270,7 @@ fun SaltTrayDrawer(
                                 FilledTonalButton(
                                     onClick = { state.consumeInboxIntoActivePage(item) },
                                     modifier = Modifier.weight(1f),
+                                    shape = SaltContours.Pill,
                                 ) {
                                     Text(strings.insertIntoPage, style = MaterialTheme.typography.labelMedium)
                                 }
@@ -272,7 +282,7 @@ fun SaltTrayDrawer(
                                         Icon(
                                             Icons.Rounded.AutoAwesome,
                                             contentDescription = strings.haloExtractPromptTitle,
-                                            tint = extColors.haloMineral,
+                                            tint = extColors.energyMineral.core,
                                             modifier = Modifier.size(18.dp),
                                         )
                                     }
@@ -288,57 +298,39 @@ fun SaltTrayDrawer(
     haloTargetItem?.let { target ->
         AlertDialog(
             onDismissRequest = { haloTargetItem = null },
+            shape = SaltContours.Dialog,
             title = { Text(strings.haloExtractPromptTitle) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton(
-                        onClick = {
-                            state.triggerInboxDirectHalo(target, "builtin.mineral_ocr")
-                            haloTargetItem = null
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Box(Modifier.size(10.dp).clip(RoundedCornerShape(5.dp)).background(extColors.haloMineral))
-                        Spacer(Modifier.width(8.dp))
-                        Text(strings.calloutMineralTitle)
-                    }
-                    FilledTonalButton(
-                        onClick = {
-                            state.triggerInboxDirectHalo(target, "builtin.glacier_card")
-                            haloTargetItem = null
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Box(Modifier.size(10.dp).clip(RoundedCornerShape(5.dp)).background(extColors.haloGlacier))
-                        Spacer(Modifier.width(8.dp))
-                        Text(strings.calloutGlacierTitle)
-                    }
-                    FilledTonalButton(
-                        onClick = {
-                            state.triggerInboxDirectHalo(target, "builtin.amber_expand")
-                            haloTargetItem = null
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Box(Modifier.size(10.dp).clip(RoundedCornerShape(5.dp)).background(extColors.haloAmber))
-                        Spacer(Modifier.width(8.dp))
-                        Text(strings.calloutAmberTitle)
-                    }
-                    FilledTonalButton(
-                        onClick = {
-                            state.triggerInboxDirectHalo(target, "builtin.emerald_tutor")
-                            haloTargetItem = null
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Box(Modifier.size(10.dp).clip(RoundedCornerShape(5.dp)).background(extColors.haloEmerald))
-                        Spacer(Modifier.width(8.dp))
-                        Text(strings.socraticTutorChip)
+                    val presets = listOf(
+                        "builtin.mineral_ocr" to strings.calloutMineralTitle,
+                        "builtin.glacier_card" to strings.calloutGlacierTitle,
+                        "builtin.amber_expand" to strings.calloutAmberTitle,
+                        "builtin.emerald_tutor" to strings.socraticTutorChip,
+                    )
+                    presets.forEach { (presetId, label) ->
+                        val energy = extColors.energyForHaloPreset(presetId)
+                        FilledTonalButton(
+                            onClick = {
+                                state.triggerInboxDirectHalo(target, presetId)
+                                haloTargetItem = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = SaltContours.Pill,
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = energy.soft,
+                                contentColor = energy.onSoft,
+                            ),
+                        ) {
+                            SaltLuminousOrb(energy.core, energy.luminous, pulsing = false, size = 10.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text(label)
+                        }
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { haloTargetItem = null }) { Text(strings.cancel) }
+                TextButton(onClick = { haloTargetItem = null }, shape = SaltContours.Pill) { Text(strings.cancel) }
             },
         )
     }
