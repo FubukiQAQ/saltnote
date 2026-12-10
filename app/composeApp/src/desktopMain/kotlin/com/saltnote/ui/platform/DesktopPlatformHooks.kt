@@ -440,8 +440,8 @@ actual fun playVaultAudio(
     onCompleted: () -> Unit,
     onError: (String) -> Unit,
 ): PlatformAudioPlaybackHandle? {
-    val file = File(vaultPath, relPath)
-    if (!file.exists()) {
+    val file = resolveSafeVaultFile(vaultPath, relPath)
+    if (file == null || !file.exists()) {
         onError("Audio file not found: $relPath")
         return null
     }
@@ -449,9 +449,10 @@ actual fun playVaultAudio(
         file.extension.equals("aiff", ignoreCase = true)
     ) {
         return runCatching {
-            val stream = AudioSystem.getAudioInputStream(file)
             val clip: Clip = AudioSystem.getClip().apply {
-                open(stream)
+                AudioSystem.getAudioInputStream(file).use { stream ->
+                    open(stream)
+                }
                 addLineListener { ev ->
                     if (ev.type == LineEvent.Type.STOP && microsecondPosition >= microsecondLength - 10_000) {
                         close()
@@ -503,22 +504,25 @@ private fun openWithSystemPlayer(
 }
 
 private fun encodeSkiaWebpScaled(rawBytes: ByteArray, maxLongEdge: Int, quality: Int): ByteArray? = runCatching {
-    val src = SkiaImage.makeFromEncoded(rawBytes)
-    val srcW = src.width.coerceAtLeast(1)
-    val srcH = src.height.coerceAtLeast(1)
-    val longEdge = maxOf(srcW, srcH)
-    val scale = if (longEdge > maxLongEdge) maxLongEdge.toFloat() / longEdge.toFloat() else 1f
-    val dstW = (srcW * scale).roundToInt().coerceAtLeast(1)
-    val dstH = (srcH * scale).roundToInt().coerceAtLeast(1)
-    val surface = SkiaSurface.makeRasterN32Premul(dstW, dstH)
-    val canvas: SkiaCanvas = surface.canvas
-    canvas.drawImageRect(
-        src,
-        SkiaRect.makeWH(srcW.toFloat(), srcH.toFloat()),
-        SkiaRect.makeWH(dstW.toFloat(), dstH.toFloat()),
-    )
-    val snapshot = surface.makeImageSnapshot()
-    snapshot.encodeToData(EncodedImageFormat.WEBP, quality)?.bytes
+    SkiaImage.makeFromEncoded(rawBytes).use { src ->
+        val srcW = src.width.coerceAtLeast(1)
+        val srcH = src.height.coerceAtLeast(1)
+        val longEdge = maxOf(srcW, srcH)
+        val scale = if (longEdge > maxLongEdge) maxLongEdge.toFloat() / longEdge.toFloat() else 1f
+        val dstW = (srcW * scale).roundToInt().coerceAtLeast(1)
+        val dstH = (srcH * scale).roundToInt().coerceAtLeast(1)
+        SkiaSurface.makeRasterN32Premul(dstW, dstH).use { surface ->
+            val canvas: SkiaCanvas = surface.canvas
+            canvas.drawImageRect(
+                src,
+                SkiaRect.makeWH(srcW.toFloat(), srcH.toFloat()),
+                SkiaRect.makeWH(dstW.toFloat(), dstH.toFloat()),
+            )
+            surface.makeImageSnapshot().use { snapshot ->
+                snapshot.encodeToData(EncodedImageFormat.WEBP, quality)?.bytes
+            }
+        }
+    }
 }.getOrNull()
 
 @Composable
@@ -868,8 +872,8 @@ actual fun PlatformInkSurface(
                         if (collected.isNotEmpty()) {
                             currentOnStrokeCompleted(collected)
                         }
-                        activeWetPoints.clear()
                     } finally {
+                        activeWetPoints.clear()
                         currentOnInkingChanged(false)
                     }
                 }

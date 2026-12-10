@@ -118,6 +118,17 @@ class DocumentEditingUtilsTest {
         assertEquals("material-123", opened)
     }
 
+    @Test
+    fun staleOutOfBoundsSelectionIsClampedSafely() {
+        val stale = TextFieldValue("abc", TextRange(10, 20))
+        assertEquals(TextHaloPayload("", false, 3), resolveDocumentTextHaloPayload(stale))
+        assertEquals(TextFieldValue("abc****", TextRange(5)), applyQuickFormat(stale, QuickFormatAction.Bold))
+        assertEquals(
+            TextFieldValue("abc[doc](salt-material://1)", TextRange(27)),
+            applyQuickFormat(stale, QuickFormatAction.InsertSnippet("[doc](salt-material://1)")),
+        )
+    }
+
     private fun type(before: String, inserted: String): TextFieldValue {
         val cursor = before.indexOf('|')
         return edit(before, before.replaceRange(cursor, cursor, inserted))

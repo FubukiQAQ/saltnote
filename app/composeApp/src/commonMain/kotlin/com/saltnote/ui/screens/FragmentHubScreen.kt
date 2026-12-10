@@ -79,6 +79,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.saltnote.bridge.InboxItemViewDto
 import com.saltnote.bridge.InboxKindDto
 import com.saltnote.ui.components.AutoSyncStatusPill
+import com.saltnote.ui.components.LocalSaltCompactBottomBarInset
 import com.saltnote.ui.components.SaltAssistChip
 import com.saltnote.ui.components.SaltEmptyState
 import com.saltnote.ui.components.SaltEnergyProgressBar
@@ -87,11 +88,11 @@ import com.saltnote.ui.components.SaltFacetIcon
 import com.saltnote.ui.components.SaltFilterChip
 import com.saltnote.ui.components.SaltLuminousOrb
 import com.saltnote.ui.components.SaltTonalSection
+import com.saltnote.ui.components.rememberVaultImageBitmap
 import com.saltnote.ui.i18n.LocalSaltStrings
 import com.saltnote.ui.platform.PlatformVoiceRecorderSession
 import com.saltnote.ui.platform.formatUtcTimestamp
 import com.saltnote.ui.platform.hasMicrophonePermission
-import com.saltnote.ui.platform.loadImageBitmapFromVault
 import com.saltnote.ui.platform.requestMicrophonePermission
 import com.saltnote.ui.platform.startVoiceRecording
 import com.saltnote.ui.state.NavTab
@@ -138,13 +139,16 @@ fun FragmentHubScreen(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter,
     ) {
+        val compactBottomInset = LocalSaltCompactBottomBarInset.current
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = if (isWideScreen) 960.dp else 680.dp),
             contentPadding = PaddingValues(
-                horizontal = if (isWideScreen) 24.dp else 16.dp,
-                vertical = if (isWideScreen) 20.dp else 12.dp,
+                start = if (isWideScreen) 24.dp else 16.dp,
+                end = if (isWideScreen) 24.dp else 16.dp,
+                top = if (isWideScreen) 20.dp else 12.dp,
+                bottom = (if (isWideScreen) 20.dp else 12.dp) + if (isWideScreen) 0.dp else compactBottomInset,
             ),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -442,9 +446,12 @@ internal fun InboxTimelineCard(
         else -> extColors.energyAmber
     }
     val thumbPath = item.thumbAssetPath ?: if (item.kind == InboxKindDto.PhotoNote) item.primaryAssetPath else null
-    val thumbBmp = remember(vaultPath, thumbPath) {
-        thumbPath?.let { loadImageBitmapFromVault(vaultPath, it) }
-    }
+    val fallbackPath = if (item.kind == InboxKindDto.PhotoNote) item.primaryAssetPath else null
+    val thumbBmp = rememberVaultImageBitmap(
+        vaultPath = vaultPath,
+        primaryRelPath = thumbPath,
+        fallbackRelPath = fallbackPath,
+    )
 
     SaltEnergySurface(
         modifier = Modifier.fillMaxWidth(),
@@ -942,10 +949,10 @@ fun InboxImageLightboxDialog(
     caption: String?,
     onDismiss: () -> Unit,
 ) {
-    val bmp = remember(vaultPath, relPath) { loadImageBitmapFromVault(vaultPath, relPath) }
-    var scale by remember { mutableStateOf(1f) }
-    var offsetX by remember { mutableStateOf(0f) }
-    var offsetY by remember { mutableStateOf(0f) }
+    val bmp = rememberVaultImageBitmap(vaultPath = vaultPath, primaryRelPath = relPath)
+    var scale by remember(relPath) { mutableStateOf(1f) }
+    var offsetX by remember(relPath) { mutableStateOf(0f) }
+    var offsetY by remember(relPath) { mutableStateOf(0f) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -962,8 +969,13 @@ fun InboxImageLightboxDialog(
                     .pointerInput(relPath) {
                         detectTransformGestures { _, pan, zoom, _ ->
                             scale = (scale * zoom).coerceIn(1f, 5f)
-                            offsetX += pan.x
-                            offsetY += pan.y
+                            if (scale <= 1.02f) {
+                                offsetX = 0f
+                                offsetY = 0f
+                            } else {
+                                offsetX += pan.x
+                                offsetY += pan.y
+                            }
                         }
                     },
             ) {

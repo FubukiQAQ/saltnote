@@ -163,6 +163,7 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         SaltClientRegistry.isMainActivityActive.set(false)
         super.onPause()
+        runCatching { appState?.flushPendingDraftsBlocking() }
         runCatching { appState?.client?.flushDeltas() }
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching { SaltInboxWidget().updateAll(applicationContext) }
@@ -172,6 +173,11 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         if (AndroidPlatformContext.lifecycleOwner === this) {
+            AndroidPlatformContext.lifecycleOwner = null
+            AndroidPlatformContext.imagePickerBridge = null
+            AndroidPlatformContext.cameraPermissionBridge = null
+            AndroidPlatformContext.micPermissionBridge = null
+            AndroidPlatformContext.folderTreePickerBridge = null
             AndroidPlatformContext.materialFilePickerBridge = null
         }
         SaltClientRegistry.isMainActivityActive.set(false)

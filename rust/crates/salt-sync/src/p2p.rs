@@ -227,6 +227,7 @@ pub struct LanP2pNode {
     local_port: u16,
     endpoint: Endpoint,
     mdns: Option<ServiceDaemon>,
+    discovery_enabled: bool,
     peers: Arc<RwLock<HashMap<String, TrackedPeer>>>,
     vault: Arc<VaultStore>,
     pairing_state: Arc<RwLock<PairingChallenge>>,
@@ -335,18 +336,7 @@ impl LanP2pNode {
         });
 
         let mdns = if enable_discovery {
-            start_udp_lan_beacon(
-                dev.device_id.clone(),
-                dev.device_name.clone(),
-                Arc::clone(&local_ipv4),
-                local_port,
-                fingerprint.clone(),
-                Arc::clone(&relay_advertised),
-                Arc::clone(&peers),
-                Arc::clone(&stop_flag),
-            );
-
-            match ServiceDaemon::new() {
+            let mdns_daemon = match ServiceDaemon::new() {
                 Ok(daemon) => {
                     register_mdns_service(
                         &daemon,
@@ -416,7 +406,7 @@ impl LanP2pNode {
                                     }
                                     Ok(ServiceEvent::ServiceRemoved(_, fullname)) => {
                                         peers_ref.write().retain(|id, tracked| {
-                                            let short = &id[..8.min(id.len())];
+                                            let short: String = id.chars().take(8).collect();
                                             let prefix = format!("saltnote-{short}");
                                             tracked.mdns_fullname.as_deref()
                                                 != Some(fullname.as_str())
@@ -437,7 +427,21 @@ impl LanP2pNode {
                     Some(daemon)
                 }
                 Err(_) => None,
-            }
+            };
+
+            start_udp_lan_beacon(
+                dev.device_id.clone(),
+                dev.device_name.clone(),
+                Arc::clone(&local_ipv4),
+                local_port,
+                fingerprint.clone(),
+                Arc::clone(&relay_advertised),
+                Arc::clone(&peers),
+                mdns_daemon.clone(),
+                Arc::clone(&stop_flag),
+            );
+
+            mdns_daemon
         } else {
             None
         };
@@ -452,6 +456,7 @@ impl LanP2pNode {
             local_port,
             endpoint,
             mdns,
+            discovery_enabled: enable_discovery,
             peers,
             vault,
             pairing_state,
@@ -475,6 +480,10 @@ impl LanP2pNode {
 
     pub fn is_relay_advertised(&self) -> bool {
         self.relay_advertised.load(Ordering::Relaxed)
+    }
+
+    pub fn is_discovery_enabled(&self) -> bool {
+        self.discovery_enabled
     }
 
     /// Hot-updates SaltRelay availability across both UDP broadcast beacon and mDNS TXT without restarting QUIC.
@@ -812,8 +821,9 @@ impl LanP2pNode {
         }
         send.finish().map_err(|e| SaltError::Sync(e.to_string()))?;
 
-        read_and_check_v2_magic(&mut recv).await?;
-        let resp: RelayEnrichResponse = read_typed_json(&mut recv, FRAME_RELAY_RESP).await?;
+        read_and_check_v2_magic_with_timeout(&mut recv, 120).await?;
+        let resp: RelayEnrichResponse =
+            read_typed_json_with_timeout(&mut recv, FRAME_RELAY_RESP, 120).await?;
         conn.close(0u32.into(), b"relay_done");
         if !resp.ok {
             return Err(SaltError::Network(
@@ -899,11 +909,18 @@ impl LanP2pNode {
     }
 
     pub fn shutdown(&self) {
-        self.stop_flag.store(true, Ordering::SeqCst);
-        if let Some(d) = &self.mdns {
-            let _ = d.shutdown();
+        if !self.stop_flag.swap(true, Ordering::SeqCst) {
+            if let Some(d) = &self.mdns {
+                let _ = d.shutdown();
+            }
+            self.endpoint.close(0u32.into(), b"shutdown");
         }
-        self.endpoint.close(0u32.into(), b"shutdown");
+    }
+}
+
+impl Drop for LanP2pNode {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 
@@ -927,8 +944,15 @@ async fn write_v2_magic(send: &mut quinn::SendStream) -> SaltResult<()> {
 }
 
 async fn read_and_check_v2_magic(recv: &mut quinn::RecvStream) -> SaltResult<()> {
+    read_and_check_v2_magic_with_timeout(recv, 15).await
+}
+
+async fn read_and_check_v2_magic_with_timeout(
+    recv: &mut quinn::RecvStream,
+    timeout_secs: u64,
+) -> SaltResult<()> {
     let mut magic = [0u8; 5];
-    tokio::time::timeout(Duration::from_secs(15), recv.read_exact(&mut magic))
+    tokio::time::timeout(Duration::from_secs(timeout_secs), recv.read_exact(&mut magic))
         .await
         .map_err(|_| SaltError::Sync("读取对端同步协议头超时".into()))?
         .map_err(|e| SaltError::Sync(e.to_string()))?;
@@ -963,8 +987,15 @@ async fn write_typed_json<T: Serialize>(
 }
 
 async fn read_typed_frame_header(recv: &mut quinn::RecvStream) -> SaltResult<(u8, Vec<u8>)> {
+    read_typed_frame_header_with_timeout(recv, 30).await
+}
+
+async fn read_typed_frame_header_with_timeout(
+    recv: &mut quinn::RecvStream,
+    timeout_secs: u64,
+) -> SaltResult<(u8, Vec<u8>)> {
     let mut hdr = [0u8; 5];
-    tokio::time::timeout(Duration::from_secs(30), recv.read_exact(&mut hdr))
+    tokio::time::timeout(Duration::from_secs(timeout_secs), recv.read_exact(&mut hdr))
         .await
         .map_err(|_| SaltError::Sync("读取对端同步帧头超时".into()))?
         .map_err(|e| SaltError::Sync(e.to_string()))?;
@@ -977,7 +1008,7 @@ async fn read_typed_frame_header(recv: &mut quinn::RecvStream) -> SaltResult<(u8
     }
     let mut buf = vec![0u8; frame_len];
     if frame_len > 0 {
-        tokio::time::timeout(Duration::from_secs(30), recv.read_exact(&mut buf))
+        tokio::time::timeout(Duration::from_secs(timeout_secs), recv.read_exact(&mut buf))
             .await
             .map_err(|_| SaltError::Sync("读取对端同步帧数据超时".into()))?
             .map_err(|e| SaltError::Sync(e.to_string()))?;
@@ -989,7 +1020,15 @@ async fn read_typed_json<T: for<'de> Deserialize<'de>>(
     recv: &mut quinn::RecvStream,
     expected_type: u8,
 ) -> SaltResult<T> {
-    let (frame_type, buf) = read_typed_frame_header(recv).await?;
+    read_typed_json_with_timeout(recv, expected_type, 30).await
+}
+
+async fn read_typed_json_with_timeout<T: for<'de> Deserialize<'de>>(
+    recv: &mut quinn::RecvStream,
+    expected_type: u8,
+    timeout_secs: u64,
+) -> SaltResult<T> {
+    let (frame_type, buf) = read_typed_frame_header_with_timeout(recv, timeout_secs).await?;
     if frame_type == FRAME_ERROR {
         let err = serde_json::from_slice::<WireErrorPayload>(&buf)
             .map(|w| w.message)
@@ -1121,8 +1160,11 @@ async fn recv_sync_batch_v2(
     vault: &VaultStore,
 ) -> SaltResult<(String, u32, u32, RemoteSyncScope)> {
     let batch_hdr: SyncBatchHeader = read_typed_json(recv, FRAME_SYNC_BATCH).await?;
+    if batch_hdr.packet_count > 100_000 || batch_hdr.asset_count > 100_000 {
+        return Err(SaltError::Sync("Incoming sync batch item count exceeds limit".into()));
+    }
 
-    let mut incoming_packets = Vec::with_capacity(batch_hdr.packet_count as usize);
+    let mut incoming_packets = Vec::with_capacity((batch_hdr.packet_count as usize).min(1024));
     for _ in 0..batch_hdr.packet_count {
         let meta: DeltaPacketMeta = read_typed_json(recv, FRAME_PACKET).await?;
         let mut len_buf = [0u8; 4];
@@ -1436,7 +1478,15 @@ async fn handle_incoming_sync_conn(
             )
             .await?;
             send.finish().map_err(|e| SaltError::Sync(e.to_string()))?;
-            let _ = vault.touch_paired_peer_sync(&client_fp, now_utc_ms());
+            let remote_host = match conn.remote_address().ip() {
+                IpAddr::V4(v4) if !v4.is_loopback() && !v4.is_unspecified() => Some(v4.to_string()),
+                _ => None,
+            };
+            let _ = vault.touch_paired_peer_sync_with_host(
+                &client_fp,
+                now_utc_ms(),
+                remote_host.as_deref(),
+            );
 
             let _ = tokio::time::timeout(Duration::from_secs(10), conn.closed()).await;
             Ok(())
@@ -1464,7 +1514,7 @@ fn register_mdns_service(
     fingerprint: &str,
     relay_available: bool,
 ) {
-    let short = &device_id[..8.min(device_id.len())];
+    let short: String = device_id.chars().take(8).collect();
     let instance_name = format!("saltnote-{short}");
     let host_name = format!("{instance_name}.local.");
     let local_ip = local_ipv4.to_string();
@@ -1499,6 +1549,7 @@ fn start_udp_lan_beacon(
     fingerprint: String,
     relay_advertised: Arc<AtomicBool>,
     peers: Arc<RwLock<HashMap<String, TrackedPeer>>>,
+    mdns: Option<ServiceDaemon>,
     stop: Arc<AtomicBool>,
 ) {
     // Listener thread on UDP 47822 (SO_REUSEADDR)
@@ -1567,11 +1618,29 @@ fn start_udp_lan_beacon(
         let mut tick_count: u64 = 0;
 
         while !broadcast_stop.load(Ordering::Relaxed) {
-            if tick_count > 0 && tick_count % 5 == 0 {
+            if tick_count > 0 && tick_count.is_multiple_of(5) {
                 let detected = detect_primary_lan_ipv4();
-                let mut cur = local_ipv4.write();
-                if *cur != detected {
-                    *cur = detected;
+                let changed = {
+                    let mut cur = local_ipv4.write();
+                    if *cur != detected {
+                        *cur = detected;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if changed {
+                    if let Some(daemon) = &mdns {
+                        register_mdns_service(
+                            daemon,
+                            &device_id,
+                            &device_name,
+                            detected,
+                            quic_port,
+                            &fingerprint,
+                            relay_advertised.load(Ordering::Relaxed),
+                        );
+                    }
                 }
             }
             tick_count += 1;

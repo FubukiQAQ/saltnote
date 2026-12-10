@@ -6,11 +6,16 @@ import androidx.compose.ui.text.input.TextFieldValue
 data class TextHaloPayload(val selectedText: String, val hasExplicitSelection: Boolean, val anchorOffset: Int)
 
 fun resolveDocumentTextHaloPayload(value: TextFieldValue): TextHaloPayload {
-    if (!value.selection.collapsed) {
-        val selected = value.text.substring(value.selection.min, value.selection.max)
-        if (selected.isNotBlank()) return TextHaloPayload(selected, true, value.selection.min)
+    val len = value.text.length
+    val safeStart = value.selection.start.coerceIn(0, len)
+    val safeEnd = value.selection.end.coerceIn(0, len)
+    val safeMin = minOf(safeStart, safeEnd)
+    val safeMax = maxOf(safeStart, safeEnd)
+    if (safeMin < safeMax) {
+        val selected = value.text.substring(safeMin, safeMax)
+        if (selected.isNotBlank()) return TextHaloPayload(selected, true, safeMin)
     }
-    return TextHaloPayload("", false, value.selection.start.coerceIn(0, value.text.length))
+    return TextHaloPayload("", false, safeStart)
 }
 
 sealed interface QuickFormatAction {
@@ -46,8 +51,9 @@ private fun TextFieldValue.insertAtSelection(
     block: Boolean,
     replaceSelection: Boolean,
 ): TextFieldValue {
-    val start = selection.min
-    val end = if (replaceSelection) selection.max else start
+    val len = text.length
+    val start = selection.min.coerceIn(0, len)
+    val end = if (replaceSelection) selection.max.coerceIn(start, len) else start
     val inserted = if (block && start > 0 && text[start - 1] != '\n' && !snippet.startsWith('\n')) {
         "\n$snippet"
     } else {
@@ -61,10 +67,15 @@ private fun TextFieldValue.insertAtSelection(
 }
 
 private fun TextFieldValue.wrapSelection(left: String, right: String): TextFieldValue {
-    val inner = text.substring(selection.min, selection.max)
+    val len = text.length
+    val safeStart = selection.start.coerceIn(0, len)
+    val safeEnd = selection.end.coerceIn(0, len)
+    val safeMin = minOf(safeStart, safeEnd)
+    val safeMax = maxOf(safeStart, safeEnd)
+    val inner = text.substring(safeMin, safeMax)
     return copy(
-        text = text.replaceRange(selection.min, selection.max, left + inner + right),
-        selection = TextRange(selection.start + left.length, selection.end + left.length),
+        text = text.replaceRange(safeMin, safeMax, left + inner + right),
+        selection = TextRange(safeStart + left.length, safeEnd + left.length),
         composition = null,
     )
 }

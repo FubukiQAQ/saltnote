@@ -59,6 +59,7 @@ import com.saltnote.bridge.LanPeerInfoDto
 import com.saltnote.bridge.WebDavConfigDto
 import com.saltnote.ui.components.AutoSyncStatusPill
 import com.saltnote.ui.components.LanPairingCodec
+import com.saltnote.ui.components.LocalSaltCompactBottomBarInset
 import com.saltnote.ui.components.SaltEnergyProgressBar
 import com.saltnote.ui.components.SaltEnergySurface
 import com.saltnote.ui.components.SaltFacetIcon
@@ -102,12 +103,18 @@ fun SyncScreen(state: SaltAppState) {
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter,
     ) {
+        val compactBottomInset = LocalSaltCompactBottomBarInset.current
         Column(
             modifier = Modifier
                 .widthIn(max = 860.dp)
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 20.dp),
+                .padding(
+                    start = 24.dp,
+                    end = 24.dp,
+                    top = 20.dp,
+                    bottom = 20.dp + compactBottomInset,
+                ),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Row(
@@ -585,7 +592,7 @@ fun SyncScreen(state: SaltAppState) {
                                 shape = SaltContours.Pill,
                                 onClick = {
                                     val p = manualPort.toIntOrNull()
-                                    if (p != null && manualHost.isNotBlank() && manualFp.isNotBlank()) {
+                                    if (p != null && p in 1..65535 && manualHost.isNotBlank() && manualFp.isNotBlank()) {
                                         if (manualPin.isNotBlank()) {
                                             state.pairWithLanPeer(manualHost.trim(), p, manualFp.trim(), manualPin.trim())
                                         } else {
@@ -690,10 +697,13 @@ fun SyncScreen(state: SaltAppState) {
                 }
 
                 state.lastSyncReport?.let { r ->
+                    val hasErrors = r.errors.isNotEmpty()
+                    val reportEnergy = if (hasErrors) extColors.energyCoral else extColors.energyEmerald
                     Surface(
-                        color = extColors.energyEmerald.soft,
-                        contentColor = extColors.energyEmerald.onSoft,
+                        color = reportEnergy.soft,
+                        contentColor = reportEnergy.onSoft,
                         shape = SaltContours.Chip,
+                        border = BorderStroke(1.dp, reportEnergy.border),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
@@ -710,6 +720,15 @@ fun SyncScreen(state: SaltAppState) {
                                     style = MaterialTheme.typography.labelMedium.saltTabularNums(),
                                     color = MaterialTheme.colorScheme.tertiary,
                                 )
+                            }
+                            if (hasErrors) {
+                                r.errors.take(3).forEach { errMsg ->
+                                    Text(
+                                        text = "${strings.syncFailedPrefix}$errMsg",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = extColors.energyCoral.onSoft,
+                                    )
+                                }
                             }
                         }
                     }

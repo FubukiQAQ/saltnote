@@ -3,8 +3,8 @@ use opendal::{services, ErrorKind, Operator};
 use salt_crdt::VaultStore;
 use salt_router::SecretResolver;
 use salt_types::{
-    redact_sensitive_text, sha256_hex, validate_router_config_no_plaintext_keys, DeviceManifest,
-    SaltError, SaltResult, SyncNetworkPolicy, SyncReport, WebDavConfig,
+    new_ulid, redact_sensitive_text, sha256_hex, validate_router_config_no_plaintext_keys,
+    DeviceManifest, SaltError, SaltResult, SyncNetworkPolicy, SyncReport, WebDavConfig,
 };
 use std::collections::HashMap;
 use std::fs;
@@ -57,7 +57,8 @@ impl WebDavSyncClient {
 
         let reqwest_client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(60))
+            .read_timeout(Duration::from_secs(60))
+            .timeout(Duration::from_secs(600))
             .build()
             .map_err(|e| SaltError::Network(redact_sensitive_text(&e.to_string())))?;
 
@@ -107,7 +108,8 @@ impl WebDavSyncClient {
         let dev_state = vault.device_state();
         let my_dev_id = dev_state.device_id.clone();
 
-        // Ensure remote directory hierarchy exists
+        // Ensure remote directory hierarchy exists; abort early on connection/auth failure
+        // instead of burning full retry backoff on every remaining directory.
         for dir in [
             ".saltnote/",
             ".saltnote/config/",
@@ -117,7 +119,11 @@ impl WebDavSyncClient {
             &format!(".saltnote/sync/deltas/{my_dev_id}/"),
             "assets/",
         ] {
-            let _ = self.retry_op(&mut report, || self.op.create_dir(dir)).await;
+            if let Err(err) = self.retry_op_raw(&mut report, || self.op.create_dir(dir)).await {
+                if !is_ignorable_mkdir_error(&err) {
+                    return Err(SaltError::Sync(redact_sensitive_text(&err.to_string())));
+                }
+            }
         }
 
         let priority_map: HashMap<String, bool> = vault
@@ -198,10 +204,19 @@ impl WebDavSyncClient {
         }
 
         // 5. Poll remote manifests and download missing peer `.delta` files in order
-        let manifest_entries = self
-            .retry_op(&mut report, || self.op.list(".saltnote/sync/manifests/"))
+        let manifest_entries = match self
+            .retry_op_raw(&mut report, || self.op.list(".saltnote/sync/manifests/"))
             .await
-            .unwrap_or_default();
+        {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == ErrorKind::NotFound => Vec::new(),
+            Err(err) => {
+                report
+                    .errors
+                    .push(redact_sensitive_text(&err.to_string()));
+                Vec::new()
+            }
+        };
 
         for item in manifest_entries {
             let path = item.path().to_string();
@@ -221,6 +236,13 @@ impl WebDavSyncClient {
             if peer_manifest.device_id == my_dev_id {
                 continue;
             }
+            if !is_safe_remote_segment(&peer_manifest.device_id) {
+                report.errors.push(format!(
+                    "Ignored manifest with unsafe device_id: {}",
+                    redact_sensitive_text(&peer_manifest.device_id)
+                ));
+                continue;
+            }
 
             let current_watermark = vault
                 .device_state()
@@ -237,6 +259,13 @@ impl WebDavSyncClient {
             missing.sort_by_key(|d| d.seq);
 
             for delta in missing {
+                if !is_safe_remote_segment(&delta.filename) {
+                    report.errors.push(format!(
+                        "Skipped unsafe remote delta filename: {}",
+                        redact_sensitive_text(&delta.filename)
+                    ));
+                    continue;
+                }
                 let remote_delta = format!(
                     ".saltnote/sync/deltas/{}/{}",
                     peer_manifest.device_id, delta.filename
@@ -274,9 +303,17 @@ impl WebDavSyncClient {
                     }
                 }
             }
-            if let Ok(buf) = self.retry_op(&mut report, || self.op.read(&rel_asset)).await {
-                let _ = vault.store_asset_bytes(&rel_asset, &buf.to_vec());
-                report.downloaded_assets += 1;
+            match self.retry_op_raw(&mut report, || self.op.read(&rel_asset)).await {
+                Ok(buf) => match vault.store_asset_bytes(&rel_asset, &buf.to_vec()) {
+                    Ok(_) => report.downloaded_assets += 1,
+                    Err(e) => report.errors.push(e.to_string()),
+                },
+                Err(err) if err.kind() == ErrorKind::NotFound => {
+                    // Asset may still be deferred on a metered peer; retry on next sync.
+                }
+                Err(err) => {
+                    report.errors.push(redact_sensitive_text(&err.to_string()));
+                }
             }
         }
 
@@ -291,7 +328,12 @@ impl WebDavSyncClient {
         bytes: Vec<u8>,
         report: &mut SyncReport,
     ) -> SaltResult<()> {
-        let tmp_path = format!("{final_path}.tmp");
+        let nonce = new_ulid();
+        let tmp_path = if let Some(stem) = final_path.strip_suffix(".delta") {
+            format!("{stem}.{nonce}.delta.tmp")
+        } else {
+            format!("{final_path}.{nonce}.tmp")
+        };
         let put_res = self
             .retry_op(report, || {
                 let data = bytes.clone();
@@ -315,13 +357,23 @@ impl WebDavSyncClient {
         Ok(())
     }
 
-    async fn retry_op<F, Fut, T>(&self, report: &mut SyncReport, mut f: F) -> SaltResult<T>
+    async fn retry_op<F, Fut, T>(&self, report: &mut SyncReport, f: F) -> SaltResult<T>
     where
         F: FnMut() -> Fut,
         Fut: std::future::Future<Output = opendal::Result<T>>,
     {
-        let max_attempts = self.backoff.delays_ms.len() + 1;
-        for attempt in 0..max_attempts {
+        self.retry_op_raw(report, f)
+            .await
+            .map_err(|err| SaltError::Sync(redact_sensitive_text(&err.to_string())))
+    }
+
+    async fn retry_op_raw<F, Fut, T>(&self, report: &mut SyncReport, mut f: F) -> opendal::Result<T>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = opendal::Result<T>>,
+    {
+        let mut attempt = 0usize;
+        loop {
             match f().await {
                 Ok(val) => return Ok(val),
                 Err(err) => {
@@ -343,16 +395,37 @@ impl WebDavSyncClient {
                     if is_429 {
                         report.retried_429_count += 1;
                     }
-                    if !is_transient || attempt + 1 >= max_attempts {
-                        return Err(SaltError::Sync(redact_sensitive_text(&msg)));
+                    let Some(&delay_ms) = self.backoff.delays_ms.get(attempt) else {
+                        return Err(err);
+                    };
+                    if !is_transient {
+                        return Err(err);
                     }
-                    let delay_ms = self.backoff.delays_ms[attempt];
+                    attempt += 1;
                     tokio::time::sleep(Duration::from_millis(delay_ms)).await;
                 }
             }
         }
-        Err(SaltError::Sync("Retry budget exhausted".into()))
     }
+}
+
+fn is_ignorable_mkdir_error(err: &opendal::Error) -> bool {
+    if matches!(err.kind(), ErrorKind::AlreadyExists | ErrorKind::Unsupported) {
+        return true;
+    }
+    let msg = err.to_string();
+    msg.contains("405") || msg.contains("Method Not Allowed")
+}
+
+fn is_safe_remote_segment(segment: &str) -> bool {
+    let trimmed = segment.trim();
+    !trimmed.is_empty()
+        && trimmed != "."
+        && trimmed != ".."
+        && !trimmed.contains('/')
+        && !trimmed.contains('\\')
+        && !trimmed.contains(':')
+        && !trimmed.chars().any(|c| c.is_control())
 }
 
 fn collect_relative_files(dir: &Path, prefix: &str) -> SaltResult<Vec<String>> {
@@ -733,7 +806,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "known issue: permission errors while listing remote manifests yield a clean report"]
     async fn review_regression_webdav_reports_a_blocked_manifest_listing_and_can_retry() {
         let server = ChaosWebDavServer::start(false).await;
         let base = std::env::temp_dir().join(format!("saltnote_dav_listing_{}", new_ulid()));

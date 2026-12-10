@@ -370,7 +370,7 @@ impl VaultStore {
         if migrated {
             let json =
                 serde_json::to_vec_pretty(&presets).map_err(|e| SaltError::Io(e.to_string()))?;
-            atomic_write(&self.paths.halo_presets_path(), &json)?;
+            atomic_write_with_fallback(&self.paths.halo_presets_path(), &json)?;
         }
         Ok(presets)
     }
@@ -499,15 +499,35 @@ impl VaultStore {
     }
 
     pub fn touch_paired_peer_sync(&self, cert_fingerprint: &str, sync_utc_ms: i64) -> SaltResult<()> {
+        self.touch_paired_peer_sync_with_host(cert_fingerprint, sync_utc_ms, None)
+    }
+
+    pub fn touch_paired_peer_sync_with_host(
+        &self,
+        cert_fingerprint: &str,
+        sync_utc_ms: i64,
+        remote_host: Option<&str>,
+    ) -> SaltResult<()> {
         let fp = cert_fingerprint.trim().to_ascii_lowercase();
         if fp.is_empty() {
             return Ok(());
         }
+        let clean_host = remote_host.map(str::trim).filter(|s| !s.is_empty());
         let _guard = self.paired_peers_lock.lock();
         let mut peers = self.load_paired_peers_unlocked();
         if let Some(p) = peers.iter_mut().find(|p| p.cert_fingerprint.eq_ignore_ascii_case(&fp)) {
+            let mut changed = false;
             if sync_utc_ms > p.last_sync_utc {
                 p.last_sync_utc = sync_utc_ms;
+                changed = true;
+            }
+            if let Some(host) = clean_host {
+                if p.last_host != host {
+                    p.last_host = host.to_string();
+                    changed = true;
+                }
+            }
+            if changed {
                 self.save_paired_peers_unlocked(&peers)?;
             }
         }
@@ -2512,7 +2532,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         }
         let json =
             serde_json::to_vec_pretty(&bindings).map_err(|e| SaltError::Io(e.to_string()))?;
-        atomic_write(&self.paths.material_links_path(), &json)
+        atomic_write_with_fallback(&self.paths.material_links_path(), &json)
     }
 
     fn new_page_material(
@@ -2922,7 +2942,27 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
                 created.push(entry);
             }
         }
+        self.try_compact_wal_if_clean();
         Ok(created)
+    }
+
+    fn try_compact_wal_if_clean(&self) {
+        let _flush_guard = self.flush_lock.lock();
+        let pages = self.pages.read();
+        let root = self.root_doc.read();
+        if root.dirty_since_export || pages.values().any(|e| e.dirty_since_export) {
+            return;
+        }
+        let _wal_guard = self.wal_lock.lock();
+        let wal_path = self.paths.wal_path();
+        if let Ok(meta) = fs::metadata(&wal_path) {
+            if meta.len() > 0 {
+                if let Ok(file) = OpenOptions::new().write(true).open(&wal_path) {
+                    let _ = file.set_len(0);
+                    let _ = file.sync_data();
+                }
+            }
+        }
     }
 
     pub fn flush_page_delta(&self, page_id: &str) -> SaltResult<Option<DeltaEntry>> {
@@ -3023,11 +3063,13 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
 
         if is_root {
             let mut root = self.root_doc.write();
+            let still_dirty = root.doc.oplog_vv() != new_vv;
             root.exported_vv = new_vv;
-            root.dirty_since_export = false;
+            root.dirty_since_export = still_dirty;
         } else if let Some(entry) = self.pages.write().get_mut(page_id) {
+            let still_dirty = entry.doc.oplog_vv() != new_vv;
             entry.exported_vv = new_vv;
-            entry.dirty_since_export = false;
+            entry.dirty_since_export = still_dirty;
         }
 
         Ok(Some(delta_entry))
@@ -3209,6 +3251,10 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
     pub fn import_delta_packet_bytes(&self, payload: &[u8]) -> SaltResult<String> {
         let packet: DeltaPacket = serde_json::from_slice(payload)
             .map_err(|e| SaltError::Sync(format!("Corrupt delta packet: {e}")))?;
+        validate_safe_path_segment(&packet.device_id, "device_id")?;
+        if packet.page_id != VAULT_ROOT_DOC_ID {
+            validate_safe_path_segment(&packet.page_id, "page_id")?;
+        }
 
         if packet.page_id == VAULT_ROOT_DOC_ID {
             {
@@ -3320,6 +3366,32 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
     /// Exports all `.md` files and `assets/` into a standalone standard Markdown backup folder.
     pub fn export_markdown_backup(&self, target_dir: impl AsRef<Path>) -> SaltResult<u32> {
         let target = target_dir.as_ref();
+        if let Ok(vault_canon) = fs::canonicalize(&self.paths.root) {
+            let target_check = fs::canonicalize(target).or_else(|_| {
+                let mut cur = target;
+                while let Some(parent) = cur.parent() {
+                    if let Ok(parent_canon) = fs::canonicalize(parent) {
+                        if let Ok(rel) = target.strip_prefix(parent) {
+                            return Ok(parent_canon.join(rel));
+                        }
+                        return Ok(parent_canon);
+                    }
+                    cur = parent;
+                }
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "unresolvable target",
+                ))
+            });
+            if let Ok(target_canon) = target_check {
+                if target_canon == vault_canon || target_canon.starts_with(&vault_canon) {
+                    return Err(SaltError::InvalidInput(
+                        "Backup target directory cannot be inside the active vault directory"
+                            .into(),
+                    ));
+                }
+            }
+        }
         let target_pages = target.join("pages");
         let target_assets = target.join("assets");
         fs::create_dir_all(&target_pages).map_err(|e| SaltError::Io(e.to_string()))?;
@@ -4501,6 +4573,23 @@ impl CanonicalPageState {
     }
 }
 
+fn validate_safe_path_segment(segment: &str, field_name: &str) -> SaltResult<()> {
+    let trimmed = segment.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains(':')
+        || trimmed.chars().any(|c| c.is_control())
+    {
+        return Err(SaltError::InvalidInput(format!(
+            "Invalid {field_name} path segment"
+        )));
+    }
+    Ok(())
+}
+
 fn format_markdown_filename(meta: &PageMeta) -> String {
     let dt = Utc
         .timestamp_millis_opt(meta.created_at_utc)
@@ -4510,19 +4599,32 @@ fn format_markdown_filename(meta: &PageMeta) -> String {
     let safe_title: String = meta
         .title
         .chars()
+        .filter(|c| !c.is_control())
         .map(|c| match c {
             '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
             _ => c,
         })
+        .take(64)
         .collect();
-    let trimmed = safe_title.trim();
-    let base = if trimmed.is_empty() {
-        meta.page_id.as_str()
+    let trimmed = safe_title.trim().trim_matches('.');
+    // Use trailing characters of page_id (the random ULID entropy suffix rather than the
+    // leading timestamp prefix which collides for ~4.37 minutes) with safe ASCII filtering.
+    let id_chars: Vec<char> = meta
+        .page_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    let suffix_start = id_chars.len().saturating_sub(8);
+    let short_id: String = if id_chars.is_empty() {
+        sha256_hex(meta.page_id.as_bytes()).chars().take(8).collect()
     } else {
-        trimmed
+        id_chars[suffix_start..].iter().collect()
     };
-    let short_id = &meta.page_id[..meta.page_id.len().min(6)];
-    format!("{date_prefix}_{base}_{short_id}.md")
+    if trimmed.is_empty() {
+        format!("{date_prefix}_{short_id}.md")
+    } else {
+        format!("{date_prefix}_{trimmed}_{short_id}.md")
+    }
 }
 
 fn render_markdown_with_frontmatter(meta: &PageMeta, body: &str) -> String {
@@ -4613,15 +4715,6 @@ fn write_atomic_temp(path: &Path, bytes: &[u8]) -> SaltResult<PathBuf> {
     Ok(unique_tmp)
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) -> SaltResult<()> {
-    let unique_tmp = write_atomic_temp(path, bytes)?;
-    if let Err(e) = fs::rename(&unique_tmp, path) {
-        let _ = fs::remove_file(&unique_tmp);
-        return Err(SaltError::Io(e.to_string()));
-    }
-    Ok(())
-}
-
 fn atomic_write_with_fallback(path: &Path, bytes: &[u8]) -> SaltResult<()> {
     let unique_tmp = write_atomic_temp(path, bytes)?;
     if fs::rename(&unique_tmp, path).is_err() {
@@ -4672,6 +4765,10 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> SaltResult<()> {
     fs::create_dir_all(dst).map_err(|e| SaltError::Io(e.to_string()))?;
     for entry in fs::read_dir(src).map_err(|e| SaltError::Io(e.to_string()))? {
         let entry = entry.map_err(|e| SaltError::Io(e.to_string()))?;
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.ends_with(".tmp") {
+            continue;
+        }
         let ty = entry.file_type().map_err(|e| SaltError::Io(e.to_string()))?;
         let dst_path = dst.join(entry.file_name());
         if ty.is_dir() {
@@ -6074,6 +6171,90 @@ mod tests {
         assert_eq!(prefs_cards.recent_cards[0].card_id, "c1");
         assert_eq!(prefs_cards.pen_palette_argb[0], 0xFFFF6B6B);
 
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn duplicate_titles_created_back_to_back_get_distinct_markdown_files_and_export() {
+        let base = std::env::temp_dir().join(format!("saltnote_md_collision_{}", new_ulid()));
+        let backup = std::env::temp_dir().join(format!("saltnote_md_backup_{}", new_ulid()));
+        let store = VaultStore::open(&base, Some("MdNode".into())).unwrap();
+
+        let p1 = store
+            .create_page("Untitled Note", PageMode::Study, false, vec![], "Body One")
+            .unwrap();
+        let p2 = store
+            .create_page("Untitled Note", PageMode::Study, false, vec![], "Body Two")
+            .unwrap();
+        let f1 = format_markdown_filename(&p1);
+        let f2 = format_markdown_filename(&p2);
+        assert_ne!(f1, f2, "Two pages created in the same minute must not share one .md path");
+        assert!(base.join("pages").join(&f1).is_file());
+        assert!(base.join("pages").join(&f2).is_file());
+
+        // Backup inside active vault must be rejected to prevent infinite recursion
+        assert!(store.export_markdown_backup(base.join("nested_backup")).is_err());
+        assert!(store.export_markdown_backup(&base).is_err());
+
+        let count = store.export_markdown_backup(&backup).unwrap();
+        assert_eq!(count, 2);
+        assert!(backup.join("pages").join(&f1).is_file());
+        assert!(backup.join("pages").join(&f2).is_file());
+
+        let _ = fs::remove_dir_all(&base);
+        let _ = fs::remove_dir_all(&backup);
+    }
+
+    #[test]
+    fn wal_is_compacted_after_clean_full_flush_and_reopens_intact() {
+        let base = std::env::temp_dir().join(format!("saltnote_wal_compact_{}", new_ulid()));
+        let store = VaultStore::open(&base, Some("WalNode".into())).unwrap();
+        let p = store
+            .create_page("WAL Test", PageMode::Study, false, vec![], "Initial body")
+            .unwrap();
+        store.update_page_body(&p.page_id, "Updated body").unwrap();
+        assert!(fs::metadata(store.paths().wal_path()).unwrap().len() > 0);
+
+        let flushed = store.flush_all_dirty_deltas().unwrap();
+        assert!(!flushed.is_empty());
+        assert_eq!(
+            fs::metadata(store.paths().wal_path()).unwrap().len(),
+            0,
+            "Clean full flush should truncate wal.bin"
+        );
+        drop(store);
+
+        let reopened = VaultStore::open(&base, Some("WalNode".into())).unwrap();
+        assert_eq!(
+            reopened.get_page_snapshot(&p.page_id).unwrap().body_markdown,
+            "Updated body"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn import_delta_rejects_path_traversal_device_or_page_ids() {
+        let base = std::env::temp_dir().join(format!("saltnote_delta_sec_{}", new_ulid()));
+        let store = VaultStore::open(&base, Some("SecNode".into())).unwrap();
+        let bad_packet = DeltaPacket {
+            page_id: "valid_page".into(),
+            device_id: "../escape".into(),
+            seq: 1,
+            created_at_utc: 1,
+            loro_bytes: vec![],
+        };
+        let payload = serde_json::to_vec(&bad_packet).unwrap();
+        assert!(store.import_delta_packet_bytes(&payload).is_err());
+
+        let bad_page = DeltaPacket {
+            page_id: "../escape_page".into(),
+            device_id: "dev_ok".into(),
+            seq: 1,
+            created_at_utc: 1,
+            loro_bytes: vec![],
+        };
+        let payload2 = serde_json::to_vec(&bad_page).unwrap();
+        assert!(store.import_delta_packet_bytes(&payload2).is_err());
         let _ = fs::remove_dir_all(&base);
     }
 }

@@ -828,8 +828,8 @@ actual fun playVaultAudio(
     onCompleted: () -> Unit,
     onError: (String) -> Unit,
 ): PlatformAudioPlaybackHandle? {
-    val file = File(vaultPath, relPath)
-    if (!file.exists()) {
+    val file = resolveSafeVaultFile(vaultPath, relPath)
+    if (file == null || !file.exists()) {
         onError("Audio file not found: $relPath")
         return null
     }
@@ -1512,8 +1512,8 @@ private class SaltWetInkSurfaceView(context: Context) : SurfaceView(context), Su
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
-        cancelPendingClear()
         surfaceReady = false
+        abortActiveStroke()
     }
 
     override fun onHoverEvent(event: MotionEvent): Boolean {
@@ -1584,10 +1584,15 @@ private class SaltWetInkSurfaceView(context: Context) : SurfaceView(context), Su
                 if (event.pointerCount >= 2) {
                     handleTwoFingerPanZoom(event)
                 } else {
+                    if (multiTouching) {
+                        multiTouching = false
+                        singleFingerPanning = false
+                    }
                     handleSingleFingerPan(event)
                 }
                 if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                     multiTouching = false
+                    singleFingerPanning = false
                     parent?.requestDisallowInterceptTouchEvent(false)
                 }
                 return true
@@ -1646,7 +1651,10 @@ private class SaltWetInkSurfaceView(context: Context) : SurfaceView(context), Su
         return true
     }
 
+    private var singleFingerPanning = false
+
     private fun handleTwoFingerPanZoom(event: MotionEvent) {
+        singleFingerPanning = false
         val midX = (event.getX(0) + event.getX(1)) * 0.5f
         val midY = (event.getY(0) + event.getY(1)) * 0.5f
         val span = hypot(
@@ -1674,15 +1682,25 @@ private class SaltWetInkSurfaceView(context: Context) : SurfaceView(context), Su
     private fun handleSingleFingerPan(event: MotionEvent) {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                singleFingerPanning = true
                 lastMidX = event.x
                 lastMidY = event.y
             }
             MotionEvent.ACTION_MOVE -> {
+                if (!singleFingerPanning) {
+                    singleFingerPanning = true
+                    lastMidX = event.x
+                    lastMidY = event.y
+                    return
+                }
                 val dx = event.x - lastMidX
                 val dy = event.y - lastMidY
                 lastMidX = event.x
                 lastMidY = event.y
                 onPanZoom?.invoke(dx, dy, 1f, event.x, event.y)
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                singleFingerPanning = false
             }
         }
     }

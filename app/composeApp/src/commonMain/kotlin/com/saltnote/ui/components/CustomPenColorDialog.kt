@@ -231,16 +231,20 @@ fun CustomPenColorDialog(
                             .fillMaxSize()
                             .pointerInput(hue) {
                                 detectTapGestures { pos ->
-                                    val s = (pos.x / size.width.toFloat()).coerceIn(0f, 1f)
-                                    val v = 1f - (pos.y / size.height.toFloat()).coerceIn(0f, 1f)
+                                    val w = size.width.toFloat().coerceAtLeast(1f)
+                                    val h = size.height.toFloat().coerceAtLeast(1f)
+                                    val s = (pos.x / w).coerceIn(0f, 1f)
+                                    val v = 1f - (pos.y / h).coerceIn(0f, 1f)
                                     applyPickedHsv(hue, s, v)
                                 }
                             }
                             .pointerInput(hue) {
                                 detectDragGestures { change, _ ->
                                     change.consume()
-                                    val s = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
-                                    val v = 1f - (change.position.y / size.height.toFloat()).coerceIn(0f, 1f)
+                                    val w = size.width.toFloat().coerceAtLeast(1f)
+                                    val h = size.height.toFloat().coerceAtLeast(1f)
+                                    val s = (change.position.x / w).coerceIn(0f, 1f)
+                                    val v = 1f - (change.position.y / h).coerceIn(0f, 1f)
                                     applyPickedHsv(hue, s, v)
                                 }
                             },
@@ -286,14 +290,16 @@ fun CustomPenColorDialog(
                             .fillMaxSize()
                             .pointerInput(saturation, value) {
                                 detectTapGestures { pos ->
-                                    val nextHue = ((pos.x / size.width.toFloat()).coerceIn(0f, 1f)) * 360f
+                                    val w = size.width.toFloat().coerceAtLeast(1f)
+                                    val nextHue = ((pos.x / w).coerceIn(0f, 1f)) * 360f
                                     applyPickedHsv(nextHue, saturation, value)
                                 }
                             }
                             .pointerInput(saturation, value) {
                                 detectDragGestures { change, _ ->
                                     change.consume()
-                                    val nextHue = ((change.position.x / size.width.toFloat()).coerceIn(0f, 1f)) * 360f
+                                    val w = size.width.toFloat().coerceAtLeast(1f)
+                                    val nextHue = ((change.position.x / w).coerceIn(0f, 1f)) * 360f
                                     applyPickedHsv(nextHue, saturation, value)
                                 }
                             },

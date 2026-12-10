@@ -54,13 +54,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
@@ -87,19 +85,17 @@ import com.saltnote.ui.components.SaltRichInlineText
 import com.saltnote.ui.components.SaltSectionHeader
 import com.saltnote.ui.components.SaltSpectrumAccentBar
 import com.saltnote.ui.components.SaltTonalSection
+import com.saltnote.ui.components.rememberVaultImageBitmap
 import com.saltnote.ui.i18n.LocalSaltStrings
 import com.saltnote.ui.platform.currentHourOfDay
 import com.saltnote.ui.platform.formatUtcTimestamp
 import com.saltnote.ui.platform.isDesktopPlatform
-import com.saltnote.ui.platform.loadImageBitmapFromVault
 import com.saltnote.ui.state.NavTab
 import com.saltnote.ui.state.SaltAppState
 import com.saltnote.ui.theme.SaltContours
 import com.saltnote.ui.theme.SaltEnergyPair
 import com.saltnote.ui.theme.SaltTheme
 import com.saltnote.ui.theme.saltTabularNums
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -900,7 +896,6 @@ private fun NewInboxDashboardSection(
                     HomeInboxFlatRow(
                         item = item,
                         vaultPath = state.client.vaultPath,
-                        syncVersion = state.syncUiVersion,
                         onOpenPhoto = { rel ->
                             state.lightboxImageRequest = rel to item.textNote
                         },
@@ -918,20 +913,17 @@ private fun NewInboxDashboardSection(
 private fun HomeInboxFlatRow(
     item: InboxItemViewDto,
     vaultPath: String,
-    syncVersion: Long,
     onOpenPhoto: (String) -> Unit,
     onConsumeIntoNote: () -> Unit,
 ) {
     val strings = LocalSaltStrings.current
     val energy = SaltTheme.colors.energyAmber
     val relPath = item.thumbAssetPath ?: item.primaryAssetPath
-    val previewBmp by produceState<ImageBitmap?>(null, vaultPath, relPath, syncVersion) {
-        value = if (item.kind == InboxKindDto.PhotoNote && !relPath.isNullOrBlank()) {
-            withContext(Dispatchers.IO) { loadImageBitmapFromVault(vaultPath, relPath) }
-        } else {
-            null
-        }
-    }
+    val previewBmp = rememberVaultImageBitmap(
+        vaultPath = vaultPath,
+        primaryRelPath = if (item.kind == InboxKindDto.PhotoNote) relPath else null,
+        fallbackRelPath = if (item.kind == InboxKindDto.PhotoNote) item.primaryAssetPath else null,
+    )
 
     val titleText = when (item.kind) {
         InboxKindDto.PhotoNote -> item.textNote?.takeIf { it.isNotBlank() }
@@ -960,7 +952,7 @@ private fun HomeInboxFlatRow(
         if (item.kind == InboxKindDto.PhotoNote && previewBmp != null) {
             val clickPath = item.primaryAssetPath ?: relPath
             Image(
-                bitmap = previewBmp!!,
+                bitmap = previewBmp,
                 contentDescription = item.textNote,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier

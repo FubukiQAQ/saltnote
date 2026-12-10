@@ -55,7 +55,6 @@ import com.saltnote.bridge.InboxItemViewDto
 import com.saltnote.bridge.InboxKindDto
 import com.saltnote.ui.i18n.LocalSaltStrings
 import com.saltnote.ui.platform.formatUtcTimestamp
-import com.saltnote.ui.platform.loadImageBitmapFromVault
 import com.saltnote.ui.state.SaltAppState
 import com.saltnote.ui.theme.SaltContours
 import com.saltnote.ui.theme.SaltTheme
@@ -138,11 +137,14 @@ fun SaltTrayDrawer(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(unprocessed, key = { it.inboxId }) { item ->
-                    val thumbRel = item.thumbAssetPath
+                    val primaryRel = item.thumbAssetPath
                         ?: if (item.kind == InboxKindDto.PhotoNote) item.primaryAssetPath else null
-                    val bmp = remember(state.client.vaultPath, thumbRel) {
-                        thumbRel?.let { loadImageBitmapFromVault(state.client.vaultPath, it) }
-                    }
+                    val fallbackRel = if (item.kind == InboxKindDto.PhotoNote) item.primaryAssetPath else null
+                    val bmp = rememberVaultImageBitmap(
+                        vaultPath = state.client.vaultPath,
+                        primaryRelPath = primaryRel,
+                        fallbackRelPath = fallbackRel,
+                    )
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()

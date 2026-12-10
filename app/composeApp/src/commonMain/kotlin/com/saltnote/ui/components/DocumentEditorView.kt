@@ -218,7 +218,12 @@ fun DocumentEditorView(
     val escapeFocusRequester = remember { FocusRequester() }
     val editorFocusRequester = remember(pageId, activeDocId) { FocusRequester() }
     var textFieldValue by remember(pageId, activeDocId) {
-        mutableStateOf(TextFieldValue(markdown, documentSelection ?: TextRange.Zero))
+        val rawSel = documentSelection ?: TextRange.Zero
+        val clamped = TextRange(
+            rawSel.start.coerceIn(0, markdown.length),
+            rawSel.end.coerceIn(0, markdown.length),
+        )
+        mutableStateOf(TextFieldValue(markdown, clamped))
     }
 
     LaunchedEffect(markdown) {
@@ -266,6 +271,27 @@ fun DocumentEditorView(
     val activeDoc = visibleDocs.firstOrNull { it.docId == activeDocId } ?: visibleDocs.first()
     val outlineHeadings = remember(markdown) { parseDocumentOutlineHeadings(markdown) }
     val haloPayload = resolveDocumentTextHaloPayload(textFieldValue)
+
+    fun jumpToOutlineHeading(heading: DocumentOutlineHeading) {
+        val text = textFieldValue.text
+        var offset = 0
+        var line = 0
+        while (line < heading.lineIndex && offset < text.length) {
+            val nl = text.indexOf('\n', offset)
+            if (nl < 0) {
+                offset = text.length
+                break
+            }
+            offset = nl + 1
+            line++
+        }
+        val clampedOffset = offset.coerceIn(0, text.length)
+        updateEditorValue(textFieldValue.copy(selection = TextRange(clampedOffset), composition = null))
+        if (effectiveLayout == DocumentLayoutMode.PreviewOnly) {
+            onLayoutModeChange(if (isCompact) DocumentLayoutMode.EditOnly else DocumentLayoutMode.Split)
+        }
+        runCatching { editorFocusRequester.requestFocus() }
+    }
 
     Box(
         modifier = modifier
@@ -396,7 +422,7 @@ fun DocumentEditorView(
                         }
                     }
 
-                    DocumentOutlineButton(headings = outlineHeadings)
+                    DocumentOutlineButton(headings = outlineHeadings, onSelectHeading = ::jumpToOutlineHeading)
 
                     DocumentSaltHaloButton(
                         payload = haloPayload,
@@ -485,7 +511,7 @@ fun DocumentEditorView(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            DocumentOutlineButton(headings = outlineHeadings)
+                            DocumentOutlineButton(headings = outlineHeadings, onSelectHeading = ::jumpToOutlineHeading)
 
                             DocumentSaltHaloButton(
                                 payload = haloPayload,
@@ -511,12 +537,12 @@ fun DocumentEditorView(
                     MarkdownQuickFormatStrip(
                         onFormat = { action ->
                             updateEditorValue(applyQuickFormat(textFieldValue, action))
-                            editorFocusRequester.requestFocus()
+                            runCatching { editorFocusRequester.requestFocus() }
                         },
                         pageMaterials = pageMaterials,
                         onInsertMaterialLink = { item ->
                             onInsertMaterialLink(item)
-                            editorFocusRequester.requestFocus()
+                            runCatching { editorFocusRequester.requestFocus() }
                         },
                         onOpenMaterialsTab = onOpenMaterialsTab,
                         onInlineCanvas = onInsertInlineCanvas,
@@ -824,6 +850,7 @@ private fun QuickFormatChip(
 @Composable
 private fun DocumentOutlineButton(
     headings: List<DocumentOutlineHeading>,
+    onSelectHeading: (DocumentOutlineHeading) -> Unit,
 ) {
     val strings = LocalSaltStrings.current
     var expanded by remember { mutableStateOf(false) }
@@ -876,7 +903,10 @@ private fun DocumentOutlineButton(
                                     modifier = Modifier.padding(start = ((heading.level - 1) * 12).dp),
                                 )
                             },
-                            onClick = { expanded = false },
+                            onClick = {
+                                expanded = false
+                                onSelectHeading(heading)
+                            },
                         )
                     }
                 }
@@ -1248,13 +1278,13 @@ private fun InlineEmbeddedCanvasBlock(
     readOnly: Boolean,
     onStrokePersisted: () -> Unit,
 ) {
-    val strokes = remember(pageId, canvasId) { mutableStateListOf<RenderStrokeDto>() }
-    var inlineTool by remember(pageId, canvasId) { mutableStateOf("pen") }
-    var pendingSeq by remember(pageId, canvasId) { mutableStateOf(0L) }
+    val strokes = remember(client, pageId, canvasId) { mutableStateListOf<RenderStrokeDto>() }
+    var inlineTool by remember(client, pageId, canvasId) { mutableStateOf("pen") }
+    var pendingSeq by remember(client, pageId, canvasId) { mutableStateOf(0L) }
     val scope = rememberCoroutineScope()
     val inkColor = MaterialTheme.colorScheme.onSurface
 
-    LaunchedEffect(pageId, canvasId, syncVersion) {
+    LaunchedEffect(client, pageId, canvasId, syncVersion) {
         val loaded = withContext(Dispatchers.IO) {
             runCatching {
                 client.getCanvasStrokes(pageId, canvasId, -10_000f, -10_000f, 10_000f, 10_000f)
@@ -1365,6 +1395,8 @@ private fun InlineEmbeddedCanvasBlock(
                                         strokes.add(persisted.renderStroke)
                                     }
                                     onStrokePersisted()
+                                } else {
+                                    strokes.removeAll { it.strokeId == tempId }
                                 }
                             }
                         },
@@ -1377,6 +1409,7 @@ private fun InlineEmbeddedCanvasBlock(
                                 }
                                 if (erased.isNotEmpty()) {
                                     strokes.removeAll { it.strokeId in erased }
+                                    onStrokePersisted()
                                 }
                             }
                         },

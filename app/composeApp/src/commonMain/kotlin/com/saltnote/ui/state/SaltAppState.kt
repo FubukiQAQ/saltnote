@@ -221,8 +221,12 @@ class SaltAppState(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val uiPrefsMutex = Mutex()
+    private val syncMutex = Mutex()
     private var uiPrefsWriteVersion = 0L
     private var materialsRefreshId = 0L
+    private var searchJob: Job? = null
+    private var searchRequestId = 0L
+    private var strokeLoadRequestId = 0L
 
     var client: SaltNoteClient by mutableStateOf(initialClient)
         private set
@@ -430,6 +434,10 @@ class SaltAppState(
     private var pendingBodyDirty: Boolean = false
     private var pendingBodyPageId: String? = null
     private var pendingBodyDocId: String? = null
+    private var pendingBodyText: String? = null
+    private var titleSaveJob: Job? = null
+    private var pendingTitlePageId: String? = null
+    private var pendingTitleValue: String? = null
     private var periodicFlushJob: Job? = null
     private var lanObserverJob: Job? = null
     private var autoSyncJob: Job? = null
@@ -566,53 +574,57 @@ class SaltAppState(
 
             isAutoSyncExecuting = true
             autoSyncStatus = AutoSyncStatus(AutoSyncStateKind.Syncing)
+            val source = client
             var lanSucceeded = false
             var webDavSucceeded = false
             try {
-                if (net.isWifiOrEthernet && hasPaired) {
-                    if (lanNodeInfo == null && syncPrefs.lanAutoStart) {
-                        setLanMulticastLock(true)
-                        val started = withContext(Dispatchers.IO) {
-                            runCatching { client.startLanP2p(enableMdns = true) }.getOrNull()
-                        }
-                        if (started != null) {
-                            lanNodeInfo = started
-                            startLanObserver()
-                        } else {
-                            setLanMulticastLock(false)
-                        }
-                    }
-                    val lanReport = withContext(Dispatchers.IO) {
-                        runCatching { client.syncAllPairedLanPeers() }.getOrNull()
-                    }
-                    if (lanReport != null && lanReport.succeededPeers > 0) {
-                        lanSucceeded = true
-                        if (lanReport.totalReceivedPackets > 0 || lanReport.totalReceivedAssets > 0) {
-                            syncUiVersion++
-                            lastObservedSyncRevision = withContext(Dispatchers.IO) {
-                                runCatching { client.getSyncRevision() }.getOrDefault(lastObservedSyncRevision)
+                syncMutex.withLock {
+                    if (source !== client) return@withLock
+                    if (net.isWifiOrEthernet && hasPaired) {
+                        if (lanNodeInfo == null && syncPrefs.lanAutoStart) {
+                            setLanMulticastLock(true)
+                            val started = withContext(Dispatchers.IO) {
+                                runCatching { source.startLanP2p(enableMdns = true) }.getOrNull()
                             }
-                            lastObservedInboxRevision = withContext(Dispatchers.IO) {
-                                runCatching { client.getInboxSyncRevision() }.getOrDefault(lastObservedInboxRevision)
+                            if (source === client && started != null) {
+                                lanNodeInfo = started
+                                startLanObserver()
+                            } else if (started == null) {
+                                setLanMulticastLock(false)
                             }
-                            refreshAll()
-                            activePage?.meta?.pageId?.let { reloadCurrentPageInPlace(it) }
+                        }
+                        val lanReport = withContext(Dispatchers.IO) {
+                            runCatching { source.syncAllPairedLanPeers() }.getOrNull()
+                        }
+                        if (source === client && lanReport != null && lanReport.succeededPeers > 0) {
+                            lanSucceeded = true
+                            if (lanReport.totalReceivedPackets > 0 || lanReport.totalReceivedAssets > 0) {
+                                syncUiVersion++
+                                lastObservedSyncRevision = withContext(Dispatchers.IO) {
+                                    runCatching { source.getSyncRevision() }.getOrDefault(lastObservedSyncRevision)
+                                }
+                                lastObservedInboxRevision = withContext(Dispatchers.IO) {
+                                    runCatching { source.getInboxSyncRevision() }.getOrDefault(lastObservedInboxRevision)
+                                }
+                                refreshAll()
+                                activePage?.meta?.pageId?.let { reloadCurrentPageInPlace(it) }
+                            }
                         }
                     }
-                }
 
-                val shouldRunWebDav = canWebDav && (!lanSucceeded || net.isMetered || syncPrefs.mirrorWebdavAfterLan)
-                if (shouldRunWebDav) {
-                    val davReport = withContext(Dispatchers.IO) {
-                        runCatching { client.syncWebDavNow(isMetered = net.isMetered) }.getOrNull()
-                    }
-                    if (davReport != null) {
-                        lastSyncReport = davReport
-                        webDavSucceeded = davReport.errors.isEmpty()
-                        if (davReport.downloadedDeltas > 0 || davReport.downloadedAssets > 0) {
-                            syncUiVersion++
-                            refreshAll()
-                            activePage?.meta?.pageId?.let { reloadCurrentPageInPlace(it) }
+                    val shouldRunWebDav = canWebDav && (!lanSucceeded || net.isMetered || syncPrefs.mirrorWebdavAfterLan)
+                    if (source === client && shouldRunWebDav) {
+                        val davReport = withContext(Dispatchers.IO) {
+                            runCatching { source.syncWebDavNow(isMetered = net.isMetered) }.getOrNull()
+                        }
+                        if (source === client && davReport != null) {
+                            lastSyncReport = davReport
+                            webDavSucceeded = davReport.errors.isEmpty()
+                            if (davReport.downloadedDeltas > 0 || davReport.downloadedAssets > 0) {
+                                syncUiVersion++
+                                refreshAll()
+                                activePage?.meta?.pageId?.let { reloadCurrentPageInPlace(it) }
+                            }
                         }
                     }
                 }
@@ -689,7 +701,7 @@ class SaltAppState(
                     val inboxDelta = (inboxRev - lastObservedInboxRevision).coerceAtLeast(0L)
                     lastObservedSyncRevision = rev
                     lastObservedInboxRevision = inboxRev
-                    syncUiVersion = rev
+                    syncUiVersion = maxOf(syncUiVersion + 1L, rev)
                     if (inboxDelta > 0L && inboxDelta == revDelta) {
                         refreshInboxOnly()
                     } else {
@@ -874,7 +886,35 @@ class SaltAppState(
                 stopInboxAudioPlayback()
                 client = newClient
                 activePage = null
+                editableBody = ""
                 activeDocumentSelection = TextRange.Zero
+                bodySaveJob?.cancel()
+                bodySaveJob = null
+                pendingBodyDirty = false
+                pendingBodyPageId = null
+                pendingBodyDocId = null
+                pendingBodyText = null
+                titleSaveJob?.cancel()
+                titleSaveJob = null
+                pendingTitlePageId = null
+                pendingTitleValue = null
+                searchJob?.cancel()
+                searchJob = null
+                searchRequestId++
+                searchQuery = ""
+                searchHits.clear()
+                strokeLoadRequestId++
+                canvasStrokes.clear()
+                pages.clear()
+                dueCards.clear()
+                allCards.clear()
+                inboxItems.clear()
+                enrichingInboxIds.clear()
+                lastSyncReport = null
+                connectivityResults.value = emptyMap()
+                testingProviderId = null
+                isSyncingWebDav = false
+                isSyncingLan = false
                 pageMaterials.clear()
                 allMaterials.clear()
                 activeCanvasId = "main"
@@ -925,17 +965,56 @@ class SaltAppState(
         }
     }
 
-    private suspend fun flushPendingBodyImmediately() {
+    fun flushPendingDraftsBlocking() {
         bodySaveJob?.cancel()
+        bodySaveJob = null
+        val source = client
         val pid = pendingBodyPageId ?: activePage?.meta?.pageId
         val did = pendingBodyDocId ?: activeDocId
+        val snapshotBody = pendingBodyText ?: editableBody
         if (pendingBodyDirty && pid != null) {
             pendingBodyDirty = false
             pendingBodyPageId = null
             pendingBodyDocId = null
-            val snapshotBody = editableBody
-            withContext(Dispatchers.IO) {
-                runCatching { client.updatePageDocumentBody(pid, did, snapshotBody) }
+            pendingBodyText = null
+            runCatching { source.updatePageDocumentBody(pid, did, snapshotBody) }
+        }
+        titleSaveJob?.cancel()
+        titleSaveJob = null
+        val titlePid = pendingTitlePageId
+        val titleSnapshot = pendingTitleValue
+        if (titlePid != null && titleSnapshot != null) {
+            pendingTitlePageId = null
+            pendingTitleValue = null
+            runCatching { source.updatePageMeta(titlePid, title = titleSnapshot) }
+        }
+    }
+
+    private suspend fun flushPendingBodyImmediately() {
+        bodySaveJob?.cancel()
+        bodySaveJob = null
+        val source = client
+        val pid = pendingBodyPageId ?: activePage?.meta?.pageId
+        val did = pendingBodyDocId ?: activeDocId
+        if (pendingBodyDirty && pid != null) {
+            val snapshotBody = pendingBodyText ?: editableBody
+            pendingBodyDirty = false
+            pendingBodyPageId = null
+            pendingBodyDocId = null
+            pendingBodyText = null
+            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                runCatching { source.updatePageDocumentBody(pid, did, snapshotBody) }
+            }
+        }
+        titleSaveJob?.cancel()
+        titleSaveJob = null
+        val titlePid = pendingTitlePageId
+        val titleSnapshot = pendingTitleValue
+        if (titlePid != null && titleSnapshot != null) {
+            pendingTitlePageId = null
+            pendingTitleValue = null
+            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                runCatching { source.updatePageMeta(titlePid, title = titleSnapshot) }
             }
         }
     }
@@ -1326,11 +1405,13 @@ class SaltAppState(
     fun switchDocument(docId: String) {
         val page = activePage ?: return
         val pid = page.meta.pageId
+        val source = client
         scope.launch {
             flushPendingBodyImmediately()
             val refreshed = withContext(Dispatchers.IO) {
-                runCatching { client.getPageSnapshot(pid) }.getOrNull()
+                runCatching { source.getPageSnapshot(pid) }.getOrNull()
             } ?: page
+            if (source !== client || activePage?.meta?.pageId != pid) return@launch
             activePage = refreshed
             val targetDoc = refreshed.documents.firstOrNull { !it.deleted && it.docId == docId }
                 ?: refreshed.documents.firstOrNull { !it.deleted }
@@ -1466,14 +1547,23 @@ class SaltAppState(
 
     fun updatePageTags(newTags: List<String>) {
         val page = activePage ?: return
+        val pid = page.meta.pageId
+        val source = client
         val cleaned = newTags.map { it.trim().removePrefix("#") }.filter { it.isNotEmpty() }.distinct()
         scope.launch {
-            withContext(Dispatchers.IO) {
-                runCatching { client.updatePageMeta(page.meta.pageId, tags = cleaned) }
+            val saved = withContext(Dispatchers.IO) {
+                runCatching { source.updatePageMeta(pid, tags = cleaned) }
             }
-            activePage = page.copy(meta = page.meta.copy(tags = cleaned))
-            refreshPageListOnly()
-            scheduleAutoSync(isCapture = false)
+            if (source !== client) return@launch
+            saved.onSuccess {
+                activePage?.takeIf { it.meta.pageId == pid }?.let { cur ->
+                    activePage = cur.copy(meta = cur.meta.copy(tags = cleaned))
+                }
+                refreshPageListOnly()
+                scheduleAutoSync(isCapture = false)
+            }.onFailure { err ->
+                showToast("${strings.updateFailedPrefix}${err.message}")
+            }
         }
     }
 
@@ -1484,6 +1574,12 @@ class SaltAppState(
                 pendingBodyDirty = false
                 pendingBodyPageId = null
                 pendingBodyDocId = null
+                pendingBodyText = null
+                if (pendingTitlePageId == pageId) {
+                    titleSaveJob?.cancel()
+                    pendingTitlePageId = null
+                    pendingTitleValue = null
+                }
                 closeCrystalBubble()
             }
             runCatching {
@@ -1522,40 +1618,67 @@ class SaltAppState(
 
     fun notifyInlineStrokePersisted() {
         val pid = activePage?.meta?.pageId ?: return
+        val source = client
         scope.launch {
             val refreshed = withContext(Dispatchers.IO) {
-                runCatching { client.getPageSnapshot(pid) }.getOrNull()
+                runCatching { source.getPageSnapshot(pid) }.getOrNull()
             }
-            if (refreshed != null) activePage = refreshed
-            refreshPageListOnly()
+            if (source === client && refreshed != null && activePage?.meta?.pageId == pid) {
+                activePage = refreshed
+            }
+            if (source === client) refreshPageListOnly()
         }
     }
 
     fun updatePageTitle(newTitle: String) {
-        val pid = activePage?.meta?.pageId ?: return
-        scope.launch {
-            withContext(Dispatchers.IO) {
-                runCatching { client.updatePageMeta(pid, title = newTitle) }
+        val cur = activePage ?: return
+        val pid = cur.meta.pageId
+        val source = client
+        activePage = cur.copy(meta = cur.meta.copy(title = newTitle))
+        pendingTitlePageId = pid
+        pendingTitleValue = newTitle
+        titleSaveJob?.cancel()
+        titleSaveJob = scope.launch {
+            delay(350L)
+            val persisted = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                runCatching { source.updatePageMeta(pid, title = newTitle) }
             }
-            activePage = activePage?.copy(meta = activePage!!.meta.copy(title = newTitle))
-            refreshPageListOnly()
-            refreshMaterials()
-            scheduleAutoSync(isCapture = false)
+            if (pendingTitlePageId == pid && pendingTitleValue == newTitle) {
+                pendingTitlePageId = null
+                pendingTitleValue = null
+            }
+            if (source !== client) return@launch
+            persisted.onSuccess {
+                refreshPageListOnly()
+                refreshMaterials()
+                scheduleAutoSync(isCapture = false)
+            }.onFailure { err ->
+                showToast("${strings.updateFailedPrefix}${err.message}")
+            }
         }
     }
 
     fun togglePagePrivate() {
         val page = activePage ?: return
+        val pid = page.meta.pageId
+        val source = client
         val next = !page.meta.isPrivate
         scope.launch {
-            withContext(Dispatchers.IO) {
-                runCatching { client.updatePageMeta(page.meta.pageId, isPrivate = next) }
+            val saved = withContext(Dispatchers.IO) {
+                runCatching { source.updatePageMeta(pid, isPrivate = next) }
             }
-            activePage = page.copy(meta = page.meta.copy(isPrivate = next))
-            refreshPageListOnly()
-            refreshMaterials()
-            showToast(if (next) strings.privateSetToast else strings.privateUnsetToast)
-            scheduleAutoSync(isCapture = false)
+            if (source !== client) return@launch
+            saved.onSuccess {
+                activePage?.takeIf { it.meta.pageId == pid }?.let { cur ->
+                    activePage = cur.copy(meta = cur.meta.copy(isPrivate = next))
+                }
+                refreshPageListOnly()
+                refreshMaterials()
+                showToast(if (next) strings.privateSetToast else strings.privateUnsetToast)
+                scheduleAutoSync(isCapture = false)
+            }.onFailure { err ->
+                showToast("${strings.updateFailedPrefix}${err.message}")
+            }
         }
     }
 
@@ -1563,9 +1686,11 @@ class SaltAppState(
         editableBody = newMarkdown
         val pid = activePage?.meta?.pageId ?: return
         val did = activeDocId
+        val source = client
         pendingBodyDirty = true
         pendingBodyPageId = pid
         pendingBodyDocId = did
+        pendingBodyText = newMarkdown
         // Optimistically update activePage.documents so switching tabs or snapshots stays consistent
         activePage?.let { cur ->
             activePage = cur.copy(
@@ -1578,12 +1703,16 @@ class SaltAppState(
         bodySaveJob?.cancel()
         bodySaveJob = scope.launch {
             delay(800L)
-            pendingBodyDirty = false
-            pendingBodyPageId = null
-            pendingBodyDocId = null
-            withContext(Dispatchers.IO) {
-                runCatching { client.updatePageDocumentBody(pid, did, newMarkdown) }
+            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                runCatching { source.updatePageDocumentBody(pid, did, newMarkdown) }
             }
+            if (pendingBodyPageId == pid && pendingBodyDocId == did && pendingBodyText == newMarkdown) {
+                pendingBodyDirty = false
+                pendingBodyPageId = null
+                pendingBodyDocId = null
+                pendingBodyText = null
+            }
+            if (source !== client) return@launch
             refreshPageListOnly()
             scheduleAutoSync(isCapture = false)
         }
@@ -1780,12 +1909,14 @@ class SaltAppState(
     fun revealMaterial(item: MaterialItemViewDto) {
         val source = client
         scope.launch {
-            val failed = withContext(Dispatchers.IO) {
-                var failure = false
-                revealMaterialInFolder(source.vaultPath, item) { failure = true }
-                failure
+            val error = withContext(Dispatchers.IO) {
+                var message: String? = null
+                revealMaterialInFolder(source.vaultPath, item) { message = it }
+                message
             }
-            if (source === client && failed) showToast(strings.v05BetaStrings.materialOpenFailedPrefix)
+            if (source === client && error != null) {
+                showToast(error.ifBlank { strings.v05BetaStrings.materialOpenFailedPrefix })
+            }
         }
     }
 
@@ -1801,18 +1932,24 @@ class SaltAppState(
 
     fun updateSearchQuery(query: String) {
         searchQuery = query
+        val requestId = ++searchRequestId
+        searchJob?.cancel()
+        searchJob = null
         if (query.isBlank()) {
             searchHits.clear()
             return
         }
-        scope.launch {
+        val source = client
+        searchJob = scope.launch {
             // Ensure latest typed edits are indexed before searching
             flushPendingBodyImmediately()
             val hits = withContext(Dispatchers.IO) {
-                runCatching { client.searchNotes(query, 30) }.getOrDefault(emptyList())
+                runCatching { source.searchNotes(query, 30) }.getOrDefault(emptyList())
             }
-            searchHits.clear()
-            searchHits.addAll(hits)
+            if (source === client && requestId == searchRequestId && searchQuery == query) {
+                searchHits.clear()
+                searchHits.addAll(hits)
+            }
         }
     }
 
@@ -1837,10 +1974,12 @@ class SaltAppState(
 
     fun reloadCanvasStrokes(canvasId: String = activeCanvasId) {
         val pid = activePage?.meta?.pageId ?: return
+        val source = client
+        val requestId = ++strokeLoadRequestId
         scope.launch {
             val strokes = withContext(Dispatchers.IO) {
                 runCatching {
-                    client.getCanvasStrokes(
+                    source.getCanvasStrokes(
                         pageId = pid,
                         canvasId = canvasId,
                         minX = -50_000f,
@@ -1850,7 +1989,11 @@ class SaltAppState(
                     )
                 }.getOrDefault(emptyList())
             }
-            if (canvasId == activeCanvasId) {
+            if (source === client &&
+                requestId == strokeLoadRequestId &&
+                activePage?.meta?.pageId == pid &&
+                canvasId == activeCanvasId
+            ) {
                 canvasStrokes.clear()
                 canvasStrokes.addAll(strokes)
             }
@@ -1899,14 +2042,17 @@ class SaltAppState(
             canvasStrokes.add(optimistic)
         }
 
+        val source = client
         scope.launch {
             val ingested = withContext(Dispatchers.IO) {
                 runCatching {
-                    client.ingestRawStroke(pid, canvasId, effectiveTool, argb, width, points)
+                    source.ingestRawStroke(pid, canvasId, effectiveTool, argb, width, points)
                 }.getOrNull()
             }
+            if (source !== client) return@launch
+            val sameCanvas = activePage?.meta?.pageId == pid && canvasId == activeCanvasId
             if (ingested != null) {
-                if (canvasId == activeCanvasId) {
+                if (sameCanvas) {
                     val idx = canvasStrokes.indexOfFirst { it.strokeId == tempId }
                     if (idx >= 0) {
                         canvasStrokes[idx] = ingested.renderStroke
@@ -1915,12 +2061,14 @@ class SaltAppState(
                     }
                 }
                 val refreshed = withContext(Dispatchers.IO) {
-                    runCatching { client.getPageSnapshot(pid) }.getOrNull()
+                    runCatching { source.getPageSnapshot(pid) }.getOrNull()
                 }
-                if (refreshed != null) activePage = refreshed
+                if (source === client && refreshed != null && activePage?.meta?.pageId == pid) {
+                    activePage = refreshed
+                }
                 refreshPageListOnly()
                 scheduleAutoSync(isCapture = false)
-            } else if (canvasId == activeCanvasId) {
+            } else if (sameCanvas) {
                 canvasStrokes.removeAll { it.strokeId == tempId }
             }
         }
@@ -1928,21 +2076,25 @@ class SaltAppState(
 
     fun onEraserMove(canvasId: String, worldX: Float, worldY: Float, radiusOverride: Float? = null) {
         val pid = activePage?.meta?.pageId ?: return
+        val source = client
         val radius = radiusOverride ?: (16f / zoom.coerceAtLeast(0.5f))
         scope.launch {
             val erased = withContext(Dispatchers.IO) {
                 runCatching {
-                    client.eraseStrokesAt(pid, canvasId, worldX, worldY, radius)
+                    source.eraseStrokesAt(pid, canvasId, worldX, worldY, radius)
                 }.getOrDefault(emptyList())
             }
+            if (source !== client) return@launch
             if (erased.isNotEmpty()) {
-                if (canvasId == activeCanvasId) {
+                if (activePage?.meta?.pageId == pid && canvasId == activeCanvasId) {
                     canvasStrokes.removeAll { it.strokeId in erased }
                 }
                 val refreshed = withContext(Dispatchers.IO) {
-                    runCatching { client.getPageSnapshot(pid) }.getOrNull()
+                    runCatching { source.getPageSnapshot(pid) }.getOrNull()
                 }
-                if (refreshed != null) activePage = refreshed
+                if (source === client && refreshed != null && activePage?.meta?.pageId == pid) {
+                    activePage = refreshed
+                }
                 refreshPageListOnly()
                 scheduleAutoSync(isCapture = false)
             }
@@ -1981,19 +2133,29 @@ class SaltAppState(
             worldY = collisions.maxOf { it.y + it.height } + 24f
             attempts++
         }
+        val source = client
+        val targetCanvasId = activeCanvasId
         scope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
-                    client.insertCanvasImage(pid, activeCanvasId, rawBytes, worldX, worldY, targetMaxWidth)
+                    source.insertCanvasImage(pid, targetCanvasId, rawBytes, worldX, worldY, targetMaxWidth)
                 }
             }.onSuccess { inserted ->
-                activePage = withContext(Dispatchers.IO) { client.getPageSnapshot(pid) }
-                selectedImageId = inserted.imageId
-                selectedTool = "select"
+                if (source !== client) return@launch
+                if (activePage?.meta?.pageId == pid) {
+                    val refreshed = withContext(Dispatchers.IO) { runCatching { source.getPageSnapshot(pid) }.getOrNull() }
+                    if (source === client && refreshed != null && activePage?.meta?.pageId == pid) {
+                        activePage = refreshed
+                        if (activeCanvasId == targetCanvasId) {
+                            selectedImageId = inserted.imageId
+                            selectedTool = "select"
+                        }
+                    }
+                }
                 showToast(strings.imageInsertedToast)
                 scheduleAutoSync(isCapture = false)
             }.onFailure { err ->
-                showToast("${strings.imageInsertFailedPrefix}${err.message}")
+                if (source === client) showToast("${strings.imageInsertFailedPrefix}${err.message}")
             }
         }
     }
@@ -2481,15 +2643,21 @@ class SaltAppState(
 
     fun submitReviewRating(card: FsrsCardStateDto, rating: Int) {
         val elapsedMs = (System.currentTimeMillis() - cardShownAtMs).coerceIn(500L, 600_000L).toInt()
+        val source = client
         recordCardVisit(card.cardId, card.pageId)
         scope.launch {
-            withContext(Dispatchers.IO) {
-                runCatching { client.submitCardReview(card.pageId, card.cardId, rating, elapsedMs) }
+            val result = withContext(Dispatchers.IO) {
+                runCatching { source.submitCardReview(card.pageId, card.cardId, rating, elapsedMs) }
             }
-            currentCardRevealed = false
-            cardShownAtMs = System.currentTimeMillis()
-            refreshCardsOnly()
-            scheduleAutoSync(isCapture = false)
+            if (source !== client) return@launch
+            result.onSuccess {
+                currentCardRevealed = false
+                cardShownAtMs = System.currentTimeMillis()
+                refreshCardsOnly()
+                scheduleAutoSync(isCapture = false)
+            }.onFailure { err ->
+                showToast("${strings.saveFailedPrefix}${err.message}")
+            }
         }
     }
 
@@ -2658,22 +2826,47 @@ class SaltAppState(
 
     fun triggerWebDavSync() {
         if (isSyncingWebDav) return
+        val source = client
         isSyncingWebDav = true
         scope.launch {
-            flushPendingBodyImmediately()
-            runCatching {
-                withContext(Dispatchers.IO) { client.syncWebDavNow(isMetered = isMeteredNetwork) }
-            }.onSuccess { report ->
-                lastSyncReport = report
-                syncUiVersion++
-                refreshAll()
-                activePage?.meta?.pageId?.let { reloadCurrentPageInPlace(it) }
-                val deferredSuffix = if (report.deferredAssets > 0) " · ⏳${report.deferredAssets}" else ""
-                showToast("${strings.lanSyncedToast} (↑${report.uploadedDeltas} · ↓${report.downloadedDeltas}$deferredSuffix)")
-            }.onFailure { err ->
-                showToast("${strings.syncFailedPrefix}${err.message}")
+            try {
+                flushPendingBodyImmediately()
+                val res = syncMutex.withLock {
+                    if (source !== client) return@withLock null
+                    runCatching {
+                        withContext(Dispatchers.IO) { source.syncWebDavNow(isMetered = isMeteredNetwork) }
+                    }
+                } ?: return@launch
+                if (source !== client) return@launch
+                res.onSuccess { report ->
+                    lastSyncReport = report
+                    lastObservedSyncRevision = withContext(Dispatchers.IO) {
+                        runCatching { source.getSyncRevision() }.getOrDefault(lastObservedSyncRevision)
+                    }
+                    lastObservedInboxRevision = withContext(Dispatchers.IO) {
+                        runCatching { source.getInboxSyncRevision() }.getOrDefault(lastObservedInboxRevision)
+                    }
+                    syncUiVersion++
+                    refreshAll()
+                    activePage?.meta?.pageId?.let { reloadCurrentPageInPlace(it) }
+                    if (report.errors.isNotEmpty()) {
+                        autoSyncStatus = AutoSyncStatus(AutoSyncStateKind.Error)
+                        showToast("${strings.syncFailedPrefix}${report.errors.first()}")
+                    } else {
+                        autoSyncStatus = AutoSyncStatus(
+                            kind = AutoSyncStateKind.Synced,
+                            lastSyncedUtcMs = System.currentTimeMillis(),
+                        )
+                        val deferredSuffix = if (report.deferredAssets > 0) " · ⏳${report.deferredAssets}" else ""
+                        showToast("${strings.lanSyncedToast} (↑${report.uploadedDeltas} · ↓${report.downloadedDeltas}$deferredSuffix)")
+                    }
+                }.onFailure { err ->
+                    autoSyncStatus = AutoSyncStatus(AutoSyncStateKind.Error)
+                    showToast("${strings.syncFailedPrefix}${err.message}")
+                }
+            } finally {
+                if (source === client) isSyncingWebDav = false
             }
-            isSyncingWebDav = false
         }
     }
 
@@ -2791,39 +2984,48 @@ class SaltAppState(
 
     fun pairWithLanPeer(host: String, port: Int, fingerprint: String, pairingSecret: String) {
         if (isSyncingLan) return
+        val source = client
         isSyncingLan = true
         scope.launch {
-            flushPendingBodyImmediately()
-            runCatching {
-                withContext(Dispatchers.IO) {
-                    client.flushDeltas()
-                    client.pairWithLanPeer(host, port, fingerprint, pairingSecret)
+            try {
+                flushPendingBodyImmediately()
+                val res = syncMutex.withLock {
+                    if (source !== client) return@withLock null
+                    runCatching {
+                        withContext(Dispatchers.IO) {
+                            source.flushDeltas()
+                            source.pairWithLanPeer(host, port, fingerprint, pairingSecret)
+                        }
+                    }
+                } ?: return@launch
+                if (source !== client) return@launch
+                res.onSuccess { syncRes ->
+                    lastObservedSyncRevision = withContext(Dispatchers.IO) {
+                        runCatching { source.getSyncRevision() }.getOrDefault(lastObservedSyncRevision)
+                    }
+                    lastObservedInboxRevision = withContext(Dispatchers.IO) {
+                        runCatching { source.getInboxSyncRevision() }.getOrDefault(lastObservedInboxRevision)
+                    }
+                    syncUiVersion++
+                    refreshAll()
+                    refreshLanPeers()
+                    activePage?.meta?.pageId?.let { reloadCurrentPageInPlace(it) }
+                    autoSyncStatus = AutoSyncStatus(
+                        kind = AutoSyncStateKind.Synced,
+                        lastSyncedUtcMs = System.currentTimeMillis(),
+                    )
+                    val suffix = if (syncRes.sentPackets + syncRes.sentAssets + syncRes.receivedPackets + syncRes.receivedAssets > 0) {
+                        " (↑${syncRes.sentPackets + syncRes.sentAssets} · ↓${syncRes.receivedPackets + syncRes.receivedAssets})"
+                    } else {
+                        ""
+                    }
+                    showToast("${strings.pairSuccessToast}$suffix")
+                }.onFailure { err ->
+                    showToast("${strings.syncFailedPrefix}${err.message}")
                 }
-            }.onSuccess { res ->
-                lastObservedSyncRevision = withContext(Dispatchers.IO) {
-                    runCatching { client.getSyncRevision() }.getOrDefault(lastObservedSyncRevision)
-                }
-                lastObservedInboxRevision = withContext(Dispatchers.IO) {
-                    runCatching { client.getInboxSyncRevision() }.getOrDefault(lastObservedInboxRevision)
-                }
-                syncUiVersion++
-                refreshAll()
-                refreshLanPeers()
-                activePage?.meta?.pageId?.let { reloadCurrentPageInPlace(it) }
-                autoSyncStatus = AutoSyncStatus(
-                    kind = AutoSyncStateKind.Synced,
-                    lastSyncedUtcMs = System.currentTimeMillis(),
-                )
-                val suffix = if (res.sentPackets + res.sentAssets + res.receivedPackets + res.receivedAssets > 0) {
-                    " (↑${res.sentPackets + res.sentAssets} · ↓${res.receivedPackets + res.receivedAssets})"
-                } else {
-                    ""
-                }
-                showToast("${strings.pairSuccessToast}$suffix")
-            }.onFailure { err ->
-                showToast("${strings.syncFailedPrefix}${err.message}")
+            } finally {
+                if (source === client) isSyncingLan = false
             }
-            isSyncingLan = false
         }
     }
 
@@ -2850,38 +3052,47 @@ class SaltAppState(
 
     fun syncWithLanPeer(host: String, port: Int, fingerprint: String) {
         if (isSyncingLan) return
+        val source = client
         isSyncingLan = true
         scope.launch {
-            flushPendingBodyImmediately()
-            runCatching {
-                withContext(Dispatchers.IO) {
-                    client.flushDeltas()
-                    client.syncWithLanPeer(host, port, fingerprint)
+            try {
+                flushPendingBodyImmediately()
+                val res = syncMutex.withLock {
+                    if (source !== client) return@withLock null
+                    runCatching {
+                        withContext(Dispatchers.IO) {
+                            source.flushDeltas()
+                            source.syncWithLanPeer(host, port, fingerprint)
+                        }
+                    }
+                } ?: return@launch
+                if (source !== client) return@launch
+                res.onSuccess { syncRes ->
+                    lastObservedSyncRevision = withContext(Dispatchers.IO) {
+                        runCatching { source.getSyncRevision() }.getOrDefault(lastObservedSyncRevision)
+                    }
+                    lastObservedInboxRevision = withContext(Dispatchers.IO) {
+                        runCatching { source.getInboxSyncRevision() }.getOrDefault(lastObservedInboxRevision)
+                    }
+                    syncUiVersion++
+                    refreshAll()
+                    activePage?.meta?.pageId?.let { reloadCurrentPageInPlace(it) }
+                    autoSyncStatus = AutoSyncStatus(
+                        kind = AutoSyncStateKind.Synced,
+                        lastSyncedUtcMs = System.currentTimeMillis(),
+                    )
+                    val msg = if (syncRes.sentPackets == 0 && syncRes.receivedPackets == 0 && syncRes.sentAssets == 0 && syncRes.receivedAssets == 0) {
+                        strings.lanUpToDateToast
+                    } else {
+                        "${strings.lanSyncedToast} (↑${syncRes.sentPackets + syncRes.sentAssets} · ↓${syncRes.receivedPackets + syncRes.receivedAssets})"
+                    }
+                    showToast(msg)
+                }.onFailure { err ->
+                    showToast("${strings.syncFailedPrefix}${err.message}")
                 }
-            }.onSuccess { res ->
-                lastObservedSyncRevision = withContext(Dispatchers.IO) {
-                    runCatching { client.getSyncRevision() }.getOrDefault(lastObservedSyncRevision)
-                }
-                lastObservedInboxRevision = withContext(Dispatchers.IO) {
-                    runCatching { client.getInboxSyncRevision() }.getOrDefault(lastObservedInboxRevision)
-                }
-                syncUiVersion++
-                refreshAll()
-                activePage?.meta?.pageId?.let { reloadCurrentPageInPlace(it) }
-                autoSyncStatus = AutoSyncStatus(
-                    kind = AutoSyncStateKind.Synced,
-                    lastSyncedUtcMs = System.currentTimeMillis(),
-                )
-                val msg = if (res.sentPackets == 0 && res.receivedPackets == 0 && res.sentAssets == 0 && res.receivedAssets == 0) {
-                    strings.lanUpToDateToast
-                } else {
-                    "${strings.lanSyncedToast} (↑${res.sentPackets + res.sentAssets} · ↓${res.receivedPackets + res.receivedAssets})"
-                }
-                showToast(msg)
-            }.onFailure { err ->
-                showToast("${strings.syncFailedPrefix}${err.message}")
+            } finally {
+                if (source === client) isSyncingLan = false
             }
-            isSyncingLan = false
         }
     }
 
@@ -3776,11 +3987,15 @@ class SaltAppState(
     }
 
     fun dispose() {
+        flushPendingDraftsBlocking()
         closeCrystalBubble()
         cancelAndCloseWeaknessBriefing()
+        searchJob?.cancel()
+        searchJob = null
         scope.cancel()
         stopInboxAudioPlayback()
         bodySaveJob?.cancel()
+        titleSaveJob?.cancel()
         periodicFlushJob?.cancel()
         lanObserverJob?.cancel()
         autoSyncJob?.cancel()

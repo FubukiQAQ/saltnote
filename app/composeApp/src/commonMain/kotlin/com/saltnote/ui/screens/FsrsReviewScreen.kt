@@ -108,10 +108,10 @@ import com.saltnote.ui.components.SaltHairlineDivider
 import com.saltnote.ui.components.SaltSegmentedPill
 import com.saltnote.ui.components.SaltSpectrumAccentBar
 import com.saltnote.ui.components.SaltTonalSection
+import com.saltnote.ui.components.rememberVaultImageBitmap
 import com.saltnote.ui.i18n.LocalSaltStrings
 import com.saltnote.ui.platform.formatUtcTimestamp
 import com.saltnote.ui.platform.isDesktopPlatform
-import com.saltnote.ui.platform.loadImageBitmapFromVault
 import com.saltnote.ui.state.NavTab
 import com.saltnote.ui.state.SaltAppState
 import com.saltnote.ui.theme.SaltContours
@@ -780,9 +780,10 @@ private fun MicroReviewWorkspace(
                                             modifier = Modifier.fillMaxWidth(),
                                         )
                                         card.sliceAssetPath?.let { sliceRel ->
-                                            val thumb = remember(state.client.vaultPath, sliceRel) {
-                                                loadImageBitmapFromVault(state.client.vaultPath, sliceRel)
-                                            }
+                                            val thumb = rememberVaultImageBitmap(
+                                                vaultPath = state.client.vaultPath,
+                                                primaryRelPath = sliceRel,
+                                            )
                                             if (thumb != null) {
                                                 OutlinedCard(
                                                     modifier = Modifier
@@ -1275,9 +1276,10 @@ private fun SlicePreviewDialog(
     onEnterFullPage: () -> Unit,
 ) {
     val strings = LocalSaltStrings.current
-    val sliceBitmap = remember(vaultPath, card.sliceAssetPath) {
-        card.sliceAssetPath?.let { loadImageBitmapFromVault(vaultPath, it) }
-    }
+    val sliceBitmap = rememberVaultImageBitmap(
+        vaultPath = vaultPath,
+        primaryRelPath = card.sliceAssetPath,
+    )
     var zoom by remember(card.cardId) { mutableStateOf(1f) }
     var panX by remember(card.cardId) { mutableStateOf(0f) }
     var panY by remember(card.cardId) { mutableStateOf(0f) }

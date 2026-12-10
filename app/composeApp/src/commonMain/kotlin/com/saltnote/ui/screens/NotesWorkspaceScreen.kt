@@ -252,8 +252,13 @@ fun NotesWorkspaceScreen(
                         }
 
                         if (active != null) {
-                            var titleDraft by remember(active.meta.pageId, active.meta.title) {
+                            var titleDraft by remember(active.meta.pageId) {
                                 mutableStateOf(active.meta.title)
+                            }
+                            LaunchedEffect(active.meta.pageId, active.meta.title) {
+                                if (active.meta.title != titleDraft) {
+                                    titleDraft = active.meta.title
+                                }
                             }
                             BasicTextField(
                                 value = titleDraft,

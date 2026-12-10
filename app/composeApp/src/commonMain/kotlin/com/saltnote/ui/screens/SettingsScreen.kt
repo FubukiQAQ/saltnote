@@ -75,6 +75,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.saltnote.bridge.ProviderConfigDto
 import com.saltnote.bridge.RouterConfigDto
+import com.saltnote.ui.components.LocalSaltCompactBottomBarInset
 import com.saltnote.ui.components.SaltCompactSurface
 import com.saltnote.ui.components.SaltCrystalLogo
 import com.saltnote.ui.components.SaltEnergyProgressBar
@@ -365,17 +366,37 @@ fun SettingsScreen(state: SaltAppState, isCompact: Boolean = false) {
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    FilledTonalButton(
-                        shape = SaltContours.Pill,
-                        onClick = {
-                            state.syncVaultEmbeddings(buildRouterConfigDto(), buildSecretSnapshot())
-                            clearSavedKeyDrafts()
-                        },
-                        enabled = !state.isSyncingEmbeddings && eligibleProviders.any {
-                            it.id == embeddingProvider && (embeddingModel.isNotBlank() || it.model.isNotBlank())
-                        },
-                    ) {
-                        Text(if (state.isSyncingEmbeddings) strings.embeddingSyncing else strings.embeddingSyncAction)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(
+                            shape = SaltContours.Pill,
+                            onClick = {
+                                currentRouter?.let {
+                                    state.saveRouterConfig(
+                                        it.copy(
+                                            defaultEmbeddingProvider = embeddingProvider,
+                                            embeddingModel = embeddingModel.trim(),
+                                        ),
+                                        unsavedSecrets = buildSecretSnapshot(),
+                                    )
+                                    clearSavedKeyDrafts()
+                                }
+                            },
+                            enabled = currentRouter != null && !state.isSyncingEmbeddings &&
+                                (embeddingProvider != currentRouter.defaultEmbeddingProvider ||
+                                    embeddingModel.trim() != currentRouter.embeddingModel.trim()),
+                        ) { Text(strings.save) }
+                        FilledTonalButton(
+                            shape = SaltContours.Pill,
+                            onClick = {
+                                state.syncVaultEmbeddings(buildRouterConfigDto(), buildSecretSnapshot())
+                                clearSavedKeyDrafts()
+                            },
+                            enabled = !state.isSyncingEmbeddings && eligibleProviders.any {
+                                it.id == embeddingProvider && (embeddingModel.isNotBlank() || it.model.isNotBlank())
+                            },
+                        ) {
+                            Text(if (state.isSyncingEmbeddings) strings.embeddingSyncing else strings.embeddingSyncAction)
+                        }
                     }
                     state.lastEmbeddingReport?.let { report ->
                         SettingsSubtitle(
@@ -446,9 +467,14 @@ fun SettingsScreen(state: SaltAppState, isCompact: Boolean = false) {
             SaltHairlineDivider()
             Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)) {
                 banner()
+                val compactBottomInset = LocalSaltCompactBottomBarInset.current
                 key(selectedCategory) {
                     Column(
-                        Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
+                        Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(top = 16.dp, bottom = 16.dp + compactBottomInset),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                         content = details,
                     )

@@ -142,7 +142,7 @@ private class NativeSaltNoteClient(
         note: String,
     ): PageMaterialDto = saltJson.decodeFromString(
         engine.addPageMaterialLocalLinkJson(
-            pageId, title, fileName, fileExt, mimeType, fileSizeBytes.toULong(), localUriOrPath, note,
+            pageId, title, fileName, fileExt, mimeType, fileSizeBytes.coerceAtLeast(0L).toULong(), localUriOrPath, note,
         ),
     )
 
@@ -426,7 +426,7 @@ private class NativeSaltNoteClient(
         saltJson.decodeFromString(engine.testProviderConnectionJson(providerId))
 
     override fun searchNotes(query: String, limit: Int): List<SearchHitDto> =
-        saltJson.decodeFromString(engine.searchNotesJson(query, limit.toUInt()))
+        saltJson.decodeFromString(engine.searchNotesJson(query, limit.coerceIn(1, 200).toUInt()))
 
     override fun getRelatedNotes(pageId: String, limit: Int): List<RelatedNoteSparkDto> =
         saltJson.decodeFromString(engine.getRelatedNotesJson(pageId, limit.coerceIn(1, 20).toUInt()))
@@ -540,7 +540,7 @@ private class NativeSaltNoteClient(
         rating: Int,
         durationMs: Int,
     ): FsrsCardStateDto = saltJson.decodeFromString(
-        engine.submitCardReview(pageId, cardId, rating.toUByte(), durationMs.toUInt()),
+        engine.submitCardReview(pageId, cardId, rating.coerceIn(1, 4).toUByte(), durationMs.coerceAtLeast(0).toUInt()),
     )
 
     override fun getWebDavConfig(): WebDavConfigDto =
@@ -567,9 +567,12 @@ private class NativeSaltNoteClient(
         host: String,
         port: Int,
         expectedFingerprint: String,
-    ): P2pSyncResultDto = saltJson.decodeFromString(
-        engine.syncWithLanPeerJson(host, port.toUShort(), expectedFingerprint),
-    )
+    ): P2pSyncResultDto {
+        require(port in 1..65535) { "Invalid LAN peer port: $port" }
+        return saltJson.decodeFromString(
+            engine.syncWithLanPeerJson(host, port.toUShort(), expectedFingerprint),
+        )
+    }
 
     override fun getSyncPrefs(): LocalSyncPrefsDto =
         saltJson.decodeFromString(engine.getSyncPrefsJson())
@@ -601,9 +604,12 @@ private class NativeSaltNoteClient(
         port: Int,
         expectedFingerprint: String,
         pairingSecret: String,
-    ): P2pSyncResultDto = saltJson.decodeFromString(
-        engine.pairWithLanPeerJson(host, port.toUShort(), expectedFingerprint, pairingSecret),
-    )
+    ): P2pSyncResultDto {
+        require(port in 1..65535) { "Invalid LAN peer port: $port" }
+        return saltJson.decodeFromString(
+            engine.pairWithLanPeerJson(host, port.toUShort(), expectedFingerprint, pairingSecret),
+        )
+    }
 
     override fun syncAllPairedLanPeers(): LanBatchSyncReportDto =
         saltJson.decodeFromString(engine.syncAllPairedLanPeersJson())

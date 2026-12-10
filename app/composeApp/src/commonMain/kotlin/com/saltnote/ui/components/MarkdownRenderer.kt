@@ -79,19 +79,88 @@ val LocalSyncVersion = staticCompositionLocalOf<Long> { 0L }
 val LocalInboxFallbackResolver = staticCompositionLocalOf<((String) -> String?)?> { null }
 val LocalOnOpenImageLightbox = staticCompositionLocalOf<((relPath: String, caption: String?) -> Unit)?> { null }
 
-private object VaultImageBitmapCache {
-    private const val MAX_ENTRIES = 24
+internal object VaultImageBitmapCache {
+    private const val MAX_ENTRIES = 32
     private val map = LinkedHashMap<String, ImageBitmap>(MAX_ENTRIES, 0.75f, true)
 
-    fun get(key: String): ImageBitmap? = map[key]
+    fun get(key: String): ImageBitmap? = synchronized(map) { map[key] }
 
-    fun put(key: String, bmp: ImageBitmap) {
+    fun put(key: String, bmp: ImageBitmap) = synchronized(map) {
         map[key] = bmp
         if (map.size > MAX_ENTRIES) {
             val oldest = map.entries.firstOrNull()?.key
             if (oldest != null) map.remove(oldest)
         }
     }
+}
+
+/**
+ * Loads a vault-relative image asynchronously on [Dispatchers.IO] with LRU caching,
+ * optional fallback path (e.g. thumbnail -> full photo), and automatic retry on [LocalSyncVersion] bumps.
+ */
+@Composable
+fun rememberVaultImageBitmap(
+    vaultPath: String?,
+    primaryRelPath: String?,
+    fallbackRelPath: String? = null,
+): ImageBitmap? {
+    val syncVersion = LocalSyncVersion.current
+    val normPrimary = remember(primaryRelPath) { primaryRelPath?.let(::normalizeVaultImageRelPath) }
+    val normFallback = remember(fallbackRelPath) {
+        fallbackRelPath?.let(::normalizeVaultImageRelPath)?.takeIf { it != normPrimary }
+    }
+    val bitmap by produceState<ImageBitmap?>(
+        initialValue = run {
+            if (vaultPath != null) {
+                normPrimary?.let { VaultImageBitmapCache.get("$vaultPath|$it") }
+                    ?: normFallback?.let { VaultImageBitmapCache.get("$vaultPath|$it") }
+            } else {
+                null
+            }
+        },
+        key1 = vaultPath,
+        key2 = normPrimary,
+        key3 = Triple(normFallback, syncVersion, Unit),
+    ) {
+        if (vaultPath == null || (normPrimary == null && normFallback == null)) {
+            value = null
+            return@produceState
+        }
+        if (normPrimary != null) {
+            val primaryKey = "$vaultPath|$normPrimary"
+            val cached = VaultImageBitmapCache.get(primaryKey)
+            if (cached != null) {
+                value = cached
+                return@produceState
+            }
+            val loaded = withContext(Dispatchers.IO) {
+                loadImageBitmapFromVault(vaultPath, normPrimary)
+            }
+            if (loaded != null) {
+                VaultImageBitmapCache.put(primaryKey, loaded)
+                value = loaded
+                return@produceState
+            }
+        }
+        if (normFallback != null) {
+            val fbKey = "$vaultPath|$normFallback"
+            val cachedFb = VaultImageBitmapCache.get(fbKey)
+            if (cachedFb != null) {
+                value = cachedFb
+                return@produceState
+            }
+            val loadedFb = withContext(Dispatchers.IO) {
+                loadImageBitmapFromVault(vaultPath, normFallback)
+            }
+            if (loadedFb != null) {
+                VaultImageBitmapCache.put(fbKey, loadedFb)
+                value = loadedFb
+                return@produceState
+            }
+        }
+        value = null
+    }
+    return bitmap
 }
 
 private sealed interface MarkdownImageState {
@@ -837,7 +906,10 @@ internal fun parseMarkdownBlocks(lines: List<String>): List<MdBlock> {
             val code = codeLines.joinToString("\n")
             val lowerLang = lang.lowercase()
             if (lowerLang == "latex" || lowerLang == "math" || lowerLang == "tex") {
-                result.add(MdBlock.MathBlock(code.trim()))
+                val trimmedMath = code.trim()
+                if (trimmedMath.isNotEmpty()) {
+                    result.add(MdBlock.MathBlock(trimmedMath))
+                }
             } else {
                 result.add(MdBlock.CodeBlock(lang, code))
             }
@@ -959,12 +1031,20 @@ private fun splitParagraphAndImages(line: String): List<MdBlock> {
             if (tail.isNotEmpty()) out.add(MdBlock.Paragraph(tail))
             break
         }
-        val sep = line.indexOf("](", imgStart + 2)
-        if (sep < 0) {
+        val closeBracket = line.indexOf(']', imgStart + 2)
+        if (closeBracket < 0) {
             val rest = line.substring(cursor).trim()
             if (rest.isNotEmpty()) out.add(MdBlock.Paragraph(rest))
             break
         }
+        if (closeBracket + 1 >= n || line[closeBracket + 1] != '(') {
+            // Not a valid `![alt](path)` image syntax; preserve as text up through `]` and keep scanning.
+            val chunk = line.substring(cursor, closeBracket + 1).trim()
+            if (chunk.isNotEmpty()) out.add(MdBlock.Paragraph(chunk))
+            cursor = closeBracket + 1
+            continue
+        }
+        val sep = closeBracket
         val closeParen = line.indexOf(')', sep + 2)
         if (closeParen < 0) {
             val rest = line.substring(cursor).trim()

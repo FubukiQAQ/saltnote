@@ -65,6 +65,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -119,7 +120,9 @@ import com.saltnote.ui.theme.SaltEnergyPair
 import com.saltnote.ui.theme.SaltTheme
 import com.saltnote.ui.theme.energyForHaloPreset
 import com.saltnote.ui.theme.saltTabularNums
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -277,11 +280,7 @@ fun DualCanvasView(
     val visibleImages = remember(images) {
         images.filter { !it.deleted }
     }
-    val decodedImages = remember(vaultPath, visibleImages) {
-        visibleImages.mapNotNull { node ->
-            loadImageBitmapFromVault(vaultPath, node.assetRelPath)?.let { bmp -> node to bmp }
-        }
-    }
+    val decodedImages = rememberDecodedCanvasImages(vaultPath, visibleImages)
     val visibleHalos = remember(halos, activeCanvasId) {
         halos.filter { it.canvasId == activeCanvasId || (it.canvasId == null && activeCanvasId == "main") }
     }
@@ -886,7 +885,11 @@ fun DualCanvasView(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 IconButton(
-                    onClick = { onPanZoom(0f, 0f, 1f / 1.2f, 400f, 300f) },
+                    onClick = {
+                        val cx = if (viewportSize.width > 0) viewportSize.width * 0.5f else 400f
+                        val cy = if (viewportSize.height > 0) viewportSize.height * 0.5f else 300f
+                        onPanZoom(0f, 0f, 1f / 1.2f, cx, cy)
+                    },
                     modifier = Modifier.size(28.dp),
                 ) {
                     Icon(Icons.Rounded.Remove, strings.zoomOutDesc, modifier = Modifier.size(16.dp))
@@ -897,7 +900,11 @@ fun DualCanvasView(
                     modifier = Modifier.clickable { onResetViewport() },
                 )
                 IconButton(
-                    onClick = { onPanZoom(0f, 0f, 1.2f, 400f, 300f) },
+                    onClick = {
+                        val cx = if (viewportSize.width > 0) viewportSize.width * 0.5f else 400f
+                        val cy = if (viewportSize.height > 0) viewportSize.height * 0.5f else 300f
+                        onPanZoom(0f, 0f, 1.2f, cx, cy)
+                    },
                     modifier = Modifier.size(28.dp),
                 ) {
                     Icon(Icons.Rounded.Add, strings.zoomInDesc, modifier = Modifier.size(16.dp))
@@ -1155,11 +1162,10 @@ fun CompactCanvasPreview(
     val density = LocalDensity.current
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
 
-    val decodedImages = remember(vaultPath, images) {
-        images.filter { !it.deleted }.mapNotNull { node ->
-            loadImageBitmapFromVault(vaultPath, node.assetRelPath)?.let { bmp -> node to bmp }
-        }
+    val visibleImages = remember(images) {
+        images.filter { !it.deleted }
     }
+    val decodedImages = rememberDecodedCanvasImages(vaultPath, visibleImages)
     val visibleHalos = remember(halos, activeCanvasId) {
         halos.filter { it.canvasId == activeCanvasId || (it.canvasId == null && activeCanvasId == "main") }
     }
@@ -1296,6 +1302,61 @@ fun CompactCanvasPreview(
                     Icon(Icons.Rounded.CenterFocusStrong, strings.resetViewportDesc, modifier = Modifier.size(16.dp))
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun rememberDecodedCanvasImages(
+    vaultPath: String,
+    visibleImages: List<CanvasImageNodeDto>,
+): List<Pair<CanvasImageNodeDto, ImageBitmap>> {
+    val syncVersion = LocalSyncVersion.current
+    val assetPaths = remember(visibleImages) {
+        visibleImages.map { it.assetRelPath }.distinct()
+    }
+    val bitmapsByPath by produceState<Map<String, ImageBitmap>>(
+        initialValue = buildMap {
+            assetPaths.forEach { rel ->
+                VaultImageBitmapCache.get("$vaultPath|$rel")?.let { put(rel, it) }
+            }
+        },
+        key1 = vaultPath,
+        key2 = assetPaths,
+        key3 = syncVersion,
+    ) {
+        if (assetPaths.isEmpty()) {
+            value = emptyMap()
+            return@produceState
+        }
+        val resolved = LinkedHashMap<String, ImageBitmap>(assetPaths.size)
+        val missing = mutableListOf<String>()
+        for (rel in assetPaths) {
+            val cached = VaultImageBitmapCache.get("$vaultPath|$rel")
+            if (cached != null) {
+                resolved[rel] = cached
+            } else {
+                missing.add(rel)
+            }
+        }
+        if (missing.isNotEmpty()) {
+            val decoded = withContext(Dispatchers.IO) {
+                buildMap {
+                    for (rel in missing) {
+                        loadImageBitmapFromVault(vaultPath, rel)?.let { put(rel, it) }
+                    }
+                }
+            }
+            decoded.forEach { (rel, bmp) ->
+                VaultImageBitmapCache.put("$vaultPath|$rel", bmp)
+                resolved[rel] = bmp
+            }
+        }
+        value = resolved
+    }
+    return remember(visibleImages, bitmapsByPath) {
+        visibleImages.mapNotNull { node ->
+            bitmapsByPath[node.assetRelPath]?.let { bmp -> node to bmp }
         }
     }
 }
@@ -1475,7 +1536,7 @@ private fun DraggableHaloPin(
 
     val centerScreenX = worldX * zoom + panX + dragDeltaPx.x
     val centerScreenY = worldY * zoom + panY + dragDeltaPx.y
-    if (viewportSize.width > 0 && viewportSize.height > 0) {
+    if (dragDeltaPx == Offset.Zero && viewportSize.width > 0 && viewportSize.height > 0) {
         if (centerScreenX < -64f || centerScreenX > viewportSize.width + 64f ||
             centerScreenY < -64f || centerScreenY > viewportSize.height + 64f
         ) {

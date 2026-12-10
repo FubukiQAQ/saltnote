@@ -537,6 +537,13 @@ pub struct SaltEngine {
     secrets: Arc<dyn SecretResolver>,
     spatial_cache: Arc<RwLock<HashMap<(String, String), CanvasSpatialIndex>>>,
     p2p_node: Arc<Mutex<Option<Arc<LanP2pNode>>>>,
+    webdav_sync_lock: Mutex<()>,
+}
+
+impl Drop for SaltEngine {
+    fn drop(&mut self) {
+        self.stop_lan_p2p();
+    }
 }
 
 #[uniffi::export]
@@ -566,6 +573,7 @@ impl SaltEngine {
             secrets,
             spatial_cache: Arc::new(RwLock::new(HashMap::new())),
             p2p_node: Arc::new(Mutex::new(None)),
+            webdav_sync_lock: Mutex::new(()),
         }))
     }
 
@@ -1413,7 +1421,8 @@ impl SaltEngine {
             .or(item.payload.thumb_asset_rel_path.clone());
         let webp_slice = img_rel
             .as_deref()
-            .and_then(|rel| std::fs::read(self.vault.paths().root.join(rel)).ok());
+            .and_then(|rel| self.vault.asset_abs_path_checked(rel).ok())
+            .and_then(|path| std::fs::read(path).ok());
 
         let effective_private = snap.meta.is_private || item.is_private;
         let provider = self.resolve_provider(provider_id.as_deref(), webp_slice.is_some())?;
@@ -2246,6 +2255,7 @@ impl SaltEngine {
     }
 
     pub fn sync_webdav_with_policy_json(&self, is_metered: bool) -> Result<String, FfiError> {
+        let _sync_guard = self.webdav_sync_lock.lock();
         let cfg = self.vault.load_webdav_config()?;
         if !cfg.enabled {
             return Err(FfiError::InvalidInput {
@@ -2299,22 +2309,8 @@ impl SaltEngine {
     }
 
     pub fn start_lan_p2p(&self, enable_mdns: bool) -> Result<String, FfiError> {
-        let _guard = GLOBAL_RUNTIME.enter();
-        let mut slot = self.p2p_node.lock();
-        if let Some(existing) = slot.as_ref() {
-            return Ok(self.build_lan_node_info_json(existing));
-        }
-        let hook = self.make_remote_sync_hook();
-        let relay = self.make_salt_relay_handler();
-        let node = Arc::new(LanP2pNode::start_with_relay(
-            Arc::clone(&self.vault),
-            enable_mdns,
-            Some(hook),
-            Some(relay),
-        )?);
-        let json = self.build_lan_node_info_json(&node);
-        *slot = Some(node);
-        Ok(json)
+        let node = self.ensure_lan_p2p_node(enable_mdns)?;
+        Ok(self.build_lan_node_info_json(&node))
     }
 
     pub fn stop_lan_p2p(&self) {
@@ -2577,7 +2573,13 @@ impl SaltEngine {
         let _guard = GLOBAL_RUNTIME.enter();
         let mut slot = self.p2p_node.lock();
         if let Some(existing) = slot.as_ref() {
-            return Ok(Arc::clone(existing));
+            if !enable_discovery || existing.is_discovery_enabled() {
+                return Ok(Arc::clone(existing));
+            }
+            // Upgrade discovery-less background sync node so LAN mDNS/UDP discovery becomes active.
+            if let Some(old) = slot.take() {
+                old.shutdown();
+            }
         }
         let hook = self.make_remote_sync_hook();
         let relay = self.make_salt_relay_handler();
@@ -2969,10 +2971,13 @@ async fn enrich_inbox_item_impl(
         _ => (None, None),
     };
     let media_bytes = match media_rel {
-        Some(rel) => Some(
-            std::fs::read(vault.paths().root.join(&rel))
-                .map_err(|e| FfiError::Internal { detail: e.to_string() })?,
-        ),
+        Some(rel) => {
+            let safe_path = vault.asset_abs_path_checked(&rel)?;
+            Some(
+                std::fs::read(safe_path)
+                    .map_err(|e| FfiError::Internal { detail: e.to_string() })?,
+            )
+        }
         None => None,
     };
 

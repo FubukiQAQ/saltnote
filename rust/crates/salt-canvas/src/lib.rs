@@ -588,6 +588,9 @@ pub fn render_canvas_slice_webp(
             if node.deleted || !node.bbox().intersects(&padded_bbox) {
                 continue;
             }
+            if !is_safe_canvas_asset_rel_path(&node.asset_rel_path) {
+                continue;
+            }
             let path = root.join(&node.asset_rel_path);
             if let Ok(raw) = std::fs::read(&path) {
                 if let Ok(decoded) = image::load_from_memory(&raw) {
@@ -643,13 +646,21 @@ pub fn render_canvas_slice_webp(
             let x1 = (w[1].x * sx + tx - padded_bbox.min_x) * scale;
             let y1 = (w[1].y * sy + ty - padded_bbox.min_y) * scale;
             let avg_p = (w[0].pressure + w[1].pressure) * 0.5;
-            let rad = (stroke.base_width * scale * 0.5 * (0.4 + 0.8 * avg_p)).max(1.0);
+            let world_w = match stroke.brush {
+                BrushKind::Highlighter => (stroke.base_width * 3.0).max(6.0),
+                _ => stroke.base_width * (0.4 + 0.8 * avg_p),
+            };
+            let rad = (world_w * scale * 0.5).max(1.0);
             draw_capsule(&mut canvas, x0, y0, x1, y1, rad, color);
         }
         if pts.len() == 1 {
             let x0 = (pts[0].x * sx + tx - padded_bbox.min_x) * scale;
             let y0 = (pts[0].y * sy + ty - padded_bbox.min_y) * scale;
-            let rad = (stroke.base_width * scale * 0.5).max(1.5);
+            let world_w = match stroke.brush {
+                BrushKind::Highlighter => (stroke.base_width * 3.0).max(6.0),
+                _ => stroke.base_width,
+            };
+            let rad = (world_w * scale * 0.5).max(1.5);
             draw_capsule(&mut canvas, x0, y0, x0, y0, rad, color);
         }
     }
@@ -659,6 +670,32 @@ pub fn render_canvas_slice_webp(
         .write_to(&mut buf, ImageFormat::WebP)
         .map_err(|e| SaltError::Io(format!("Failed to encode WebP slice: {e}")))?;
     Ok(buf.into_inner())
+}
+
+fn is_safe_canvas_asset_rel_path(rel: &str) -> bool {
+    let trimmed = rel.trim();
+    if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.contains('\\') {
+        return false;
+    }
+    let path = Path::new(trimmed);
+    if path.is_absolute() {
+        return false;
+    }
+    let mut comps = path.components();
+    let Some(std::path::Component::Normal(first)) = comps.next() else {
+        return false;
+    };
+    if first != "assets" {
+        return false;
+    }
+    let mut has_child = false;
+    for c in comps {
+        match c {
+            std::path::Component::Normal(_) => has_child = true,
+            _ => return false,
+        }
+    }
+    has_child
 }
 
 fn draw_capsule(

@@ -9,7 +9,9 @@ import com.saltnote.bridge.SaltNoteClient
 import com.saltnote.bridge.SearchHitDto
 import com.saltnote.bridge.SecretVault
 import com.saltnote.bridge.StrokeSample
+import com.saltnote.bridge.SyncReportDto
 import com.saltnote.bridge.openSaltNoteClient
+import com.saltnote.ui.state.AutoSyncStateKind
 import com.saltnote.ui.state.EditorViewMode
 import com.saltnote.ui.state.NavTab
 import com.saltnote.ui.state.SaltAppState
@@ -276,6 +278,35 @@ class SaltAppWorkflowTest {
             assertFalse(onAppThread { isMicroSessionFinished }, "A failed rating finished the session")
             assertTrue(onAppThread { snackbarMessage != null }, "The app should communicate the save failure")
         }
+    }
+
+    @Test
+    fun webDavSyncSurfacesReportErrorsAndDisposingFlushesPendingTitle() = withWorkflowVault { vault ->
+        val initial = vault.open()
+        val page = initial.createPage("Original Title", "study", false, emptyList(), "Body")
+        val erroredClient = object : SaltNoteClient by initial {
+            override fun syncWebDavNow(isMetered: Boolean): SyncReportDto = SyncReportDto(
+                uploadedDeltas = 1,
+                errors = listOf("403 Forbidden listing remote manifests"),
+            )
+        }
+
+        vault.withState(erroredClient) {
+            awaitState { activePage?.meta?.pageId == page.pageId }
+            onAppThread {
+                updatePageTitle("Renamed Before Close")
+                triggerWebDavSync()
+            }
+            awaitState { !isSyncingWebDav && lastSyncReport != null }
+            assertEquals(AutoSyncStateKind.Error, onAppThread { autoSyncStatus.kind })
+            assertTrue(onAppThread { snackbarMessage.orEmpty().contains("403 Forbidden") })
+            onAppThread {
+                dispose()
+                client.flushDeltas()
+            }
+        }
+
+        assertEquals("Renamed Before Close", vault.open().getPageSnapshot(page.pageId).meta.title)
     }
 }
 

@@ -1803,8 +1803,9 @@ fn effective_review_logs<'a>(raw_logs: &[&'a ReviewLog]) -> Vec<&'a ReviewLog> {
             continue;
         }
         if let Some(prev) = effective_logs.last() {
-            if log.reviewed_at_utc.saturating_sub(prev.reviewed_at_utc)
-                <= CROSS_DEVICE_DEDUP_WINDOW_MS
+            if log.device_id != prev.device_id
+                && log.reviewed_at_utc.saturating_sub(prev.reviewed_at_utc)
+                    <= CROSS_DEVICE_DEDUP_WINDOW_MS
             {
                 // Concurrent cross-device check-in within 15 minutes -> collapse into single effective review
                 continue;
@@ -1934,8 +1935,8 @@ fn build_highlighted_snippet(body: &str, query: &str) -> String {
     let lower_body = body.to_lowercase();
     let lower_q = q.to_lowercase();
     if let Some(byte_idx) = lower_body.find(&lower_q) {
-        let prefix_chars = body[..byte_idx].chars().count();
         let chars: Vec<char> = body.chars().collect();
+        let prefix_chars = lower_body[..byte_idx].chars().count().min(chars.len());
         let start = prefix_chars.saturating_sub(36);
         let end = (prefix_chars + q.chars().count() + 64).min(chars.len());
         let raw_slice: String = chars[start..end].iter().collect();
@@ -2405,7 +2406,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "known issue: the cross-device dedup window also drops same-device reviews"]
     fn review_regression_again_then_good_on_the_same_device_updates_the_schedule() {
         let reviewed_at = 1_700_000_000_000;
         let card = FlashCard {
@@ -2443,6 +2443,17 @@ mod tests {
         assert_eq!(after_retry.reps, 2);
         assert_eq!(after_retry.last_review_utc, Some(good.reviewed_at_utc));
         assert!(after_retry.due_at_utc > good.reviewed_at_utc);
+    }
+
+    #[test]
+    fn highlighted_snippet_handles_unicode_casefold_length_expansion() {
+        // Turkish capital dotted I ('İ', 2 UTF-8 bytes) lowercases to "i\u{307}" (3 UTF-8 bytes).
+        let body = "İstanbul İİİİİ physics thermodynamics note";
+        let snippet = build_highlighted_snippet(body, "thermodynamics");
+        assert!(snippet.contains("thermodynamics"));
+        let sharp_s = "Groẞe Straße calculus";
+        let snippet2 = build_highlighted_snippet(sharp_s, "calculus");
+        assert!(snippet2.contains("calculus"));
     }
 
     #[test]

@@ -10,8 +10,22 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import com.saltnote.bridge.RenderStrokeDto
 import kotlin.math.abs
 
+private data class StrokeGeometrySignature(
+    val pointValues: Int,
+    val baseWidthBits: Int,
+    val brush: String,
+    val minXBits: Int,
+    val minYBits: Int,
+    val maxXBits: Int,
+    val maxYBits: Int,
+    val firstXBits: Int,
+    val firstYBits: Int,
+    val lastXBits: Int,
+    val lastYBits: Int,
+)
+
 private data class CachedStrokeGeometry(
-    val signature: Int,
+    val signature: StrokeGeometrySignature,
     val isSinglePath: Boolean,
     val uniformWidth: Float,
     val singlePath: Path?,
@@ -27,7 +41,20 @@ private object DryStrokePathCache {
 
     fun getOrBuild(stroke: RenderStrokeDto): CachedStrokeGeometry {
         val data = stroke.pointsXyp
-        val sig = data.size * 31 + stroke.baseWidth.toBits() + stroke.brush.hashCode()
+        val lastBase = if (data.size >= 3) data.size - 3 else -1
+        val sig = StrokeGeometrySignature(
+            pointValues = data.size,
+            baseWidthBits = stroke.baseWidth.toBits(),
+            brush = stroke.brush,
+            minXBits = stroke.bbox.minX.toBits(),
+            minYBits = stroke.bbox.minY.toBits(),
+            maxXBits = stroke.bbox.maxX.toBits(),
+            maxYBits = stroke.bbox.maxY.toBits(),
+            firstXBits = if (data.size >= 2) data[0].toBits() else 0,
+            firstYBits = if (data.size >= 2) data[1].toBits() else 0,
+            lastXBits = if (lastBase >= 0) data[lastBase].toBits() else 0,
+            lastYBits = if (lastBase >= 0) data[lastBase + 1].toBits() else 0,
+        )
         val cached = synchronized(cache) { cache[stroke.strokeId] }
         if (cached != null && cached.signature == sig) {
             return cached
@@ -39,7 +66,7 @@ private object DryStrokePathCache {
         return built
     }
 
-    private fun buildGeometry(stroke: RenderStrokeDto, sig: Int): CachedStrokeGeometry {
+    private fun buildGeometry(stroke: RenderStrokeDto, sig: StrokeGeometrySignature): CachedStrokeGeometry {
         val data = stroke.pointsXyp
         val count = data.size / 3
         val isHighlighter = StrokeGeometry.isHighlighter(stroke.brush)

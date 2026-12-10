@@ -427,6 +427,18 @@ class SaltUiComponentsTest {
         assertTrue(paragraphs.any { it.text == "Intro paragraph" })
         assertTrue(paragraphs.any { it.text == "Before" })
         assertTrue(paragraphs.any { it.text == "after" })
+
+        // Empty latex fence produces no empty MathBlock; unclosed `![` before a regular link stays text
+        val edgeCases = parseMarkdownBlocks(
+            listOf(
+                "```latex",
+                "   ",
+                "```",
+                "Prefix ![unclosed] and [Normal Link](https://example.com)",
+            ),
+        )
+        assertTrue(edgeCases.filterIsInstance<MdBlock.MathBlock>().isEmpty())
+        assertTrue(edgeCases.filterIsInstance<MdBlock.Image>().isEmpty())
     }
 
     @Test
