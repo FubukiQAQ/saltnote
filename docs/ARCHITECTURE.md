@@ -118,7 +118,7 @@ flowchart TD
   - `halos` (`LoroMap`)：盐晕标注与 AI 结果，v0.5a 向后兼容扩展了 `thread: Vec<HaloTurn>`、`citations: Vec<HaloCitation>`、`source_is_private: bool`（老版本反序列化自动提供默认值）。
   - `cards` (`LoroMap`)：FSRS 闪卡主数据，v0.5a 扩展了 `card_kind`（如 `"atomic_split"`）、`hint_text`、`misconception_note` 及归档标志。
   - `fsrs_logs` (`LoroList`)：追加写复习事件日志，与 `cards` 分离以避免多端并发复习相互覆盖。
-- **持久化与原子性**：所有对 `LoroDoc` 的修改先受 `wal_lock` 保护写入 `.saltnote/local/wal.bin`；`VaultStore::open` 启动时先重放磁盘 `deltas/`，再重放未刷盘的 `wal.bin`；Leech 卡拆分（`replace_leech_card_with_splits`）在单次 WAL 写入中同时归档原卡并生成 1–3 张新原子卡，保留复习日志完整性。
+- **持久化、WAL 压缩与安全边界**：所有对 `LoroDoc` 的修改先受 `wal_lock` 保护写入 `.saltnote/local/wal.bin`；`VaultStore::open` 启动时先重放磁盘 `deltas/`，再重放未刷盘的 `wal.bin`；`flush_page_delta` 仅在落盘前后 `oplog_vv` 未继续变化时移除脏标记，防止并发写入漏刷盘；`flush_all_dirty_deltas()` 在全部干净落盘后通过 `try_compact_wal_if_clean()` 严格按锁序安全截断压缩 `wal.bin`；`import_delta_packet_bytes` 强制校验 `device_id`/`page_id` 合法路径段以防目录穿越；Markdown 导出使用 `page_id` 末尾 8 位随机段避免同名碰撞并禁止导出到当前 Vault 内部；Leech 卡拆分（`replace_leech_card_with_splits`）在单次 WAL 写入中同时归档原卡并生成 1–3 张新原子卡，保留复习日志完整性。
 
 ### 3.3 SQLite 派生索引 Schema（`IntelEngine` in [salt-intel](../rust/crates/salt-intel/src/lib.rs)）
 
@@ -162,7 +162,7 @@ flowchart TD
 ### 5.1 双模画布与低延迟湿墨（[salt-canvas](../rust/crates/salt-canvas/src/lib.rs) + `PlatformInkSurface`）
 
 1. **实时湿墨层**：Android 在 `PlatformInkSurface` 使用硬件加速与 `androidx.input:input-motionprediction` 预测笔迹路径，支持仅手写笔防误触（`stylusOnlyMode`）与内联画布滚动透传；Desktop 将鼠标速度映射为模拟压感与滚轮/双指缩放。
-2. **数据压缩与平滑**：抬笔后原始采样经 `OneEuroFilter` 去抖，以每点 **16 字节**的紧密二进制结构写入 Loro（`compress_stroke`），支持实时 `tessellate_stroke` LOD 网格三角化渲染，兼顾 10,000+ 笔画页面流畅缩放与低 CRDT 存储开销。
+2. **数据压缩、平滑与异步渲染缓存**：抬笔后原始采样经 `OneEuroFilter` 去抖，以每点 **16 字节**的紧密二进制结构写入 Loro（`compress_stroke`），支持实时 `tessellate_stroke` LOD 网格三角化渲染，兼顾 10,000+ 笔画页面流畅缩放与低 CRDT 存储开销；干墨路径缓存 `DryStrokePathCache` 以包围盒与起止点几何签名作为键值，确保笔画平移/缩放后即时失效重建；画布与页面中的 Vault 图片统一经 `rememberVaultImageBitmap` / `rememberDecodedCanvasImages` 在 `Dispatchers.IO` 异步解码并写入带同步锁的 LRU 缓存，同时响应 `LocalSyncVersion` 自动刷新。
 3. **空间检索与盐晕提取**：每页画布维护基于 `rstar` 的 `CanvasSpatialIndex`，支撑视口剔除查询（`query_rect`）、橡皮擦碰撞（`query_eraser_hits`）与圈选套索（`resolve_lasso_selection`）。圈选触发 Halo 时，引擎依据预设策略裁剪高精度 WebP 画布局部切片（`render_canvas_slice_webp`）或抽取锚点周边文本（`extract_markdown_context`）。
 
 ### 5.2 文档编辑交互与严格选区 SaltHalo（[DocumentEditingUtils.kt](../app/composeApp/src/commonMain/kotlin/com/saltnote/ui/components/DocumentEditingUtils.kt) + [DocumentEditorView.kt](../app/composeApp/src/commonMain/kotlin/com/saltnote/ui/components/DocumentEditorView.kt)）
@@ -246,8 +246,8 @@ flowchart LR
 
 | 同步引擎 | 传输与安全层 | 核心机制与策略 |
 | :--- | :--- | :--- |
-| **局域网 P2P (`LanP2pNode`)** | mDNS (`_saltsync._tcp.local.`) + UDP Beacon (`47822`) + QUIC (`47821`) 双向 mTLS 1.3 | 自签 Ed25519 证书指纹钉扎；256-bit Pairing Token / 6 位 PIN（10 分钟有效期，累计 5 次错误强制锁定并轮换）；二进制帧协议 `SLTV2`（`FRAME_PAIR_REQ 0x01` ~ `FRAME_ASSET 0x13`、`FRAME_RELAY_REQ/RESP 0x20/0x21`、`FRAME_ERROR 0x7F`）；支持流式 64KB 分块传输画布切片与 `VaultAsset` 资料，以及 `SaltRelay` 将手机端语音/照片转发到桌面端局域网大模型富化 |
-| **云端 WebDAV (`WebDavSyncClient`)** | Apache OpenDAL (`services-webdav`) + `reqwest` (`rustls`) | 单写者增量模式：上传本地 `deltas/` 与引用资产（`VaultStore::collect_referenced_assets()` 将 `VaultAsset` 资料登记为 `is_lightweight = false` 非轻量资产，`LocalLink` 不进入同步清单），采用原子 `PUT *.tmp -> MOVE` 防半写损坏，仅更新自身 `manifests/{device_id}.json`；遇 HTTP 429/网络波动执行指数退避 (`2s -> 4s -> 8s -> 30s`)；**计费网络策略**自动延迟超过门槛的非轻量附件（含大体积 `VaultAsset` 资料），仅同步文本 delta 与小缩略图；硬编码排除 `.saltnote/local/**` |
+| **局域网 P2P (`LanP2pNode`)** | mDNS (`_saltsync._tcp.local.`) + UDP Beacon (`47822`) + QUIC (`47821`) 双向 mTLS 1.3 | 自签 Ed25519 证书指纹钉扎；256-bit Pairing Token / 6 位 PIN（10 分钟有效期，累计 5 次错误强制锁定并轮换）；二进制帧协议 `SLTV2`（`FRAME_PAIR_REQ 0x01` ~ `FRAME_ASSET 0x13`、`FRAME_RELAY_REQ/RESP 0x20/0x21`、`FRAME_ERROR 0x7F`）；支持流式 64KB 分块传输画布切片与 `VaultAsset` 资料、入站同步自动刷新已配对设备最新 IP（不覆盖端口）、本机 IP 漫游时同步重注册 mDNS、`SaltRelay`（120s 推理读超时）局域网大模型富化中继，以及 `LanP2pNode` / `SaltEngine` 的 `Drop` 自动停机清理 |
+| **云端 WebDAV (`WebDavSyncClient`)** | Apache OpenDAL (`services-webdav`) + `reqwest` (`rustls`) | 单写者增量模式：通过 `SaltEngine::webdav_sync_lock` 串行化同步；上传本地 `deltas/` 与引用资产（`VaultStore::collect_referenced_assets()` 将 `VaultAsset` 资料登记为 `is_lightweight = false` 非轻量资产，`LocalLink` 不进入同步清单），采用带 ULID nonce 的原子 `PUT *.tmp -> MOVE` 防并发覆盖与半写损坏，仅更新自身 `manifests/{device_id}.json`；列举远端清单与下载资产时严格区分 `NotFound` 与 403/权限/落盘失败并写入 `SyncReport.errors`，建目录遇离线/鉴权失败立即中止，校验远端路径段安全；遇 HTTP 429/网络波动执行指数退避 (`2s -> 4s -> 8s -> 30s`)；**计费网络策略**自动延迟超过门槛的非轻量附件（含大体积 `VaultAsset` 资料），仅同步文本 delta 与小缩略图；硬编码排除 `.saltnote/local/**` |
 
 ---
 
@@ -255,7 +255,7 @@ flowchart LR
 
 ### 6.1 状态管理、自适应布局与国际化的组织
 
-- **全局状态中枢（[SaltAppState.kt](../app/composeApp/src/commonMain/kotlin/com/saltnote/ui/state/SaltAppState.kt)）**：单向维护页面列表、多画布/子文档/资料夹切换（`EditorViewMode`：`Canvas` / `Document` / `Materials`）、`pageMaterials` 与 `allMaterials` 状态列表、`activeDocumentSelection` 选区状态、`uiPrefs`（含 `editorAutoPairDelimiters`、`defaultMaterialStorageMode`、`defaultStylusOnlyMode`、`defaultDocumentLayout`）、输入防抖刷盘、流式 Halo 气泡（`activeCrystal`）、微复习状态、Mastery Radar、Weakness Briefing（`WeaknessBriefingState`）、同步进度与 Toast 提示。
+- **全局状态中枢（[SaltAppState.kt](../app/composeApp/src/commonMain/kotlin/com/saltnote/ui/state/SaltAppState.kt)）**：单向维护页面列表、多画布/子文档/资料夹切换（`EditorViewMode`：`Canvas` / `Document` / `Materials`）、`pageMaterials` 与 `allMaterials` 状态列表、`activeDocumentSelection` 选区状态、`uiPrefs`（含 `editorAutoPairDelimiters`、`defaultMaterialStorageMode`、`defaultStylusOnlyMode`、`defaultDocumentLayout`）、输入防抖与退出/切后台同步落盘（`flushPendingDraftsBlocking`）、取消旧请求并带请求 ID 守卫的检索队列、通过 `syncMutex` 串行化的自动/手动 WebDAV 与 LAN 同步、切库全量状态复位、流式 Halo 气泡（`activeCrystal`）、微复习状态、Mastery Radar、Weakness Briefing（`WeaknessBriefingState`）、同步进度与错误 Toast 提示。
 - **6 大主导航（`NavTab`）**：`Home`（今日工作台/雷达）、`Hub`（盐池碎片与语音/拍照采集）、`Notes`（三模笔记工作区：画布 / 文档 / 资料夹，及侧边栏「笔记 / 全部资料」双视图切换）、`Review`（FSRS 闪卡与主动回忆）、`Sync`（WebDAV 与局域网互传/扫码配对）、`Settings`（五类响应式设置页）。
 - **设置页五类响应式结构（[SettingsScreen.kt](../app/composeApp/src/commonMain/kotlin/com/saltnote/ui/screens/SettingsScreen.kt)）**：
   - 将原先冗长单页拆分为 `SettingsCategory` 五类：`General`（主题与语言）、`AiModels`（默认角色路由、供应商配置与连接测试，供应商卡片默认折叠）、`Intelligence`（Vault Grounding 与独立 Embeddings 向量同步卡片）、`StorageAndEditor`（Vault 目录切换、路径一键复制、Markdown 备份导出，以及默认资料存储模式/分隔符配对/仅手写笔/默认文档排版 4 项本机偏好）、`About`（版本与设备信息）。
@@ -282,7 +282,7 @@ flowchart LR
 ### 6.3 平台层与生命周期入口
 
 - **平台抽象（[PlatformHooks.kt](../app/composeApp/src/commonMain/kotlin/com/saltnote/ui/platform/PlatformHooks.kt)）**：通过 Kotlin Multiplatform `expect / actual` 为 Android 与 Desktop 分别提供目录/备份导出选择器（`pickVaultDirectory`、`exportMarkdownBackupWithPicker`）、资料文件选择与跨端打开/定位/流式暂存钩子（`pickMaterialFile`、`stageMaterialSourceFile`、`openMaterialExternally`、`revealMaterialInFolder`）、剪贴板、Ogg 录音/播放、网络与计费状态监听、局域网组播锁（`WifiManager.MulticastLock`）、CameraX 拍照与扫码、以及高帧率 `PlatformInkSurface`。
-- **Android 多入口单例协同（[SaltClientRegistry.kt](../app/androidApp/src/main/kotlin/com/saltnote/android/SaltClientRegistry.kt)）**：[MainActivity.kt](../app/androidApp/src/main/kotlin/com/saltnote/android/MainActivity.kt)（注册 SAF `OpenDocumentTree`、`OpenDocument` 资料选择器与 `FileProvider` 查看器协同）、系统分享接收 [ShareIngestActivity.kt](../app/androidApp/src/main/kotlin/com/saltnote/android/ShareIngestActivity.kt)、桌面小组件 [SaltInboxWidget.kt](../app/androidApp/src/main/kotlin/com/saltnote/android/SaltInboxWidget.kt) 与下拉快捷磁贴 [SaltQuickTiles.kt](../app/androidApp/src/main/kotlin/com/saltnote/android/SaltQuickTiles.kt) 共享同一个进程级 `SaltNoteClient` 单例，彻底避免多引擎并发打开带来的 WAL 与 SQLite 锁竞争，并在后台采集后智能触发 LAN / WebDAV 尽力同步。
+- **Android 多入口单例协同（[SaltClientRegistry.kt](../app/androidApp/src/main/kotlin/com/saltnote/android/SaltClientRegistry.kt)）**：[MainActivity.kt](../app/androidApp/src/main/kotlin/com/saltnote/android/MainActivity.kt)（注册 SAF `OpenDocumentTree`、`OpenDocument` 资料选择器与 `FileProvider` 查看器协同；`onPause()` 先调用 `flushPendingDraftsBlocking()` 再刷盘 `flushDeltas()`，`onDestroy()` 清空全部 `AndroidPlatformContext` Activity 桥接防内存泄漏）、系统分享接收 [ShareIngestActivity.kt](../app/androidApp/src/main/kotlin/com/saltnote/android/ShareIngestActivity.kt)、桌面小组件 [SaltInboxWidget.kt](../app/androidApp/src/main/kotlin/com/saltnote/android/SaltInboxWidget.kt) 与下拉快捷磁贴 [SaltQuickTiles.kt](../app/androidApp/src/main/kotlin/com/saltnote/android/SaltQuickTiles.kt) 共享同一个进程级 `SaltNoteClient` 单例，彻底避免多引擎并发打开带来的 WAL 与 SQLite 锁竞争，并在后台采集后智能触发 LAN / WebDAV 尽力同步。
 - **Desktop 入口（[Main.kt](../app/composeApp/src/desktopMain/kotlin/com/saltnote/desktop/Main.kt)）**：使用默认 `1280x820dp` 窗口承载 `SaltNoteApp`，窗口关闭时依次调用 `appState.dispose()`、`client.flushDeltas()` 与 `client.stopLanP2p()` 确保零丢失落盘与端口释放。
 
 ---
@@ -293,13 +293,13 @@ flowchart LR
 
 | 验证目标 | 执行命令 | 备注 |
 | :--- | :--- | :--- |
-| **Rust 工作区单测与混沌测试** | `cd rust; cargo test --workspace` | 涵盖 CRDT 收敛、WAL 恢复、FSRS、FTS5/向量混合、Router SSE 与隐私守卫、QUIC/WebDAV，以及 v0.5b 双模式资料/100 MiB 上限/FTS5 资料搜索/严格选区环回测试（v0.5b 基线 72 passed，2 个预留 `review_regression_*` 默认忽略） |
+| **Rust 工作区单测与混沌测试** | `cd rust; cargo test --workspace` | 涵盖 CRDT 收敛、WAL 压缩恢复、路径穿越防护、Markdown 导出防重名、FSRS 同设备复评与跨设备去重、FTS5/向量混合、Router SSE 与隐私守卫、QUIC/WebDAV 403/429 混沌，以及 v0.5b 双模式资料/严格选区环回测试（**78 passed, 0 ignored**） |
 | **桌面端原生 DLL 与 UniFFI 生成** | `.\gradlew.bat :app:nativeBridge:buildRustDesktop :app:nativeBridge:generateUniFFIBindings` | 修改 Rust FFI 签名后执行；可附加 `--rerun-tasks` 强制重编 |
-| **桌面端全套测试（Bridge + Compose）** | `.\gradlew.bat :app:nativeBridge:desktopTest :app:composeApp:desktopTest` | 使用临时 Vault 验证真实 E2E 链路与 Compose 工作流，涵盖 `DesktopBridgeE2ETest`、`DocumentEditingUtilsTest`、`SaltAppWorkflowTest`、`SaltNoteAppInteractionTest` 与 `SaltUiComponentsTest`（v0.5b 基线共 39 passed） |
+| **桌面端全套测试（Bridge + Compose）** | `.\gradlew.bat :app:nativeBridge:desktopTest :app:composeApp:desktopTest` | 使用临时 Vault 验证真实 E2E 链路与 Compose 工作流，涵盖 `DesktopBridgeE2ETest`、`DocumentEditingUtilsTest`、`SaltAppWorkflowTest`、`SaltNoteAppInteractionTest` 与 `SaltUiComponentsTest`（默认套件 **45 passed**） |
 | **桌面端运行应用** | `.\gradlew.bat :app:composeApp:run` | 直接启动 Desktop JVM 客户端 |
 | **Android ARM64 交叉编译与 Debug APK** | `.\gradlew.bat :app:nativeBridge:buildRustAndroidArm64 :app:androidApp:assembleDebug` | 需通过环境变量或 `local.properties` 提供 `ANDROID_HOME` 与 `ANDROID_NDK_HOME`（已验证 NDK `27.2.12479018`） |
 | **Android 分享烟测（需设备/模拟器）** | `.\gradlew.bat :app:nativeBridge:buildRustAndroidArm64 :app:androidApp:connectedSmokeAndroidTest` | 使用独立包名 `com.saltnote.alpha.smoke` |
-| **基线已知缺陷回归集** | `.\gradlew.bat :app:composeApp:desktopTest -PsaltnoteReviewRegressions` / `cd rust; cargo test --workspace --locked --no-fail-fast review_regression_ -- --ignored` | 运行记录在基线提交的待修缺陷复现用例 |
+| **缺陷回归验证集** | `.\gradlew.bat :app:composeApp:desktopTest -PsaltnoteReviewRegressions` / `cd rust; cargo test --workspace --locked --no-fail-fast review_regression_` | 验证全部已修复的审查回归缺陷（Kotlin **3 passed** + Rust **2 passed**，并已纳入 GitHub Actions CI） |
 
 ### 高频排障注意事项
 

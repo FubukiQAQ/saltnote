@@ -22,7 +22,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ ubuntu-latest, windows-latest, macos-latest ]
+        # Use macos-15-intel in CI to avoid GitHub-hosted macOS arm64 pool capacity cancellations
+        # while still verifying macOS Rust dylib, UniFFI bindings, and Compose Desktop tests.
+        os: [ ubuntu-latest, windows-latest, macos-15-intel ]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -32,6 +34,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Build native Rust library, generate UniFFI Kotlin bindings & run Desktop E2E tests
         run: ./gradlew :app:nativeBridge:buildRustDesktop :app:nativeBridge:generateUniFFIBindings :app:nativeBridge:desktopTest :app:composeApp:desktopTest :app:composeApp:desktopMainClasses --console=plain
+      - name: Run Desktop review-regression tests
+        run: ./gradlew :app:composeApp:desktopTest -PsaltnoteReviewRegressions --console=plain
 
   android-arm64-apk:
     name: Android ARM64 Cross-Compile & APK Size Gate

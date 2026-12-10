@@ -12,6 +12,13 @@ Android reports version `0.5.0-beta` with version code `6`. The Compose interfac
 
 The page `materials` Loro map stores syncable metadata and deletion tombstones. Imported bytes use SHA-256-derived paths under `assets/` and follow the existing asset sync rules. Local file paths and content URIs live in `.saltnote/local/material_links.json`. Another device can see a local material's metadata and bind its own copy. Editor preferences are stored in `.saltnote/local/ui_prefs.json`. BYOK secrets stay in the platform secret vault.
 
+## Stability, sync, and rendering hardening
+
+- **Storage & CRDT**: Safely compacts `wal.bin` after clean full flushes, preserves dirty flags across concurrent edits, prevents duplicate-title Markdown export collisions and recursive export into the active vault, validates delta and canvas asset paths against traversal, and fixes same-device FSRS review deduplication and Unicode snippet slicing.
+- **Sync & Lifecycle**: Reports WebDAV manifest listing (e.g. HTTP 403) and asset storage errors instead of swallowing them, aborts offline directory creation early, serializes concurrent WebDAV/LAN syncs, refreshes mDNS on LAN IP roaming and peer `last_host` on incoming sync, flushes pending drafts before exit/Android `onPause`, clears Activity bridges in `onDestroy`, and guards search and vault-switching against stale responses.
+- **UI & Canvas Rendering**: Moves vault image decoding off the Compose UI thread via synchronized LRU caching (`rememberVaultImageBitmap` / `rememberDecodedCanvasImages`) reactive to `LocalSyncVersion`, strengthens `DryStrokePathCache` geometry signatures, enables document outline navigation, guards selection/HSV bounds, and fixes compact bottom-bar insets and two-finger-to-one-finger Android pan transitions.
+
 ## Verification
 
-- Run `.\gradlew.bat :app:nativeBridge:desktopTest :app:composeApp:desktopTest`. The suites cover material storage and reopen behavior, the SaltHalo request payload over loopback HTTP, delimiter handling, locale strings, and settings draft and preference behavior at wide and compact sizes.
+- Run `cd rust && cargo test --workspace` (78 passed, including both un-ignored `review_regression_*` tests).
+- Run `.\gradlew.bat :app:nativeBridge:desktopTest :app:composeApp:desktopTest` and `.\gradlew.bat :app:composeApp:desktopTest -PsaltnoteReviewRegressions`. The suites cover material storage and reopen behavior, SaltHalo loopback payloads, delimiter/selection handling, vault switching, draft persistence on close, search cancellation, locale strings, and settings draft and preference behavior at wide and compact sizes.

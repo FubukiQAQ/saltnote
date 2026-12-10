@@ -78,12 +78,12 @@ cargo test --workspace
 
 桌面测试通过临时资料库覆盖首次启动、快速采集、文档切换、搜索、备份、画布、FSRS 复习与 v0.5a 学习闭环。Android 测试需要支持 `arm64-v8a` 的设备或模拟器，测试包使用独立应用 ID `com.saltnote.alpha.smoke`，覆盖系统分享文本、链接和照片。
 
-以下命令运行审查发现的缺陷回归用例。它们断言修复后的预期行为，在对应缺陷修复前会失败。
+以下命令运行审查发现的缺陷回归用例（对应缺陷均已修复，Rust 侧 `review_regression_*` 已纳入默认 `cargo test --workspace`，不再忽略）：
 
 ```bash
 ./gradlew :app:composeApp:desktopTest -PsaltnoteReviewRegressions
 cd rust
-cargo test --workspace --locked --no-fail-fast review_regression_ -- --ignored
+cargo test --workspace --locked --no-fail-fast review_regression_
 ```
 
 ## 文档导航
