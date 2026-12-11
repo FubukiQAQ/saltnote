@@ -10,6 +10,7 @@ androidxTestRunner = "1.6.2"
 latex = "1.6.3"
 zxing = "3.5.3"
 camerax = "1.4.2"
+pdfbox = "3.0.8"
 
 # AndroidX
 coreKtx = "1.15.0"
@@ -20,6 +21,7 @@ material = "1.12.0"
 glance = "1.1.1"
 
 [libraries]
+pdfbox = { module = "org.apache.pdfbox:pdfbox", version.ref = "pdfbox" }
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
 kotlinx-coroutines-swing = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-swing", version.ref = "coroutines" }
 kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }

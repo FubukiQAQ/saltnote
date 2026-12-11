@@ -40,7 +40,7 @@ fun main() = application {
         onCloseRequest = {
             appState.dispose()
             runCatching { appState.client.flushDeltas() }
-            runCatching { appState.client.stopLanP2p() }
+            runCatching { appState.client.close() }
             exitApplication()
         },
         state = windowState,

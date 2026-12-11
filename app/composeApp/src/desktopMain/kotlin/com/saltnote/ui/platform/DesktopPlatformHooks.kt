@@ -1,5 +1,10 @@
 package com.saltnote.ui.platform
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.apache.pdfbox.Loader
+import org.apache.pdfbox.io.IOUtils
+import org.apache.pdfbox.rendering.PDFRenderer
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -179,6 +184,52 @@ private fun resolveSafeVaultFile(vaultPath: String, relPath: String): File? {
         val target = File(root, cleanRel).canonicalFile
         target.takeIf { it != root && it.toPath().startsWith(root.toPath()) }
     }.getOrNull()
+}
+
+actual suspend fun getPdfPageCount(filePath: String): Int? = withContext(Dispatchers.IO) {
+    try {
+        Loader.loadPDF(previewPdfFile(filePath), IOUtils.createTempFileOnlyStreamCache()).use { it.numberOfPages }
+    } catch (_: Exception) {
+        null
+    }
+}
+
+actual suspend fun renderPdfPageBitmap(
+    filePath: String,
+    pageIndex: Int,
+    targetWidthPx: Int,
+    maxPixels: Int,
+): PdfPageRenderResult = withContext(Dispatchers.IO) {
+    try {
+        Loader.loadPDF(previewPdfFile(filePath), IOUtils.createTempFileOnlyStreamCache()).use { document ->
+            if (pageIndex !in 0 until document.numberOfPages) return@withContext PdfPageRenderResult.Unavailable
+            val page = document.getPage(pageIndex)
+            val crop = page.cropBox
+            val rotated = page.rotation == 90 || page.rotation == 270
+            val width = if (rotated) crop.height else crop.width
+            val height = if (rotated) crop.width else crop.height
+            val scale = pdfPreviewScale(width.toDouble(), height.toDouble(), targetWidthPx, maxPixels)
+                ?: return@withContext PdfPageRenderResult.Unavailable
+            val renderer = PDFRenderer(document).apply { isSubsamplingAllowed = true }
+            // Leave room for PDFBox's float-based DPI conversion at the pixel budget boundary.
+            val image = renderer.renderImageWithDPI(pageIndex, (scale * 72 * 0.999999).toFloat())
+            try {
+                if (image.width.toLong() * image.height > minOf(maxPixels, MAX_PDF_PREVIEW_PIXELS)) {
+                    PdfPageRenderResult.Unavailable
+                } else {
+                    PdfPageRenderResult.Rendered(image.toComposeImageBitmap())
+                }
+            } finally {
+                image.flush()
+            }
+        }
+    } catch (_: Exception) {
+        PdfPageRenderResult.Unavailable
+    }
+}
+
+private fun previewPdfFile(path: String): File = File(path).also {
+    require(it.isFile && it.length() in 1..MAX_VAULT_MATERIAL_BYTES)
 }
 
 actual fun loadImageBitmapFromVault(vaultPath: String, relPath: String): ImageBitmap? {

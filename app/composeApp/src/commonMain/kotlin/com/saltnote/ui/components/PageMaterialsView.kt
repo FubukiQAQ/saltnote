@@ -216,6 +216,8 @@ fun SidebarAllMaterialsView(
     materials: List<MaterialItemViewDto>,
     onOpenMaterial: (MaterialItemViewDto) -> Unit,
     onOpenPage: (String) -> Unit,
+    onPdfWorkflow: (MaterialItemViewDto, Boolean) -> Unit,
+    pendingPdfRuns: Set<String>,
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalSaltStrings.current
@@ -254,10 +256,28 @@ fun SidebarAllMaterialsView(
                                     null
                                 },
                             )
+                            PdfMaterialActions(item, item.material.materialId in pendingPdfRuns, onPdfWorkflow)
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PdfMaterialActions(
+    item: MaterialItemViewDto,
+    hasDraft: Boolean,
+    open: (MaterialItemViewDto, Boolean) -> Unit,
+) {
+    if (item.material.kind != "pdf") return
+    val labels = LocalSaltStrings.current.v07BetaStrings
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(onClick = { open(item, false) }, shape = SaltContours.Pill) { Text(labels.generate) }
+        if (hasDraft) {
+            TextButton(onClick = { open(item, true) }, shape = SaltContours.Pill) { Text(labels.resume) }
         }
     }
 }
@@ -327,6 +347,11 @@ private fun PageMaterialCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            PdfMaterialActions(
+                item,
+                material.materialId in state.pdfWorkflowState.pendingMaterialIds,
+                state::openPdfWorkflowForMaterial,
+            )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { state.openMaterial(item) }) {
                     Icon(Icons.AutoMirrored.Rounded.OpenInNew, labels.openMaterialAction)

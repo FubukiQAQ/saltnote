@@ -46,6 +46,7 @@ kotlin {
         val desktopMain by getting {
             dependencies {
                 implementation(compose.desktop.currentOs)
+                implementation(libs.pdfbox)
                 implementation(libs.kotlinx.coroutines.swing)
             }
         }

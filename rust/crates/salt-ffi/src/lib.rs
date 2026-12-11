@@ -1,3 +1,6 @@
+mod workflow;
+pub use workflow::WorkflowProgressListener;
+
 use once_cell::sync::Lazy;
 use parking_lot::{Mutex, RwLock};
 use salt_canvas::{
@@ -53,6 +56,12 @@ pub enum FfiError {
     NotFound { detail: String },
     #[error("InvalidInput: {detail}")]
     InvalidInput { detail: String },
+    #[error("Conflict: {detail}")]
+    Conflict { detail: String },
+    #[error("PDF extraction ({code}): {detail}")]
+    PdfExtraction { code: String, detail: String },
+    #[error("Invalid study draft: {detail}")]
+    InvalidStudyDraft { detail: String },
     #[error("Cancelled")]
     Cancelled,
     #[error("Internal: {detail}")]
@@ -70,6 +79,12 @@ impl From<SaltError> for FfiError {
             }
             SaltError::InvalidInput(m) => FfiError::InvalidInput { detail: m },
             SaltError::Cancelled => FfiError::Cancelled,
+            SaltError::WorkflowConflict(detail) => FfiError::Conflict { detail },
+            SaltError::PdfExtraction { code, message } => FfiError::PdfExtraction {
+                code: code.as_str().into(),
+                detail: message,
+            },
+            SaltError::InvalidStudyDraft(detail) => FfiError::InvalidStudyDraft { detail },
             other => FfiError::Internal {
                 detail: redact_sensitive_text(&other.to_string()),
             },
@@ -352,6 +367,9 @@ pub struct ReviewCardView {
     pub source_page_title: String,
     pub slice_asset_path: Option<String>,
     pub context_excerpt: Option<String>,
+    pub material_id: Option<String>,
+    pub material_source_ref_id: Option<String>,
+    pub material_page_index: Option<u32>,
 }
 
 impl From<salt_types::ReviewCardView> for ReviewCardView {
@@ -373,6 +391,9 @@ impl From<salt_types::ReviewCardView> for ReviewCardView {
             source_page_title: v.source_page_title,
             slice_asset_path: v.slice_asset_path,
             context_excerpt: v.context_excerpt,
+            material_id: v.material_id,
+            material_source_ref_id: v.material_source_ref_id,
+            material_page_index: v.material_page_index,
         }
     }
 }
@@ -538,10 +559,13 @@ pub struct SaltEngine {
     spatial_cache: Arc<RwLock<HashMap<(String, String), CanvasSpatialIndex>>>,
     p2p_node: Arc<Mutex<Option<Arc<LanP2pNode>>>>,
     webdav_sync_lock: Mutex<()>,
+    workflows: Arc<salt_workflow::WorkflowStore>,
+    workflow_tasks: workflow::WorkflowTasks,
 }
 
 impl Drop for SaltEngine {
     fn drop(&mut self) {
+        self.workflow_tasks.cancel_all();
         self.stop_lan_p2p();
     }
 }
@@ -555,6 +579,7 @@ impl SaltEngine {
         secret_store: Box<dyn PlatformSecretStore>,
     ) -> Result<Arc<Self>, FfiError> {
         let vault = Arc::new(VaultStore::open(&vault_path, Some(device_name))?);
+        let workflows = Arc::new(salt_workflow::WorkflowStore::open(&vault)?);
         let intel = Arc::new(IntelEngine::open(vault.paths().sqlite_path())?);
         intel.rebuild_from_vault(&vault)?;
 
@@ -574,6 +599,8 @@ impl SaltEngine {
             spatial_cache: Arc::new(RwLock::new(HashMap::new())),
             p2p_node: Arc::new(Mutex::new(None)),
             webdav_sync_lock: Mutex::new(()),
+            workflows,
+            workflow_tasks: workflow::WorkflowTasks::default(),
         }))
     }
 

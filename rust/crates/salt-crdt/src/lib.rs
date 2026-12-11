@@ -1,3 +1,7 @@
+mod workflow;
+use workflow::read_json_map;
+pub use workflow::MaterialWorkflowCommitRequest;
+
 use chrono::{TimeZone, Utc};
 use loro::{
     ExportMode, LoroDoc, LoroList, LoroMap, LoroMapValue, LoroValue, UpdateOptions, VersionVector,
@@ -10,10 +14,11 @@ use salt_types::{
     DeltaEntry, DeltaStroke, DeviceManifest, DeviceState, FlashCard, FlashcardDraft,
     HaloAnnotation, HaloPreset, HaloTurn, HaloTurnRole, InboxAiEnrichment, InboxConsumption,
     InboxItem, InboxKind, InboxPayload, InboxState, LocalMaterialBinding, LocalSyncPrefs,
-    LocalUiPrefs, MaterialItemView, MaterialKind, MaterialStorageMode, PageCanvasSummary,
-    PageDocumentSnapshot, PageDocumentSummary, PageMaterial, PageMaterialSummary, PageMeta,
-    PageMode, PageSnapshot, PageSummary, PairedPeer, RecentCardVisit, RecentPageVisit, ReviewLog,
-    RouterConfig, SaltError, SaltResult, StrokeTransform, TranscriptStatus, WebDavConfig,
+    LocalUiPrefs, MaterialItemView, MaterialKind, MaterialSourceRef, MaterialStorageMode,
+    PageCanvasSummary, PageDocumentSnapshot, PageDocumentSummary, PageMaterial,
+    PageMaterialSummary, PageMeta, PageMode, PageSnapshot, PageSummary, PairedPeer,
+    RecentCardVisit, RecentPageVisit, ReviewLog, RouterConfig, SaltError, SaltResult,
+    StrokeTransform, TranscriptStatus, WebDavConfig, WorkflowCommitReceipt,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -2469,6 +2474,24 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         views
     }
 
+    pub fn find_material_view(&self, material_id: &str) -> SaltResult<Option<MaterialItemView>> {
+        let pages = self.pages.read();
+        for (page_id, entry) in pages.iter() {
+            let Ok(material) = find_page_material(&entry.doc, page_id, material_id, false) else {
+                continue;
+            };
+            let meta = read_meta_from_doc(&entry.doc, page_id)?;
+            if !meta.is_deleted {
+                return Ok(Some(self.material_view(
+                    material,
+                    &meta,
+                    &self.load_material_links()?,
+                )));
+            }
+        }
+        Ok(None)
+    }
+
     fn page_material_views(
         &self,
         doc: &LoroDoc,
@@ -2480,25 +2503,32 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         }
         read_materials_from_doc(doc, &meta.page_id, false)
             .into_iter()
-            .map(|material| {
-                let local_uri_or_path = bindings
-                    .get(&material.material_id)
-                    .map(|binding| binding.local_uri_or_path.clone());
-                let vault_asset_ready = material.storage_mode == MaterialStorageMode::VaultAsset
-                    && material
-                        .asset_rel_path
-                        .as_deref()
-                        .and_then(|rel| self.asset_abs_path_checked(rel).ok())
-                        .is_some_and(|path| path.is_file());
-                MaterialItemView {
-                    material,
-                    page_title: meta.title.clone(),
-                    page_is_private: meta.is_private,
-                    local_uri_or_path,
-                    vault_asset_ready,
-                }
-            })
+            .map(|material| self.material_view(material, meta, bindings))
             .collect()
+    }
+
+    fn material_view(
+        &self,
+        material: PageMaterial,
+        meta: &PageMeta,
+        bindings: &BTreeMap<String, LocalMaterialBinding>,
+    ) -> MaterialItemView {
+        let local_uri_or_path = bindings
+            .get(&material.material_id)
+            .map(|binding| binding.local_uri_or_path.clone());
+        let vault_asset_ready = material.storage_mode == MaterialStorageMode::VaultAsset
+            && material
+                .asset_rel_path
+                .as_deref()
+                .and_then(|rel| self.asset_abs_path_checked(rel).ok())
+                .is_some_and(|path| path.is_file());
+        MaterialItemView {
+            material,
+            page_title: meta.title.clone(),
+            page_is_private: meta.is_private,
+            local_uri_or_path,
+            vault_asset_ready,
+        }
     }
 
     fn load_material_links(&self) -> SaltResult<BTreeMap<String, LocalMaterialBinding>> {
@@ -2855,6 +2885,9 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
             materials: read_materials_from_doc(&entry.doc, page_id, false),
             halos,
             cards,
+            material_source_refs: read_json_map(&entry.doc, "material_source_refs"),
+            card_source_refs: read_json_map(&entry.doc, "card_source_refs"),
+            workflow_receipts: read_json_map(&entry.doc, "workflow_receipts"),
         })
     }
 
@@ -2864,6 +2897,23 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
             .get(page_id)
             .ok_or_else(|| SaltError::PageNotFound(page_id.into()))?;
         read_meta_from_doc(&entry.doc, page_id)
+    }
+
+    pub fn get_page_cards_and_logs(
+        &self,
+        page_id: &str,
+    ) -> SaltResult<(Vec<FlashCard>, Vec<ReviewLog>)> {
+        let pages = self.pages.read();
+        let entry = pages
+            .get(page_id)
+            .ok_or_else(|| SaltError::PageNotFound(page_id.into()))?;
+        if read_meta_from_doc(&entry.doc, page_id)?.is_deleted {
+            return Err(SaltError::PageNotFound(page_id.into()));
+        }
+        Ok((
+            read_cards_from_doc(&entry.doc),
+            read_review_logs_from_doc(&entry.doc),
+        ))
     }
 
     pub fn get_all_cards_and_logs(&self) -> (Vec<FlashCard>, Vec<ReviewLog>) {
@@ -2884,20 +2934,13 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
 
     /// Canonical SHA-256 hash over normalized Loro document state for bit-level convergence verification.
     pub fn compute_page_state_hash(&self, page_id: &str) -> SaltResult<String> {
-        let (meta, canvases, documents, materials, halos, cards, logs) = {
-            let pages = self.pages.read();
-            let entry = pages
-                .get(page_id)
-                .ok_or_else(|| SaltError::PageNotFound(page_id.to_string()))?;
-            let meta = read_meta_from_doc(&entry.doc, page_id)?;
-            let canvases = read_canvases_from_doc_all(&entry.doc, true);
-            let documents = read_documents_from_doc(&entry.doc, &meta, true);
-            let materials = read_materials_from_doc(&entry.doc, page_id, true);
-            let halos = read_halos_from_doc(&entry.doc);
-            let cards = read_cards_from_doc(&entry.doc);
-            let logs = read_review_logs_from_doc(&entry.doc);
-            (meta, canvases, documents, materials, halos, cards, logs)
-        };
+        let pages = self.pages.read();
+        let entry = pages
+            .get(page_id)
+            .ok_or_else(|| SaltError::PageNotFound(page_id.to_string()))?;
+        let doc = &entry.doc;
+        let meta = read_meta_from_doc(doc, page_id)?;
+        let documents = read_documents_from_doc(doc, &meta, true);
         let body_markdown = documents
             .iter()
             .find(|d| d.doc_id == MAIN_DOC_ID)
@@ -2906,12 +2949,17 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         let snap = PageSnapshot {
             meta,
             body_markdown,
-            canvases,
+            canvases: read_canvases_from_doc_all(doc, true),
             documents,
-            materials,
-            halos,
-            cards,
+            materials: read_materials_from_doc(doc, page_id, true),
+            halos: read_halos_from_doc(doc),
+            cards: read_cards_from_doc(doc),
+            material_source_refs: read_json_map(doc, "material_source_refs"),
+            card_source_refs: read_json_map(doc, "card_source_refs"),
+            workflow_receipts: read_json_map(doc, "workflow_receipts"),
         };
+        let logs = read_review_logs_from_doc(doc);
+        drop(pages);
         let mut normalized = CanonicalPageState::from_snapshot(snap, logs);
         normalized.sort_deterministically();
         let bytes = serde_json::to_vec(&normalized).map_err(|e| SaltError::Crdt(e.to_string()))?;
@@ -4538,6 +4586,12 @@ struct CanonicalPageState {
     halos: Vec<HaloAnnotation>,
     cards: Vec<FlashCard>,
     review_logs: Vec<ReviewLog>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    material_source_refs: BTreeMap<String, MaterialSourceRef>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    card_source_refs: BTreeMap<String, Vec<String>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    workflow_receipts: BTreeMap<String, WorkflowCommitReceipt>,
 }
 
 impl CanonicalPageState {
@@ -4551,6 +4605,9 @@ impl CanonicalPageState {
             halos: snap.halos,
             cards: snap.cards,
             review_logs,
+            material_source_refs: snap.material_source_refs,
+            card_source_refs: snap.card_source_refs,
+            workflow_receipts: snap.workflow_receipts,
         }
     }
 

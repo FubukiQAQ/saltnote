@@ -120,7 +120,7 @@ private enum class SettingsCategory(val icon: ImageVector) {
     }
 }
 
-private const val VERSION_LABEL = "v0.5-beta"
+private const val VERSION_LABEL = "v0.7-beta"
 
 @Composable
 fun SettingsScreen(state: SaltAppState, isCompact: Boolean = false) {
@@ -694,6 +694,11 @@ private fun StorageAndEditorSettings(state: SaltAppState, energy: SaltEnergyPair
             energy = energy,
             onSelect = { state.setDefaultMaterialStorageMode(VAULT_MATERIAL_STORAGE) },
         )
+        FilledTonalButton(
+            onClick = state::cleanupPdfWorkflowCache,
+            enabled = !state.isCleaningPdfCache,
+            shape = SaltContours.Pill,
+        ) { Text(strings.v07BetaStrings.cleanup) }
         val localCount = state.allMaterials.count { it.material.storageMode == LOCAL_MATERIAL_STORAGE }
         val vaultCount = state.allMaterials.count { it.material.storageMode == VAULT_MATERIAL_STORAGE }
         SettingsSubtitle(
@@ -776,7 +781,7 @@ private fun AboutSettings(state: SaltAppState, energy: SaltEnergyPair) {
                 SaltSpectrumAccentBar(width = 60.dp, height = 4.dp)
             }
         }
-        AboutValue(labels.aboutVersionLabel, "$VERSION_LABEL (0.5.0-beta)")
+        AboutValue(labels.aboutVersionLabel, "$VERSION_LABEL (0.7.0-beta)")
         AboutValue(labels.aboutLicenseLabel, "Apache-2.0")
         SettingsSubtitle(labels.aboutArchitectureSummary)
     }

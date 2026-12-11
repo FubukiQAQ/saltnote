@@ -21,7 +21,7 @@ interface CancelHandle {
     fun isCancelled(): Boolean
 }
 
-interface SaltNoteClient {
+interface SaltNoteClient : AutoCloseable {
     val vaultPath: String
     val secretVault: SecretVault
 
@@ -89,6 +89,26 @@ interface SaltNoteClient {
     fun deletePageMaterial(pageId: String, materialId: String)
     fun listPageMaterials(pageId: String): List<MaterialItemViewDto>
     fun listAllMaterials(): List<MaterialItemViewDto>
+    fun listWorkflowNodeTypes(): List<NodeDescriptor>
+    fun listWorkflowTemplates(): List<WorkflowDefinition>
+    fun saveWorkflowTemplate(definition: WorkflowDefinition): WorkflowDefinition
+    fun deleteWorkflowTemplate(templateId: String)
+    fun validateWorkflow(definition: WorkflowDefinition)
+    fun startPdfWorkflow(request: StartPdfWorkflowRequest, stagedSourcePath: String? = null, listener: WorkflowProgressListener): String
+    fun confirmPartialExtraction(runId: String, confirmedPageIndices: List<Int>, listener: WorkflowProgressListener)
+    fun retryWorkflowGeneration(runId: String, override: GenerationOverride, listener: WorkflowProgressListener)
+    fun getWorkflowRun(runId: String): WorkflowRun
+    fun listWorkflowRuns(materialId: String? = null): List<WorkflowRun>
+    fun getWorkflowExtractedPages(runId: String): List<PdfPageText>
+    fun extractMaterialPdfPage(materialId: String, stagedSourcePath: String?, pageIndex: Int): PdfPageText
+    fun cancelWorkflow(runId: String)
+    fun discardWorkflowRun(runId: String)
+    fun cleanupWorkflowCache(materialId: String? = null, maxCacheBytes: ULong? = null): CacheCleanup
+    fun updateWorkflowReview(runId: String, expectedDraftRevision: UInt, update: WorkflowReviewUpdate): WorkflowRun
+    fun commitWorkflowReview(runId: String, expectedDraftRevision: UInt): WorkflowCommitResult
+    fun resolveMaterialSource(materialId: String, refId: String, stagedLocalPath: String? = null): ResolvedMaterialSource
+    fun getCardMaterialSources(pageId: String, cardId: String): List<CardMaterialSourceSummary>
+
     fun getUiPrefs(): LocalUiPrefsDto
     fun saveUiPrefs(prefs: LocalUiPrefsDto)
     fun recordPageVisit(

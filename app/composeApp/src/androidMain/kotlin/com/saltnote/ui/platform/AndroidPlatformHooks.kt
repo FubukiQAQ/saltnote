@@ -1,5 +1,9 @@
 package com.saltnote.ui.platform
 
+import android.graphics.pdf.PdfRenderer
+import android.os.ParcelFileDescriptor
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.ClipData
@@ -404,6 +408,65 @@ actual fun openMaterialExternally(
 }
 
 actual fun revealMaterialInFolder(vaultPath: String, material: MaterialItemViewDto, onError: (String) -> Unit) = Unit
+
+private val pdfRendererMutex = Mutex()
+
+private fun openPdfRenderer(path: String): PdfRenderer {
+    val file = File(path)
+    require(file.isFile && file.length() in 1..MAX_VAULT_MATERIAL_BYTES)
+    val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+    return try {
+        PdfRenderer(descriptor)
+    } catch (error: Exception) {
+        descriptor.close()
+        throw error
+    }
+}
+
+actual suspend fun getPdfPageCount(filePath: String): Int? = withContext(Dispatchers.IO) {
+    pdfRendererMutex.withLock {
+        try {
+            openPdfRenderer(filePath).use { it.pageCount }
+        } catch (_: Exception) {
+            null
+        }
+    }
+}
+
+actual suspend fun renderPdfPageBitmap(
+    filePath: String,
+    pageIndex: Int,
+    targetWidthPx: Int,
+    maxPixels: Int,
+): PdfPageRenderResult = withContext(Dispatchers.IO) {
+    pdfRendererMutex.withLock {
+        try {
+            openPdfRenderer(filePath).use { renderer ->
+                if (pageIndex !in 0 until renderer.pageCount) return@withLock PdfPageRenderResult.Unavailable
+                renderer.openPage(pageIndex).use { page ->
+                    val scale = pdfPreviewScale(page.width.toDouble(), page.height.toDouble(), targetWidthPx, maxPixels)
+                        ?: return@withLock PdfPageRenderResult.Unavailable
+                    val width = (page.width * scale).toInt().coerceAtLeast(1)
+                    val height = (page.height * scale).toInt().coerceAtLeast(1)
+                    if (width.toLong() * height > minOf(maxPixels, MAX_PDF_PREVIEW_PIXELS)) {
+                        return@withLock PdfPageRenderResult.Unavailable
+                    }
+                    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                    try {
+                        bitmap.eraseColor(android.graphics.Color.WHITE)
+                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        PdfPageRenderResult.Rendered(bitmap.asImageBitmap())
+                    } catch (error: Exception) {
+                        bitmap.recycle()
+                        throw error
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            PdfPageRenderResult.Unavailable
+        }
+    }
+}
 
 actual fun loadImageBitmapFromVault(vaultPath: String, relPath: String): ImageBitmap? {
     val file = resolveSafeVaultFile(vaultPath, relPath) ?: return null

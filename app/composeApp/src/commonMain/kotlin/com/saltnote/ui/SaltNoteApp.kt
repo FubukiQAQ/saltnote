@@ -87,6 +87,8 @@ import androidx.compose.ui.window.DialogProperties
 import com.saltnote.ui.components.LocalInboxFallbackResolver
 import com.saltnote.ui.components.LocalOnOpenImageLightbox
 import com.saltnote.ui.components.LocalOnOpenMaterial
+import com.saltnote.ui.components.PdfSourcePreviewDialog
+import com.saltnote.ui.components.PdfWorkflowView
 import com.saltnote.ui.components.LocalSaltCompactBottomBarInset
 import com.saltnote.ui.components.LocalSyncVersion
 import com.saltnote.ui.components.LocalVaultPath
@@ -141,7 +143,7 @@ fun SaltNoteApp(state: SaltAppState) {
         LocalSyncVersion provides state.syncUiVersion,
         LocalInboxFallbackResolver provides { rel -> state.findInboxThumbFallback(rel) },
         LocalOnOpenImageLightbox provides { rel, cap -> state.lightboxImageRequest = rel to cap },
-        LocalOnOpenMaterial provides state::openMaterialById,
+        LocalOnOpenMaterial provides state::openMaterialLink,
     ) {
         SaltNoteTheme(darkTheme = state.darkTheme) {
             val snackbarHostState = remember { SnackbarHostState() }
@@ -718,6 +720,14 @@ fun SaltNoteApp(state: SaltAppState) {
                         },
                     )
                 }
+
+                PdfWorkflowView(state.pdfWorkflowState, compact = isCompact)
+                PdfSourcePreviewDialog(
+                    state.pdfWorkflowState.sourcePreview,
+                    compact = isCompact,
+                    onClose = state::closeMaterialSource,
+                    onRebind = state::rebindPdfPreviewMaterial,
+                )
 
                 if (state.showCompactSyncModal) {
                     CompactModalSheetDialog(

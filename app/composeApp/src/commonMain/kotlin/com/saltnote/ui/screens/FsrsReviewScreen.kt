@@ -62,6 +62,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -717,9 +718,12 @@ private fun MicroReviewWorkspace(
                                     val hasSliceOrContext =
                                         !card.sliceAssetPath.isNullOrBlank() ||
                                             !card.contextExcerpt.isNullOrBlank()
+                                    val hasMaterialSource = card.materialId != null && card.materialSourceRefId != null
                                     SaltAssistChip(
                                         onClick = {
-                                            if (hasSliceOrContext) {
+                                            if (hasMaterialSource) {
+                                                state.openCardMaterialSource(card)
+                                            } else if (hasSliceOrContext) {
                                                 state.recordCardVisit(card.cardId, card.pageId)
                                                 state.activeSlicePreviewCard = card
                                             } else {
@@ -728,7 +732,11 @@ private fun MicroReviewWorkspace(
                                         },
                                         label = {
                                             Text(
-                                                if (hasSliceOrContext) strings.slicePreviewTitle else strings.sourceNoteShort,
+                                                when {
+                                                    hasMaterialSource -> strings.v07BetaStrings.viewSource
+                                                    hasSliceOrContext -> strings.slicePreviewTitle
+                                                    else -> strings.sourceNoteShort
+                                                },
                                                 maxLines = 1,
                                             )
                                         },
@@ -1566,8 +1574,17 @@ private fun AllCardsManagerView(
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
-                            TextButton(onClick = { state.jumpToCardAnchor(card) }, shape = SaltContours.Pill) {
-                                Text(strings.sourceNoteShort)
+                            val hasMaterialSource by produceState(false, state.client, card.pageId, card.cardId) {
+                                value = state.findCardMaterialSource(card) != null
+                            }
+                            TextButton(
+                                onClick = {
+                                    if (hasMaterialSource) state.openCardMaterialSource(card)
+                                    else state.jumpToCardAnchor(card)
+                                },
+                                shape = SaltContours.Pill,
+                            ) {
+                                Text(if (hasMaterialSource) strings.v07BetaStrings.viewSource else strings.sourceNoteShort)
                             }
                         }
                     }

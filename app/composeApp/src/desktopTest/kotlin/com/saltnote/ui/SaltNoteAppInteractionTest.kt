@@ -70,7 +70,7 @@ class SaltNoteAppInteractionTest {
                         selectCategory(labels.settingsCategoryIntelligence)
                         onNodeWithText(strings.embeddingSectionTitle).assertIsDisplayed()
                         selectCategory(labels.settingsCategoryAbout)
-                        onNodeWithText("v0.5-beta (0.5.0-beta)").assertIsDisplayed()
+                        onNodeWithText("v0.7-beta (0.7.0-beta)").assertIsDisplayed()
                         selectCategory(labels.settingsCategoryGeneral)
                         onNodeWithText(strings.darkThemeTitle).assertIsDisplayed()
                         selectCategory(labels.settingsCategoryAi)

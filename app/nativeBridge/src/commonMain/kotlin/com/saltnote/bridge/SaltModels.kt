@@ -497,6 +497,9 @@ data class ReviewCardViewDto(
     @SerialName("source_page_title") val sourcePageTitle: String = "",
     @SerialName("slice_asset_path") val sliceAssetPath: String? = null,
     @SerialName("context_excerpt") val contextExcerpt: String? = null,
+    @SerialName("material_id") val materialId: String? = null,
+    @SerialName("material_source_ref_id") val materialSourceRefId: String? = null,
+    @SerialName("material_page_index") val materialPageIndex: Int? = null,
 )
 
 @Serializable

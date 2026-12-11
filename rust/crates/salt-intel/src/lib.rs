@@ -23,6 +23,7 @@ const DESIRED_RETENTION: f32 = 0.9;
 pub struct IntelEngine {
     conn: Mutex<Connection>,
     vault: Mutex<Option<Weak<VaultStore>>>,
+    refresh_lock: Mutex<()>,
 }
 
 impl IntelEngine {
@@ -125,6 +126,7 @@ impl IntelEngine {
         Ok(Self {
             conn: Mutex::new(conn),
             vault: Mutex::new(None),
+            refresh_lock: Mutex::new(()),
         })
     }
 
@@ -175,11 +177,18 @@ impl IntelEngine {
     /// Subscribes to `salt-crdt` `DocChangeEvent` broadcast in a background Tokio task.
     pub fn spawn_background_listener(self: &Arc<Self>, vault: Arc<VaultStore>) {
         *self.vault.lock() = Some(Arc::downgrade(&vault));
-        let engine = Arc::clone(self);
+        let weak_engine = Arc::downgrade(self);
         let mut rx = vault.subscribe();
+        let weak_vault = Arc::downgrade(&vault);
         tokio::spawn(async move {
             loop {
-                match rx.recv().await {
+                let event = rx.recv().await;
+                let (Some(engine), Some(vault)) = (weak_engine.upgrade(), weak_vault.upgrade())
+                else {
+                    break;
+                };
+                let _refresh = engine.refresh_lock.lock();
+                match event {
                     Ok(DocChangeEvent::PageUpdated { page_id, .. }) => {
                         if let Ok(snap) = vault.get_page_snapshot(&page_id) {
                             let _ = engine.index_page_snapshot(&snap);
@@ -188,12 +197,10 @@ impl IntelEngine {
                     Ok(DocChangeEvent::PageDeleted { page_id }) => {
                         let _ = engine.remove_page(&page_id);
                     }
-                    Ok(DocChangeEvent::CardsUpdated {
-                        cards,
-                        review_logs,
-                        ..
-                    }) => {
-                        let _ = engine.replay_and_store_fsrs(&cards, &review_logs);
+                    Ok(DocChangeEvent::CardsUpdated { page_id, .. }) => {
+                        if let Ok((cards, logs)) = vault.get_page_cards_and_logs(&page_id) {
+                            let _ = engine.replay_and_store_fsrs(&cards, &logs);
+                        }
                     }
                     Ok(DocChangeEvent::InboxUpdated) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
@@ -212,6 +219,15 @@ impl IntelEngine {
     pub fn index_page(&self, meta: &PageMeta, body_markdown: &str) -> SaltResult<()> {
         let chunks = split_markdown_into_chunks(MAIN_DOC_ID, &meta.title, body_markdown);
         self.replace_page_index(meta, body_markdown, &chunks)
+    }
+
+    pub fn refresh_workflow_outputs(&self, vault: &VaultStore, page_id: &str) -> SaltResult<()> {
+        let _refresh = self.refresh_lock.lock();
+        let snapshot = vault.get_page_snapshot(page_id)?;
+        let index = self.index_page_snapshot(&snapshot);
+        let (cards, logs) = vault.get_page_cards_and_logs(page_id)?;
+        let fsrs = self.replay_and_store_fsrs(&cards, &logs);
+        index.and(fsrs.map(|_| ()))
     }
 
     pub fn index_page_snapshot(&self, snap: &PageSnapshot) -> SaltResult<()> {
@@ -876,9 +892,10 @@ impl IntelEngine {
             let snap = snapshots
                 .entry(card.page_id.clone())
                 .or_insert_with(|| vault.get_page_snapshot(&card.page_id).ok());
+            let sources = vault.get_card_source_refs(&card.page_id, &card.card_id);
             summary
                 .leech_cards
-                .push(review_card_view(card, snap.as_ref(), now));
+                .push(review_card_view(card, snap.as_ref(), now, sources.first()));
         }
         Ok(summary)
     }
@@ -955,7 +972,8 @@ impl IntelEngine {
                 .entry(card.page_id.clone())
                 .or_insert_with(|| vault.get_page_snapshot(&card.page_id).ok())
                 .as_ref();
-            views.push(review_card_view(card, snap_opt, now));
+            let source_refs = vault.get_card_source_refs(&card.page_id, &card.card_id);
+            views.push(review_card_view(card, snap_opt, now, source_refs.first()));
         }
 
         let mut critical_rescue: Vec<ReviewCardView> = Vec::new();
@@ -1151,6 +1169,7 @@ fn review_card_view(
     card: FsrsCardState,
     snap_opt: Option<&PageSnapshot>,
     now: i64,
+    material_source: Option<&salt_types::MaterialSourceRef>,
 ) -> ReviewCardView {
     let source_page_title = snap_opt
         .map(|s| s.meta.title.clone())
@@ -1218,7 +1237,12 @@ fn review_card_view(
         retrievability,
         source_page_title,
         slice_asset_path,
-        context_excerpt,
+        context_excerpt: material_source
+            .map(|source| source.excerpt.clone())
+            .or(context_excerpt),
+        material_id: material_source.map(|source| source.material_id.clone()),
+        material_source_ref_id: material_source.map(|source| source.ref_id.clone()),
+        material_page_index: material_source.map(|source| source.page_index),
     }
 }
 

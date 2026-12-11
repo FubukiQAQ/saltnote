@@ -1,47 +1,62 @@
-# SaltNote (v0.5b / 0.5.0-beta)
+# SaltNote (v0.7b / 0.7.0-beta)
 
 永久免费开源（Apache-2.0）、本地优先（Local-First）、零中心后端依赖、支持 BYOK 多模态 AI 与 Material Design 3 界面的双模手账与 **AI Native Learning** 笔记应用，覆盖 Android (`arm64-v8a`) 与桌面端（JVM）。
 
 ## 核心特性
 
+- **PDF 资料学习工作流（v0.7b）**：在资料夹选中带文字层的 PDF（支持 Vault 同步附件与本机链接），通过 Rust `lopdf` 按物理页提取正文并生成带段落出处的结构化学习笔记与 FSRS 闪卡草稿；支持内置与自定义可复用工作流模板、桌面端审核与原文并排编辑 / 紧凑屏切换保留进度、乐观并发草稿恢复与单次 WAL 事务幂等入库；笔记中的 `salt-material://<id>?ref=<ref>` 链接与 FSRS 卡片「查看原文」共用应用内 PDF 预览（桌面 Apache PDFBox / Android `PdfRenderer`），直达对应物理页并高亮原文段落。
 - **双模笔记与多画布 / 多子文档**：单页支持多画布与多子文档自由扩展；1Euro 滤波配合每点 16 字节二进制压缩及 `rstar` R-Tree 空间索引，支持万级笔画流畅缩放、Markdown + KaTeX 公式与内联 `salt-canvas` 画布块。
-- **资料夹**：PPT/PPTX、DOC/DOCX、XLS/XLSX 和 PDF 可链接到本机文件，也可导入 Vault 作为跨设备同步的资产。文档中的 `salt-material://` 链接可直接打开资料。
+- **资料夹**：PPT/PPTX、DOC/DOCX、XLS/XLSX 和 PDF 可链接到本机文件，也可导入 Vault 作为跨设备同步的资产。文档中的 `salt-material://` 链接可直接打开资料，带 `?ref=` 的引用链接可打开应用内 PDF 原文预览。
 - **文档编辑**：选中文字时，文档 SaltHalo 仅发送该选区。光标处没有选区时使用邻近上下文。自动配对 Markdown、数学和中英文标点时，光标停在分隔符中间。
 - **Socratic Salt Halo（AI Native Learning）**：内置 4 支语义盐晕笔（琥珀黄概念扩充、冰川蓝提炼闪卡、矿石灰逐字 OCR、**翡翠绿苏格拉底诊断** `builtin.emerald_tutor`）；支持多轮盐晶对话、`thread` 持久化、快捷追问、Vault 校验引用 `[[page_id|Title]]`、一键误区制卡与 `[!salt-emerald]` Callout 融合。
 - **FSRS 主动回忆与 Mastery Radar**：基于 `fsrs` 的时间预算微复习、`page` / `tag` 定向复习、渐进提示、费曼文本自解释评分与评级采纳、迁移应用测验、Leech 难点自动识别（`lapses >= 2 || (reps >= 3 && difficulty >= 7.8)`）及 1–3 张原子卡拆分；本地离线汇总保留率雷达并支持流式生成可存为子文档的 Weakness Briefing。
-- **Zero-Bloat Vault Grounding 与盐池采集**：由 `.loro` CRDT 状态在本地 SQLite WAL 中派生 `page_chunks`、`chunks_fts`（FTS5 `unicode61`）与可选 `chunk_embeddings`（Cosine + RRF 混合检索），提供离线 Related Sparks 关联推荐与 Salt Inbox 目标页归档建议；支持文本、拍照、Ogg 语音采集以及 Android 系统分享接收、Glance 小组件与 Quick Settings 快捷磁贴。
-- **严格隐私边界与系统级凭据隔离**：BYOK 秘钥与 WebDAV 密码通过 `vault://` 引用托管在 Android Keystore (AES-256-GCM) / Windows DPAPI / macOS Keychain / Linux SecretService；`#private` 页面、私密 Inbox 与跨页 `source_is_private` 会在读取秘钥前拦截任何发往非本机 / 非 RFC1918 内网端点的请求，云端检索与向量同步亦自动过滤私密分块。
+- **Zero-Bloat Vault Grounding 与盐池采集**：由 `.loro` CRDT 状态在本地 SQLite WAL 中派生 `page_chunks`、`chunks_fts`（FTS5 `unicode61`）与可选 `chunk_embeddings`（Cosine + RRF 混合检索），提供离线 Related Sparks 关联推荐与 Salt Inbox 目标页归档建议；支持文本、拍照、语音采集以及 Android 系统分享接收、Glance 小组件与 Quick Settings 快捷磁贴。
+- **严格隐私边界与系统级凭据隔离**：BYOK 秘钥与 WebDAV 密码通过 `vault://` 引用托管在 Android Keystore (AES-256-GCM) / Windows DPAPI / macOS Keychain / Linux SecretService；`#private` 页面、私密 Inbox、私密 PDF 工作流与跨页 `source_is_private` 会在读取秘钥前拦截任何发往非本机 / 非 RFC1918 内网端点的请求，云端检索与向量同步亦自动过滤私密分块。
 - **双引擎多端同步与局域网算力中继**：支持 Apache OpenDAL WebDAV 原子增量同步（`PUT *.tmp -> MOVE`、指数退避、计费网络大资产延迟），以及基于 mDNS + UDP Beacon + QUIC mTLS 1.3 (`SLTV2`) 的局域网点对点同步和 `SaltRelay` 局域网大模型富化中继。
-- **自适应界面与五语本地化**：支持 Compact / Medium / Expanded 三档响应式布局、亮/暗纸张纹理主题、全局命令面板，以及简体中文、繁体中文、English、日本語、한국어 五种界面语言。设置分为常规、AI 服务、智能学习、存储与编辑器、关于五类，支持宽屏侧栏和紧凑标签切换，保留未保存的 AI 配置。
+- **Design Language 2.0 自适应界面与五语本地化**：支持 Compact / Medium / Expanded 三档响应式布局、亮/暗纸张纹理与能量反馈主题、全局命令面板，以及简体中文、繁体中文、English、日本語、한국어 五种界面语言；设置分为常规、AI 服务、智能学习、存储与编辑器、关于五类，保留未保存的 AI 配置并支持本机工作流缓存清理。
 
 ## 核心架构
 
-```text
-+-----------------------------------------------------------------------------+
-|            Compose Multiplatform Material Design 3 UI (Kotlin / Skiko)      |
-|  [今日工作台 & 雷达]  [盐池采集]  [多画布/子文档]  [盐晶对话]  [FSRS 主动回忆] |
-+-------------------------------------+---------------------------------------+
-| Android 平台层 (:app:androidApp)    | Desktop 平台层 (:app:composeApp)      |
-| - 运动预测湿墨 + CameraX + Glance   | - 键鼠缩放与速度模拟压感              |
-| - 系统分享 / 快捷磁贴 / Keystore    | - Windows DPAPI / Keychain / libsecret |
-+-------------------------------------+---------------------------------------+
-                          ▲ UniFFI 0.28+ (:app:nativeBridge)
-                          ▼
-+-----------------------------------------------------------------------------+
-|                        Shared Rust Core (rust/crates/*)                     |
-|  salt-types   │  salt-crdt (Loro + WAL)  │  salt-canvas (rstar + 1€ 滤波)   |
-|  salt-intel (SQLite FTS5 / Chunks / Embeddings / FSRS-rs)                   |
-|  salt-router (OpenAI / Anthropic / Gemini / Ollama + Privacy Guard)         |
-|  salt-sync (OpenDAL WebDAV + mDNS/QUIC mTLS SLTV2 & SaltRelay)              |
-|  salt-ffi (全局 Tokio 运行时与跨端 FFI 门面)                                 |
-+-----------------------------------------------------------------------------+
+```mermaid
+flowchart TB
+    subgraph UI["Compose Multiplatform Material Design 3 UI (Kotlin / Skiko)"]
+        direction LR
+        U1["今日工作台 & 雷达"]
+        U2["盐池采集"]
+        U3["多画布 / 子文档 / 资料夹"]
+        U4["PDF 工作流审核 & 原文预览"]
+        U5["盐晶对话 & FSRS 主动回忆"]
+    end
+
+    subgraph PLAT["平台适配层"]
+        direction LR
+        AND["Android 平台层 (:app:androidApp)\n运动预测湿墨 · PdfRenderer · CameraX\nGlance · 系统分享 · FileProvider · Keystore"]
+        DESK["Desktop 平台层 (:app:composeApp)\n键鼠模拟压感 · Apache PDFBox\nDPAPI / Keychain / libsecret"]
+    end
+
+    BRIDGE["UniFFI 0.28+ 跨语言桥接 (:app:nativeBridge / salt-ffi)\n全局 Tokio 运行时 · 流式与进度回调 · 系统凭据注入"]
+
+    subgraph CORE["Shared Rust Core (rust/crates/*)"]
+        direction LR
+        C1["salt-types\n共享模型 · 隐私守卫 · 链接净化"]
+        C2["salt-crdt\nLoro CRDT · WAL · 出处/回执原子入库"]
+        C3["salt-canvas\nrstar R-Tree · 1€ 滤波 · WebP 切片"]
+        C4["salt-workflow\nlopdf 提取 · 节点契约 · workflow.sqlite"]
+        C5["salt-intel\nSQLite FTS5 · 分块向量 · FSRS 7"]
+        C6["salt-router\nOpenAI/Anthropic/Gemini/Ollama"]
+        C7["salt-sync\nOpenDAL WebDAV · QUIC mTLS SLTV2"]
+    end
+
+    UI --> PLAT
+    PLAT --> BRIDGE
+    BRIDGE --> CORE
 ```
 
-完整模块拓扑、CRDT 容器 Schema、SQLite 表结构、协议与安全不变量请参阅 [系统架构参考文档](docs/ARCHITECTURE.md)。
+完整模块拓扑、CRDT 容器 Schema、SQLite 表结构、工作流节点契约、协议与安全不变量请参阅 [系统架构参考文档](docs/ARCHITECTURE.md)。
 
 ## 快速构建与验证
 
-### 1. Rust 核心单元与混沌测试
+### 1. Rust 核心单元、工作流与混沌测试
 ```bash
 cd rust
 cargo test --workspace
@@ -62,21 +77,21 @@ cargo test --workspace
 
 ### 4. 交叉编译 Android ARM64 动态库并构建 / 安装 APK
 ```bash
-./gradlew :app:nativeBridge:buildRustAndroidArm64 :app:androidApp:assembleDebug
+./gradlew :app:nativeBridge:buildRustAndroidArm64 :app:androidApp:assembleDebug :app:androidApp:assembleRelease
 # 真机已通过 ADB 连接时：
 ./gradlew :app:nativeBridge:buildRustAndroidArm64 :app:androidApp:installDebug
 ```
 
-> 请通过环境变量（`ANDROID_HOME`、`ANDROID_NDK_HOME`）或未纳入版本控制的 `local.properties` 指定本地 Android SDK 与 NDK（已验证 NDK `27.2.12479018`）。
+> 请通过环境变量（`ANDROID_HOME`、`ANDROID_NDK_HOME`）或未纳入版本控制的 `local.properties` 指定本地 Android SDK 与 NDK（已验证 NDK `27.2.12479018`）。Release 未签名 APK 受 35 MB 体积门禁约束。
 
-### 5. 运行真实使用流程测试
+### 5. 运行真实使用流程与回归测试
 
 ```bash
 ./gradlew :app:nativeBridge:desktopTest :app:composeApp:desktopTest
 ./gradlew :app:nativeBridge:buildRustAndroidArm64 :app:androidApp:connectedSmokeAndroidTest
 ```
 
-桌面测试通过临时资料库覆盖首次启动、快速采集、文档切换、搜索、备份、画布、FSRS 复习与 v0.5a 学习闭环。Android 测试需要支持 `arm64-v8a` 的设备或模拟器，测试包使用独立应用 ID `com.saltnote.alpha.smoke`，覆盖系统分享文本、链接和照片。
+桌面测试通过临时资料库覆盖首次启动、快速采集、文档切换、搜索、备份、画布、FSRS 复习、v0.5a 学习闭环与 v0.7b PDF 工作流（按页提取、模拟模型生成、审核编辑、幂等双提交、重开 Vault 校验与原文定位预览）。Android 烟测需要支持 `arm64-v8a` 的设备或模拟器，测试包使用独立应用 ID `com.saltnote.alpha.smoke`，覆盖系统分享文本、链接和照片。
 
 以下命令运行审查发现的缺陷回归用例（对应缺陷均已修复，Rust 侧 `review_regression_*` 已纳入默认 `cargo test --workspace`，不再忽略）：
 
@@ -88,7 +103,9 @@ cargo test --workspace --locked --no-fail-fast review_regression_
 
 ## 文档导航
 
-- [系统架构参考文档（v0.5b）](docs/ARCHITECTURE.md) —— 模块拓扑、Loro CRDT + SQLite 双层存储、UniFFI 桥接、隐私边界、双引擎同步与排障速查
+- [变更日志（CHANGELOG）](CHANGELOG.md) —— 基于 `master` 完整提交历史维护的各版本更新记录
+- [系统架构参考文档（v0.7b）](docs/ARCHITECTURE.md) —— 模块拓扑、Loro CRDT + SQLite 双层存储、PDF 工作流与节点契约、UniFFI 桥接、隐私边界、双引擎同步与排障速查
+- [v0.7b PDF 资料工作流实现方案与发布说明](docs/saltnote_v0.7-beta.md)
 - [Design Language 2.0 设计系统参考文档](docs/DESIGN_SYSTEM_V2.md)
 - [v0.5b 资料夹、文档编辑与设置发布说明](docs/saltnote_v0.5-beta.md)
 - [v0.5a AI Native Learning 发布说明](docs/saltnote_v0.5-alpha.md)

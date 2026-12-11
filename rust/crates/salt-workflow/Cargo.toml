@@ -1,0 +1,18 @@
+[package]
+name = "salt-workflow"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[dependencies]
+lopdf = { version = "0.48", default-features = false }
+parking_lot = "0.12"
+rusqlite = { version = "0.32", features = ["bundled"] }
+salt-crdt = { path = "../salt-crdt" }
+salt-router = { path = "../salt-router" }
+salt-types = { path = "../salt-types" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+tokio-util = "0.7"
+url = "2.5"

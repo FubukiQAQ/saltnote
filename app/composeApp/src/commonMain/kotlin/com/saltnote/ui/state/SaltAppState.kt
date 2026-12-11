@@ -8,6 +8,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import com.saltnote.bridge.WorkflowCommitResult
+import com.saltnote.bridge.CardMaterialSourceSummary
 import com.saltnote.bridge.CancelHandle
 import com.saltnote.bridge.CanvasSnapshotDto
 import com.saltnote.bridge.EmbeddingSyncReportDto
@@ -55,6 +57,7 @@ import com.saltnote.ui.components.QuickFormatAction
 import com.saltnote.ui.components.StrokeGeometry
 import com.saltnote.ui.components.applyQuickFormat
 import com.saltnote.ui.components.materialMarkdownLink
+import com.saltnote.ui.components.parseMaterialLink
 import com.saltnote.ui.i18n.AppLanguage
 import com.saltnote.ui.i18n.SaltStrings
 import com.saltnote.ui.i18n.resolveAiOutputLanguageCode
@@ -229,6 +232,12 @@ class SaltAppState(
     private var strokeLoadRequestId = 0L
 
     var client: SaltNoteClient by mutableStateOf(initialClient)
+        private set
+
+    val pdfWorkflowState = PdfWorkflowState(initialClient, ::refreshAfterWorkflowCommit)
+    private var switchingVault = false
+    private var sourceOpenRequest = 0L
+    var isCleaningPdfCache by mutableStateOf(false)
         private set
 
     var darkTheme by mutableStateOf(false)
@@ -862,7 +871,14 @@ class SaltAppState(
         return inboxThumbFallbackByPrimary[norm]
     }
 
-    fun switchVaultDirectory(newVaultPath: String) {
+    fun switchVaultDirectory(newVaultPath: String) = switchVaultDirectory(newVaultPath, ::saveLastVaultDirectory)
+
+    internal fun switchVaultDirectory(newVaultPath: String, persistPath: (String) -> Unit) {
+        if (switchingVault || client.vaultPath == newVaultPath) return
+        switchingVault = true
+        sourceOpenRequest++
+        isCleaningPdfCache = false
+        pdfWorkflowState.bindClient(null)
         scope.launch {
             flushPendingBodyImmediately()
             lanObserverJob?.cancel()
@@ -882,9 +898,11 @@ class SaltAppState(
                 localDirtyEpoch = 0L
                 lastSyncedEpoch = 0L
                 autoSyncStatus = AutoSyncStatus()
-                saveLastVaultDirectory(newVaultPath)
+                persistPath(newVaultPath)
                 stopInboxAudioPlayback()
                 client = newClient
+                pdfWorkflowState.bindClient(newClient)
+                switchingVault = false
                 activePage = null
                 editableBody = ""
                 activeDocumentSelection = TextRange.Zero
@@ -944,6 +962,9 @@ class SaltAppState(
                 bootstrapVault(checkOnboarding = false)
                 showToast(strings.vaultSwitchedToast)
             }.onFailure { err ->
+                pdfWorkflowState.bindClient(client)
+                pdfWorkflowState.refreshPendingRuns()
+                switchingVault = false
                 showToast("${strings.vaultSwitchFailedPrefix}${err.message}")
             }
         }
@@ -1738,6 +1759,7 @@ class SaltAppState(
             allMaterials.clear()
             allMaterials.addAll(items)
             updatePageMaterials()
+            pdfWorkflowState.refreshPendingRuns()
             activePage?.let { page ->
                 val materials = pageMaterials.map { it.material }
                 if (page.materials != materials) activePage = page.copy(materials = materials)
@@ -1799,12 +1821,12 @@ class SaltAppState(
         }
     }
 
-    fun rebindMaterialLocalLink(item: MaterialItemViewDto) {
+    fun rebindMaterialLocalLink(item: MaterialItemViewDto, onRebound: () -> Unit = {}) {
         if (item.material.storageMode != LOCAL_MATERIAL_STORAGE) return
         val source = client
         pickMaterialFile(strings, onPicked = { picked ->
             if (source === client) {
-                mutateMaterial(strings.v05BetaStrings.materialRelinkedToast, strings.updateFailedPrefix, sync = false) {
+                mutateMaterial(strings.v05BetaStrings.materialRelinkedToast, strings.updateFailedPrefix, sync = false, onSuccess = onRebound) {
                     rebindLocalMaterialLink(item.material.materialId, picked.localUriOrPath)
                 }
             }
@@ -1847,6 +1869,7 @@ class SaltAppState(
         successMessage: String,
         failureMessage: String,
         sync: Boolean = true,
+        onSuccess: () -> Unit = {},
         action: SaltNoteClient.() -> Unit,
     ) {
         val source = client
@@ -1859,7 +1882,10 @@ class SaltAppState(
                     scheduleAutoSync(isCapture = false)
                 }
                 loadMaterials()
-                if (source === client) showToast(successMessage)
+                if (source === client && !switchingVault) {
+                    onSuccess()
+                    showToast(successMessage)
+                }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -1903,6 +1929,115 @@ class SaltAppState(
                 if (refreshed != null) openMaterial(refreshed)
                 else showToast(strings.v05BetaStrings.materialFileMissingHint)
             }
+        }
+    }
+
+    fun openPdfWorkflowForMaterial(item: MaterialItemViewDto, resumeLatest: Boolean = false) {
+        if (!switchingVault) pdfWorkflowState.open(item, resumeLatest)
+    }
+
+    fun openMaterialLink(rawTarget: String) {
+        val target = parseMaterialLink(rawTarget) ?: return
+        val refId = target.refId
+        if (refId == null) openMaterialById(target.materialId)
+        else openMaterialSourceRef(target.materialId, refId)
+    }
+
+    fun openMaterialSourceRef(materialId: String, refId: String) {
+        if (switchingVault) return
+        sourceOpenRequest++
+        pdfWorkflowState.sourcePreview.openReference(client, materialId, refId)
+    }
+
+    fun closeMaterialSource() {
+        sourceOpenRequest++
+        pdfWorkflowState.sourcePreview.close()
+    }
+
+    fun openCardMaterialSource(card: ReviewCardViewDto) {
+        if (switchingVault) return
+        val materialId = card.materialId ?: return
+        val refId = card.materialSourceRefId ?: return
+        sourceOpenRequest++
+        recordCardVisit(card.cardId, card.pageId)
+        pdfWorkflowState.sourcePreview.openReference(client, materialId, refId, fallbackPage = card.materialPageIndex)
+    }
+
+    suspend fun findCardMaterialSource(card: FsrsCardStateDto): CardMaterialSourceSummary? {
+        if (switchingVault) return null
+        val source = client
+        val found = withContext(Dispatchers.IO) {
+            runCatching { source.getCardMaterialSources(card.pageId, card.cardId).firstOrNull() }.getOrNull()
+        }
+        return found.takeIf { source === client && !switchingVault }
+    }
+
+    fun openCardMaterialSource(card: FsrsCardStateDto) {
+        if (switchingVault) return
+        val request = ++sourceOpenRequest
+        val source = client
+        scope.launch {
+            val found = findCardMaterialSource(card)
+            if (request != sourceOpenRequest || source !== client) return@launch
+            if (found == null) {
+                showToast(strings.v07BetaStrings.sourceNotFound)
+            } else {
+                recordCardVisit(card.cardId, card.pageId)
+                pdfWorkflowState.sourcePreview.openReference(source, found.materialId, found.refId, fallback = found)
+            }
+        }
+    }
+
+    fun rebindPdfPreviewMaterial(item: MaterialItemViewDto) {
+        val request = sourceOpenRequest
+        rebindMaterialLocalLink(item) {
+            if (request == sourceOpenRequest) pdfWorkflowState.sourcePreview.refreshReference()
+        }
+    }
+
+    fun cleanupPdfWorkflowCache() {
+        if (isCleaningPdfCache || switchingVault) return
+        val source = client
+        isCleaningPdfCache = true
+        scope.launch {
+            val result = runCatching { withContext(Dispatchers.IO) { source.cleanupWorkflowCache(maxCacheBytes = 0uL) } }
+            if (switchingVault || source !== client) return@launch
+            isCleaningPdfCache = false
+            showToast(if (result.isSuccess) strings.v07BetaStrings.cacheCleared else strings.v07BetaStrings.operationFailed)
+        }
+    }
+
+    private fun refreshAfterWorkflowCommit(source: SaltNoteClient, result: WorkflowCommitResult) {
+        if (switchingVault || source !== client) return
+        if (result.indexRefreshPending) showToast(strings.v07BetaStrings.indexPending)
+        scheduleAutoSync(isCapture = false)
+        scope.launch {
+            val pageId = activePage?.meta?.pageId
+            val (updatedPages, snapshot, cards) = withContext(Dispatchers.IO) {
+                Triple(
+                    runCatching { source.listPages() }.getOrNull(),
+                    pageId?.let { runCatching { source.getPageSnapshot(it) }.getOrNull() },
+                    Pair(
+                        runCatching { source.listDueCards() }.getOrNull(),
+                        runCatching { source.listAllCards() }.getOrNull(),
+                    ),
+                )
+            }
+            if (switchingVault || source !== client) return@launch
+            updatedPages?.let {
+                pages.clear()
+                pages.addAll(it)
+            }
+            if (snapshot != null && activePage?.meta?.pageId == pageId) activePage = snapshot
+            cards.first?.let {
+                dueCards.clear()
+                dueCards.addAll(it)
+            }
+            cards.second?.let {
+                allCards.clear()
+                allCards.addAll(it)
+            }
+            refreshLearningInsights()
         }
     }
 
@@ -3987,6 +4122,7 @@ class SaltAppState(
     }
 
     fun dispose() {
+        pdfWorkflowState.dispose()
         flushPendingDraftsBlocking()
         closeCrystalBubble()
         cancelAndCloseWeaknessBriefing()

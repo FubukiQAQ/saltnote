@@ -1,5 +1,6 @@
 package com.saltnote.ui.platform
 
+import kotlin.math.sqrt
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -37,6 +38,31 @@ expect fun openMaterialExternally(
 )
 expect fun revealMaterialInFolder(vaultPath: String, material: MaterialItemViewDto, onError: (String) -> Unit)
 internal expect fun deleteStagedMaterialFile(localPath: String)
+
+const val MAX_PDF_PREVIEW_PIXELS = 6_000_000
+
+sealed interface PdfPageRenderResult {
+    data class Rendered(val bitmap: ImageBitmap) : PdfPageRenderResult
+    data object Unavailable : PdfPageRenderResult
+}
+
+expect suspend fun getPdfPageCount(filePath: String): Int?
+expect suspend fun renderPdfPageBitmap(
+    filePath: String,
+    pageIndex: Int,
+    targetWidthPx: Int,
+    maxPixels: Int = MAX_PDF_PREVIEW_PIXELS,
+): PdfPageRenderResult
+
+internal fun pdfPreviewScale(width: Double, height: Double, targetWidth: Int, maxPixels: Int): Double? {
+    if (!width.isFinite() || !height.isFinite() || width <= 0 || height <= 0 || targetWidth <= 0 || maxPixels <= 0) {
+        return null
+    }
+    val budget = maxPixels.coerceAtMost(MAX_PDF_PREVIEW_PIXELS).toDouble()
+    val edge = minOf(8192.0, budget)
+    return minOf(targetWidth / width, sqrt(budget / (width * height)), edge / width, edge / height)
+        .takeIf { it.isFinite() && it > 0 }
+}
 
 internal const val MAX_VAULT_MATERIAL_BYTES = 100L * 1024 * 1024
 internal const val LOCAL_MATERIAL_STORAGE = "local_link"

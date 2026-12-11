@@ -1,5 +1,6 @@
 package com.saltnote.bridge
 
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import uniffi.saltnote_ffi.FfiException
@@ -14,6 +15,7 @@ import uniffi.saltnote_ffi.MicroSessionPlan
 import uniffi.saltnote_ffi.PlatformSecretStore
 import uniffi.saltnote_ffi.ReviewCardView
 import uniffi.saltnote_ffi.SaltEngine
+import uniffi.saltnote_ffi.WorkflowProgressListener as NativeWorkflowProgressListener
 
 private val saltJson = Json {
     ignoreUnknownKeys = true
@@ -44,6 +46,121 @@ private class NativeSaltNoteClient(
     )
     private val inboxService: InboxService = engine.inbox()
     private val intelService: IntelService = engine.intel()
+
+    private val closed = AtomicBoolean(false)
+
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        engine.close()
+        inboxService.close()
+        intelService.close()
+    }
+
+    private fun workflowListener(listener: WorkflowProgressListener): NativeWorkflowProgressListener {
+        val clientClosed = closed
+        return object : NativeWorkflowProgressListener {
+            override fun onProgress(runId: String, stepId: String, status: String) {
+                if (clientClosed.get()) return
+                try {
+                    listener.onProgress(runId, stepId, status)
+                } catch (_: Exception) {
+                    // Progress is advisory and can arrive on a Rust worker thread.
+                }
+            }
+        }
+    }
+
+    private inline fun <T> workflow(action: () -> T): T {
+        try {
+            return action()
+        } catch (error: FfiException) {
+            val code = when (error) {
+                is FfiException.PdfExtraction -> error.code
+                is FfiException.Conflict -> "conflict"
+                is FfiException.InvalidInput -> "invalid_input"
+                is FfiException.InvalidStudyDraft -> "invalid_study_draft"
+                is FfiException.PrivacyBlocked -> "privacy_blocked"
+                is FfiException.NotFound -> "not_found"
+                is FfiException.Cancelled -> "cancelled"
+                is FfiException.Internal -> "internal"
+            }
+            throw WorkflowException(code, error.message)
+        }
+    }
+
+    override fun listWorkflowNodeTypes(): List<NodeDescriptor> = workflow {
+        saltJson.decodeFromString(engine.listWorkflowNodeTypesJson())
+    }
+
+    override fun listWorkflowTemplates(): List<WorkflowDefinition> = workflow {
+        saltJson.decodeFromString(engine.listWorkflowTemplatesJson())
+    }
+
+    override fun saveWorkflowTemplate(definition: WorkflowDefinition): WorkflowDefinition = workflow {
+        saltJson.decodeFromString(engine.saveWorkflowTemplateJson(saltJson.encodeToString(definition)))
+    }
+
+    override fun deleteWorkflowTemplate(templateId: String) = workflow { engine.deleteWorkflowTemplate(templateId) }
+
+    override fun validateWorkflow(definition: WorkflowDefinition) = workflow {
+        engine.validateWorkflowJson(saltJson.encodeToString(definition))
+    }
+
+    override fun startPdfWorkflow(request: StartPdfWorkflowRequest, stagedSourcePath: String?, listener: WorkflowProgressListener): String =
+        workflow { engine.startPdfWorkflow(saltJson.encodeToString(request), stagedSourcePath, workflowListener(listener)) }
+
+    override fun confirmPartialExtraction(runId: String, confirmedPageIndices: List<Int>, listener: WorkflowProgressListener) = workflow {
+        engine.confirmPartialExtraction(runId, confirmedPageIndices.map(::workflowPageIndex), workflowListener(listener))
+    }
+
+    override fun retryWorkflowGeneration(runId: String, override: GenerationOverride, listener: WorkflowProgressListener) = workflow {
+        engine.retryWorkflowGeneration(runId, saltJson.encodeToString(override), workflowListener(listener))
+    }
+
+    override fun getWorkflowRun(runId: String): WorkflowRun = workflow {
+        saltJson.decodeFromString(engine.getWorkflowRunJson(runId))
+    }
+
+    override fun listWorkflowRuns(materialId: String?): List<WorkflowRun> = workflow {
+        saltJson.decodeFromString(engine.listWorkflowRunsJson(materialId))
+    }
+
+    override fun getWorkflowExtractedPages(runId: String): List<PdfPageText> = workflow {
+        saltJson.decodeFromString(engine.getWorkflowExtractedPagesJson(runId))
+    }
+
+    override fun extractMaterialPdfPage(materialId: String, stagedSourcePath: String?, pageIndex: Int): PdfPageText = workflow {
+        saltJson.decodeFromString(engine.extractMaterialPdfPageJson(materialId, stagedSourcePath, workflowPageIndex(pageIndex)))
+    }
+
+    override fun cancelWorkflow(runId: String) = workflow { engine.cancelWorkflow(runId) }
+
+    override fun discardWorkflowRun(runId: String) = workflow { engine.discardWorkflowRun(runId) }
+
+    override fun cleanupWorkflowCache(materialId: String?, maxCacheBytes: ULong?): CacheCleanup = workflow {
+        saltJson.decodeFromString(engine.cleanupWorkflowCacheJson(materialId, maxCacheBytes))
+    }
+
+    override fun updateWorkflowReview(runId: String, expectedDraftRevision: UInt, update: WorkflowReviewUpdate): WorkflowRun = workflow {
+        saltJson.decodeFromString(engine.updateWorkflowReviewJson(runId, expectedDraftRevision, saltJson.encodeToString(update)))
+    }
+
+    override fun commitWorkflowReview(runId: String, expectedDraftRevision: UInt): WorkflowCommitResult = workflow {
+        saltJson.decodeFromString(engine.commitWorkflowReviewJson(runId, expectedDraftRevision))
+    }
+
+    override fun resolveMaterialSource(materialId: String, refId: String, stagedLocalPath: String?): ResolvedMaterialSource = workflow {
+        saltJson.decodeFromString(engine.resolveMaterialSourceJson(materialId, refId, stagedLocalPath))
+    }
+
+    override fun getCardMaterialSources(pageId: String, cardId: String): List<CardMaterialSourceSummary> = workflow {
+        saltJson.decodeFromString(engine.getCardMaterialSourcesJson(pageId, cardId))
+    }
+
+    private fun workflowPageIndex(index: Int): UInt {
+        require(index >= 0)
+        return index.toUInt()
+    }
 
     override fun getSyncRevision(): Long = engine.getSyncRevision().toLong()
 
@@ -756,4 +873,7 @@ private fun ReviewCardView.toDto(): ReviewCardViewDto = ReviewCardViewDto(
     sourcePageTitle = sourcePageTitle,
     sliceAssetPath = sliceAssetPath,
     contextExcerpt = contextExcerpt,
+    materialId = materialId,
+    materialSourceRefId = materialSourceRefId,
+    materialPageIndex = materialPageIndex?.toInt(),
 )

@@ -1154,8 +1154,47 @@ private fun splitTableRow(line: String): List<String> =
         .split("|")
         .map { it.trim() }
 
-val LocalOnOpenMaterial = staticCompositionLocalOf<((materialId: String) -> Unit)?> { null }
+val LocalOnOpenMaterial = staticCompositionLocalOf<((target: String) -> Unit)?> { null }
 internal const val MATERIAL_LINK_SCHEME = "salt-material://"
+
+internal data class MaterialLinkTarget(val materialId: String, val refId: String?)
+
+internal fun parseMaterialLink(rawTarget: String): MaterialLinkTarget? {
+    val target = rawTarget.trim()
+    val value = if (target.startsWith(MATERIAL_LINK_SCHEME, ignoreCase = true)) {
+        target.drop(MATERIAL_LINK_SCHEME.length)
+    } else {
+        target
+    }
+    if (value.any { it in "/#\\" }) return null
+    val materialId = decodeMaterialLinkPart(value.substringBefore('?')) ?: return null
+    if ('?' !in value) return MaterialLinkTarget(materialId, null)
+    val ref = value.substringAfter('?').split('&').singleOrNull() ?: return null
+    if (ref.substringBefore('=') != "ref" || '=' !in ref) return null
+    return MaterialLinkTarget(materialId, decodeMaterialLinkPart(ref.substringAfter('=')) ?: return null)
+}
+
+private fun decodeMaterialLinkPart(part: String): String? {
+    val output = StringBuilder()
+    var index = 0
+    while (index < part.length) {
+        if (part[index] != '%') {
+            output.append(part[index++])
+            continue
+        }
+        val bytes = mutableListOf<Byte>()
+        while (part.getOrNull(index) == '%') {
+            val high = part.getOrNull(index + 1)?.digitToIntOrNull(16) ?: return null
+            val low = part.getOrNull(index + 2)?.digitToIntOrNull(16) ?: return null
+            bytes.add((high * 16 + low).toByte())
+            index += 3
+        }
+        val decoded = runCatching { bytes.toByteArray().decodeToString(throwOnInvalidSequence = true) }.getOrNull()
+            ?: return null
+        output.append(decoded)
+    }
+    return output.toString().takeIf { it.isNotBlank() && it.none(Char::isISOControl) }
+}
 
 internal fun AnnotatedString.Builder.appendMarkdownLink(
     label: String,
@@ -1164,12 +1203,12 @@ internal fun AnnotatedString.Builder.appendMarkdownLink(
     onOpenMaterial: ((String) -> Unit)?,
 ) {
     val style = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)
-    if (url.startsWith(MATERIAL_LINK_SCHEME)) {
+    if (url.startsWith(MATERIAL_LINK_SCHEME, ignoreCase = true) && parseMaterialLink(url) != null) {
         withLink(
             LinkAnnotation.Clickable(
                 tag = "salt-material",
                 styles = TextLinkStyles(style = style.copy(fontWeight = FontWeight.Medium)),
-            ) { onOpenMaterial?.invoke(url.removePrefix(MATERIAL_LINK_SCHEME).trim()) },
+            ) { onOpenMaterial?.invoke(url.drop(MATERIAL_LINK_SCHEME.length).trim()) },
         ) { append(label) }
     } else {
         pushStyle(style)

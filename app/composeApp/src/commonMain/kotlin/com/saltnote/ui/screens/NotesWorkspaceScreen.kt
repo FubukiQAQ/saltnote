@@ -937,6 +937,8 @@ private fun VaultSidebar(
                 materials = state.allMaterials.toList(),
                 onOpenMaterial = state::openMaterial,
                 onOpenPage = ::openPageMaterials,
+                onPdfWorkflow = state::openPdfWorkflowForMaterial,
+                pendingPdfRuns = state.pdfWorkflowState.pendingMaterialIds,
                 modifier = Modifier.fillMaxWidth().weight(1f),
             )
             return@Column

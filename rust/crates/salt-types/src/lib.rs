@@ -1,3 +1,6 @@
+mod workflow;
+pub use workflow::*;
+
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -42,6 +45,15 @@ pub enum SaltError {
 
     #[error("Rate limited, retry after {retry_after_secs}s")]
     RateLimited { retry_after_secs: u64 },
+
+    #[error("{code}: {message}")]
+    PdfExtraction { code: PdfErrorCode, message: String },
+
+    #[error("Invalid study draft: {0}")]
+    InvalidStudyDraft(String),
+
+    #[error("Workflow conflict: {0}")]
+    WorkflowConflict(String),
 
     #[error("Operation cancelled")]
     Cancelled,
@@ -314,6 +326,12 @@ pub struct PageSnapshot {
     pub materials: Vec<PageMaterial>,
     pub halos: Vec<HaloAnnotation>,
     pub cards: Vec<FlashCard>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub material_source_refs: BTreeMap<String, MaterialSourceRef>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub card_source_refs: BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub workflow_receipts: BTreeMap<String, WorkflowCommitReceipt>,
 }
 
 pub fn default_pen_palette_argb() -> Vec<u32> {
@@ -1402,6 +1420,12 @@ pub struct ReviewCardView {
     pub source_page_title: String,
     pub slice_asset_path: Option<String>,
     pub context_excerpt: Option<String>,
+    #[serde(default)]
+    pub material_id: Option<String>,
+    #[serde(default)]
+    pub material_source_ref_id: Option<String>,
+    #[serde(default)]
+    pub material_page_index: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

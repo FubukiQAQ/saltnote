@@ -18,9 +18,14 @@ salt-intel = { path = "../salt-intel" }
 salt-router = { path = "../salt-router" }
 salt-sync = { path = "../salt-sync" }
 salt-types = { path = "../salt-types" }
+salt-workflow = { path = "../salt-workflow" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
 tokio = { version = "1", features = ["full"] }
 tokio-util = "0.7"
 uniffi = { version = "0.28.3", features = ["tokio"] }
+
+[dev-dependencies]
+lopdf = { version = "0.48", default-features = false }
+rusqlite = { version = "0.32", features = ["bundled"] }
