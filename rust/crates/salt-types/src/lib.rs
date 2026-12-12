@@ -937,6 +937,26 @@ pub struct ProviderConfig {
     pub api_key_ref: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoveredModel {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    /// Capabilities explicitly reported by the provider protocol.
+    /// Empty means capabilities are not verified by protocol metadata.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owned_by: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelDiscoveryResult {
+    pub models: Vec<DiscoveredModel>,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
 fn default_ui_language() -> String {
     "system".into()
 }

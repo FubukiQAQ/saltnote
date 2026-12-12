@@ -11,7 +11,7 @@ use salt_crdt::{VaultStore, MAIN_DOC_ID};
 use salt_intel::{compute_retrievability, is_leech_card, IntelEngine};
 use salt_router::{
     parse_flashcard_drafts, ChatMessagePayload, HaloInferenceRequest, InboxEnrichmentRequest,
-    LearningChatRequest, SaltRouter, SecretResolver, StreamSink,
+    LearningChatRequest, ModelDiscoveryRequest, SaltRouter, SecretResolver, StreamSink,
 };
 use salt_sync::{
     BackoffSchedule, LanP2pNode, RelayEnrichRequest, RemoteSyncScope, SaltRelayHandler,
@@ -1754,6 +1754,34 @@ impl SaltEngine {
         Ok(serde_json::to_string(&res).unwrap_or_else(|_| "{}".into()))
     }
 
+    pub fn discover_provider_models_json(
+        &self,
+        kind: String,
+        base_url: String,
+        api_key_ref: String,
+        api_key_override: Option<String>,
+    ) -> Result<String, FfiError> {
+        let kind = match kind.as_str() {
+            "open_ai_compatible" => AiProviderKind::OpenAiCompatible,
+            "anthropic" => AiProviderKind::Anthropic,
+            "gemini" => AiProviderKind::Gemini,
+            "ollama_local" => AiProviderKind::OllamaLocal,
+            _ => {
+                return Err(FfiError::InvalidInput {
+                    detail: "Unknown model discovery provider kind".into(),
+                })
+            }
+        };
+        let req = ModelDiscoveryRequest {
+            kind,
+            base_url,
+            api_key_ref,
+            api_key_override,
+        };
+        let result = GLOBAL_RUNTIME.block_on(self.router.discover_models(&req))?;
+        to_ffi_json(&result)
+    }
+
     // ------------------------------------------------------------------------
     // Local FTS5 Search & FSRS Spaced Repetition
     // ------------------------------------------------------------------------
@@ -3231,6 +3259,100 @@ mod tests {
         fn get_secret(&self, key_ref: String) -> Result<String, FfiError> {
             Ok(format!("test-secret-{key_ref}"))
         }
+    }
+
+    #[test]
+    fn ffi_model_discovery_uses_draft_key_and_leaves_vault_untouched() {
+        struct SecretsWithReadCount(Arc<std::sync::atomic::AtomicUsize>);
+        impl PlatformSecretStore for SecretsWithReadCount {
+            fn get_secret(&self, _: String) -> Result<String, FfiError> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok("existing-stored-key".into())
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let vault = std::env::temp_dir().join(format!("saltnote_ffi_discovery_{}", new_ulid()));
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let engine = SaltEngine::open(
+            vault.display().to_string(),
+            "Discovery test".into(),
+            Box::new(SecretsWithReadCount(Arc::clone(&reads))),
+        )
+        .unwrap();
+        let router_path = engine.vault.paths().router_config_path();
+        let before = std::fs::read(&router_path).unwrap();
+        let modified_before = std::fs::metadata(&router_path).unwrap().modified().unwrap();
+
+        let base_url = format!("http://{}/gateway/v1", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut headers = String::new();
+            loop {
+                let mut line = String::new();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                headers.push_str(&line);
+            }
+            assert!(headers.starts_with("GET /gateway/v1/models HTTP/1.1\r\n"));
+            assert!(headers.contains("authorization: Bearer ffi-key-draft\r\n"));
+            let body =
+                r#"{"data":[{"id":"catalog-model","owned_by":"gateway","capabilities":["text"]}]}"#;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len(),
+            ).unwrap();
+        });
+
+        let models_json = engine
+            .discover_provider_models_json(
+                "open_ai_compatible".into(),
+                base_url,
+                "vault://existing".into(),
+                Some("ffi-key-draft".into()),
+            )
+            .unwrap();
+        server.join().unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&models_json).unwrap(),
+            json!({
+                "models": [{"id": "catalog-model", "owned_by": "gateway", "capabilities": ["text"]}],
+                "truncated": false
+            })
+        );
+        assert_eq!(std::fs::read(&router_path).unwrap(), before);
+        assert_eq!(
+            std::fs::metadata(&router_path).unwrap().modified().unwrap(),
+            modified_before
+        );
+        assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 0);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(vault);
+    }
+
+    #[test]
+    fn ffi_model_discovery_rejects_unknown_provider_kinds() {
+        let vault =
+            std::env::temp_dir().join(format!("saltnote_ffi_discovery_kind_{}", new_ulid()));
+        let engine = SaltEngine::open(
+            vault.display().to_string(),
+            "Discovery test".into(),
+            Box::new(TestSecrets),
+        )
+        .unwrap();
+        assert!(matches!(
+            engine.discover_provider_models_json("unknown".into(), String::new(), String::new(), None),
+            Err(FfiError::InvalidInput { detail }) if detail.contains("provider kind")
+        ));
+        drop(engine);
+        let _ = std::fs::remove_dir_all(vault);
     }
 
     struct TestStream(std::sync::mpsc::Sender<Result<HaloAnnotation, String>>);

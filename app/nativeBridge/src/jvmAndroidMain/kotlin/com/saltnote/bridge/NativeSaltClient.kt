@@ -542,6 +542,14 @@ private class NativeSaltNoteClient(
     override fun testProviderConnection(providerId: String): ConnectivityTestResultDto =
         saltJson.decodeFromString(engine.testProviderConnectionJson(providerId))
 
+    override fun discoverProviderModels(
+        kind: String,
+        baseUrl: String,
+        apiKeyRef: String,
+        apiKeyOverride: String?,
+    ): ModelDiscoveryResultDto =
+        saltJson.decodeFromString(engine.discoverProviderModelsJson(kind, baseUrl, apiKeyRef, apiKeyOverride))
+
     override fun searchNotes(query: String, limit: Int): List<SearchHitDto> =
         saltJson.decodeFromString(engine.searchNotesJson(query, limit.coerceIn(1, 200).toUInt()))
 

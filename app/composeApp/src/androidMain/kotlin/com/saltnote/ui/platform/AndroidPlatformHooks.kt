@@ -193,6 +193,11 @@ actual fun systemLanguageTag(): String {
 
 actual fun isDesktopPlatform(): Boolean = false
 
+@Composable
+actual fun PlatformBackHandler(enabled: Boolean, onBack: () -> Unit) {
+    androidx.activity.compose.BackHandler(enabled = enabled, onBack = onBack)
+}
+
 actual fun saveLastVaultDirectory(path: String) {
     if (!AndroidPlatformContext.isInitialized()) return
     AndroidPlatformContext.appContext

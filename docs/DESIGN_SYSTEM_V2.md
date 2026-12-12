@@ -59,7 +59,7 @@ Google 在 AI 时代视觉识别中用可感知的色彩和动效表达系统正
 
 - **空闲态零无限动画。** 仅在实际加载、录音、流式生成、富化或同步时启用 `isEnergized` / `pulsing`，任务结束即移除 `rememberInfiniteTransition`。Compose UI 测试依赖这个约定完成空闲同步。
 - **阴影使用不透明底面，光效使用渐变。** 对 Android Compose 和桌面 Skia 共用路径，使用 `drawWithCache` 缓存轮廓与画刷，通过扫光描边和径向渐变实现光晕。带 `shadowElevation` 的表面保持底色不透明。禁止使用高成本模糊或实时背景模糊。
-- **语义跟随交互节点。** Settings 分类保留本地化标题。模型标题与展开图标位于同一个可点击的 `SaltCompactSurface` 中。速记对话框保留文本输入、隐私开关的 `Role.Switch` 和受非空输入控制的保存按钮。
+- **语义跟随交互节点。** Settings 分类保留本地化标题；单选菜单统一使用 `SettingsSelectRow`（打开时焦点落于当前/首可用项，关闭后焦点返回触发行），开关行使用整行 `toggleable` (`Role.Switch`)，资料默认存储使用纵向 `selectable` (`Role.RadioButton`)，触控热区均不小于 48 dp。供应商连接卡片标题与展开图标位于同一可点击行中。速记对话框保留文本输入、隐私开关的 `Role.Switch` 和受非空输入控制的保存按钮。
 - **两套主题都做 token 验证。** `SaltUiComponentsTest` 通过 `SaltNoteTheme` 读取真实主题值，校验 Halo 映射、五个不同的光谱色标和全部 Energy Pair 的正文对比度。
 
 ## 6. 2.1 视觉打磨

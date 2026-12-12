@@ -347,7 +347,7 @@ internal class WorkflowVault(val directory: File) {
 internal suspend fun <T> SaltAppState.onAppThread(block: SaltAppState.() -> T): T =
     withContext(Dispatchers.Main.immediate) { block() }
 
-private suspend fun SaltAppState.awaitState(condition: SaltAppState.() -> Boolean) {
+internal suspend fun SaltAppState.awaitState(condition: SaltAppState.() -> Boolean) {
     withTimeout(8_000) {
         while (!onAppThread(condition)) delay(15)
     }

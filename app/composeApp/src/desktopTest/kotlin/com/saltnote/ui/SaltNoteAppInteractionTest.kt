@@ -42,6 +42,7 @@ class SaltNoteAppInteractionTest {
     fun settingsResponsiveCategoriesPreserveUnsavedDraftsAndPersistPreferences() {
         val strings = stringsFor(AppLanguage.En)
         val labels = strings.v05BetaStrings
+        val settingsLabels = strings.v071BetaStrings
         for (isCompact in listOf(false, true)) {
             withWorkflowVault { vault ->
                 vault.withState {
@@ -49,7 +50,7 @@ class SaltNoteAppInteractionTest {
                     val client = state.client
                     val initialPrefs = client.getUiPrefs()
                     val provider = client.getRouterConfig().providers.first()
-                    val draftModel = "stage3-draft-model"
+                    val draftUrl = "https://example.invalid/v1"
                     runDesktopComposeUiTest(
                         width = if (isCompact) 540 else 1200,
                         height = if (isCompact) 940 else 800,
@@ -60,30 +61,38 @@ class SaltNoteAppInteractionTest {
                             }
                         }
 
-                        fun selectCategory(title: String) {
-                            val tab = onNode(hasText(title) and hasClickAction())
-                            if (isCompact) tab.performScrollTo()
-                            tab.performClick()
+                        fun selectCategory(title: String, fromDetail: Boolean = true) {
+                            if (isCompact && fromDetail) {
+                                onNodeWithContentDescription(settingsLabels.backToCategories).performClick()
+                            }
+                            onNode(hasText(title) and hasClickAction()).performScrollTo().performClick()
                         }
 
+                        if (isCompact) {
+                            onNodeWithText(strings.languageCardTitle).assertDoesNotExist()
+                            selectCategory(labels.settingsCategoryGeneral, fromDetail = false)
+                        }
                         onNodeWithText(strings.languageCardTitle).assertIsDisplayed()
                         selectCategory(labels.settingsCategoryIntelligence)
-                        onNodeWithText(strings.embeddingSectionTitle).assertIsDisplayed()
+                        onNodeWithText(settingsLabels.embeddingAndIndexSectionTitle).assertIsDisplayed()
                         selectCategory(labels.settingsCategoryAbout)
-                        onNodeWithText("v0.7-beta (0.7.0-beta)").assertIsDisplayed()
+                        onNodeWithText("v0.7.1-beta (0.7.1-beta)").assertIsDisplayed()
                         selectCategory(labels.settingsCategoryGeneral)
                         onNodeWithText(strings.darkThemeTitle).assertIsDisplayed()
                         selectCategory(labels.settingsCategoryAi)
                         val providerHeader = onNode(hasText(provider.name) and hasContentDescription(strings.expandDetails))
-                        val model = onNode(hasSetTextAction() and hasText(strings.modelNameLabel))
+                        val baseUrl = onNode(hasSetTextAction() and hasText(strings.apiUrlLabel))
                         waitUntil(timeoutMillis = 8_000) { state.routerConfig != null }
-                        model.assertDoesNotExist()
+                        baseUrl.assertDoesNotExist()
                         providerHeader.performScrollTo().performClick()
-                        model.performScrollTo().performTextReplacement(draftModel)
-                        onNodeWithText(labels.settingsUnsavedBanner).assertIsDisplayed()
+                        baseUrl.performScrollTo().performTextReplacement(draftUrl)
+                        onNodeWithText(settingsLabels.aiUnsavedBanner).assertIsDisplayed()
 
                         selectCategory(labels.settingsCategoryStorageEditor)
-                        onNodeWithContentDescription(labels.autoPairDelimitersTitle).performScrollTo().performClick()
+                        onNode(
+                            hasText(labels.autoPairDelimitersTitle) and
+                                SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch),
+                        ).performScrollTo().performClick()
                         runOnIdle {
                             assertEquals(!initialPrefs.editorAutoPairDelimiters, state.editorAutoPairDelimiters)
                             assertEquals(state.editorAutoPairDelimiters, state.uiPrefs.editorAutoPairDelimiters)
@@ -93,14 +102,13 @@ class SaltNoteAppInteractionTest {
                         }
 
                         selectCategory(labels.settingsCategoryAi)
-                        onNodeWithText(labels.settingsUnsavedBanner).assertIsDisplayed()
-                        providerHeader.performScrollTo().performClick()
-                        onNode(hasText(draftModel) and hasSetTextAction()).performScrollTo().assertIsDisplayed()
-                        assertEquals(provider.model, client.getRouterConfig().providers.first().model)
+                        onNodeWithText(settingsLabels.aiUnsavedBanner).assertIsDisplayed()
+                        onNode(hasText(draftUrl) and hasSetTextAction()).performScrollTo().assertIsDisplayed()
+                        assertEquals(provider.baseUrl, client.getRouterConfig().providers.first().baseUrl)
 
                         onNodeWithText(labels.settingsDiscardChanges).performClick()
-                        onNodeWithText(labels.settingsUnsavedBanner).assertDoesNotExist()
-                        onNode(hasSetTextAction() and hasText(draftModel)).assertDoesNotExist()
+                        onNodeWithText(settingsLabels.aiUnsavedBanner).assertDoesNotExist()
+                        onNode(hasSetTextAction() and hasText(draftUrl)).assertDoesNotExist()
                     }
                     assertEquals(!initialPrefs.editorAutoPairDelimiters, vault.open().getUiPrefs().editorAutoPairDelimiters)
                 }

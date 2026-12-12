@@ -1,17 +1,19 @@
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use futures_util::StreamExt;
 use image::ImageFormat;
-use reqwest::{Client, RequestBuilder, Response, StatusCode};
+use reqwest::header::{HeaderValue, AUTHORIZATION, RETRY_AFTER};
+use reqwest::{Client, RequestBuilder, Response, StatusCode, Url};
 pub use salt_types::{parse_flashcard_drafts, FlashcardDraft};
 use salt_types::{
     ai_language_display_name, is_local_or_rfc1918_endpoint, parse_feynman_evaluation,
     parse_leech_split_proposal, parse_transfer_quiz, redact_sensitive_text, AiProviderKind,
-    FeynmanEvaluation, GroundingChunk, HaloCitation, HaloOutputMode, HaloPreset, HaloTurnRole,
-    InboxKind, LeechSplitProposal, PdfPageText, ProviderConfig, SaltError, SaltResult,
-    StudyDraftBundle, StudyDraftParams, TransferQuizItem, VisionPolicy,
+    DiscoveredModel, FeynmanEvaluation, GroundingChunk, HaloCitation, HaloOutputMode, HaloPreset,
+    HaloTurnRole, InboxKind, LeechSplitProposal, ModelDiscoveryResult, PdfPageText, ProviderConfig,
+    SaltError, SaltResult, StudyDraftBundle, StudyDraftParams, TransferQuizItem, VisionPolicy,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -64,6 +66,24 @@ pub struct ConnectivityTestResult {
     pub message: String,
 }
 
+#[derive(Clone)]
+pub struct ModelDiscoveryRequest {
+    pub kind: AiProviderKind,
+    pub base_url: String,
+    pub api_key_ref: String,
+    /// Optional in-memory API key draft used only for this read-only discovery request.
+    /// Never persisted, returned, or logged.
+    pub api_key_override: Option<String>,
+}
+
+impl std::fmt::Debug for ModelDiscoveryRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModelDiscoveryRequest")
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InboxEnrichmentRequest {
     pub is_private: bool,
@@ -83,31 +103,92 @@ pub struct InboxEnrichmentOutput {
 
 /// Normalizes an OpenAI-compatible base URL: removes accidental whitespace/newlines and trailing endpoint paths.
 pub fn normalize_openai_base_url(raw: &str) -> String {
+    normalize_base_url(raw, &["/chat/completions", "/models", "/embeddings"])
+}
+
+pub fn normalize_anthropic_base_url(raw: &str) -> String {
+    normalize_base_url(raw, &["/messages", "/models"])
+}
+
+pub fn normalize_gemini_base_url(raw: &str) -> String {
+    normalize_base_url(raw, &["/v1beta/models", "/models"])
+}
+
+pub fn normalize_ollama_root_url(raw: &str) -> String {
+    let base = normalize_base_url(
+        raw,
+        &["/chat/completions", "/models", "/embeddings", "/api/tags"],
+    );
+    strip_base_url_suffix(&base, &["/v1"])
+}
+
+fn clean_base_url(raw: &str) -> String {
     let first_line = raw
         .lines()
-        .map(str::trim)
+        .map(|line| line.trim_matches(|c: char| c.is_control() || c.is_whitespace()))
         .find(|l| !l.is_empty())
         .unwrap_or("");
-    let cleaned: String = first_line
+    first_line
         .split_whitespace()
         .take_while(|tok| !tok.starts_with("sk-"))
-        .collect::<Vec<_>>()
-        .join("")
-        .chars()
-        .filter(|c| !c.is_control() && !c.is_whitespace())
-        .collect();
-    let trimmed = cleaned.trim_end_matches('/');
-    if let Some(stripped) = trimmed.strip_suffix("/chat/completions") {
-        stripped.trim_end_matches('/').to_string()
-    } else if let Some(stripped) = trimmed.strip_suffix("/models") {
-        stripped.trim_end_matches('/').to_string()
-    } else {
-        trimmed.to_string()
-    }
+        .flat_map(str::chars)
+        .filter(|c| !c.is_control())
+        .collect()
+}
+
+fn split_base_url(base: &str) -> (&str, &str, &str) {
+    let (address, tail) = base.split_at(base.find(['?', '#']).unwrap_or(base.len()));
+    let path_start = address
+        .split_once("://")
+        .map_or(0, |(scheme, host_and_path)| {
+            scheme.len() + 3 + host_and_path.find('/').unwrap_or(host_and_path.len())
+        });
+    let (origin, path) = address.split_at(path_start);
+    (origin, path.trim_end_matches('/'), tail)
+}
+
+fn normalize_base_url(raw: &str, suffixes: &[&str]) -> String {
+    strip_base_url_suffix(&clean_base_url(raw), suffixes)
+}
+
+fn strip_base_url_suffix(base: &str, suffixes: &[&str]) -> String {
+    let (origin, path, tail) = split_base_url(base);
+    let path = suffixes
+        .iter()
+        .find_map(|suffix| path.strip_suffix(*suffix))
+        .unwrap_or(path)
+        .trim_end_matches('/');
+    format!("{origin}{path}{tail}")
+}
+
+fn versioned_api_path(path: &str, version: &str, endpoint: &str) -> String {
+    let version = if path.ends_with(version) { "" } else { version };
+    format!("{path}{version}{endpoint}")
+}
+
+fn anthropic_api_url(raw: &str, endpoint: &str) -> String {
+    let base = normalize_anthropic_base_url(raw);
+    let (origin, path, tail) = split_base_url(&base);
+    format!(
+        "{origin}{}{tail}",
+        versioned_api_path(path, "/v1", endpoint)
+    )
+}
+
+fn gemini_api_url(raw: &str, endpoint: &str) -> String {
+    let base = normalize_gemini_base_url(raw);
+    let (origin, path, tail) = split_base_url(&base);
+    format!(
+        "{origin}{}{tail}",
+        versioned_api_path(path, "/v1beta", endpoint)
+    )
 }
 
 fn sanitize_provider(provider: &ProviderConfig) -> ProviderConfig {
-    let clean_url = normalize_openai_base_url(&provider.base_url);
+    let clean_url = match provider.kind {
+        AiProviderKind::Anthropic | AiProviderKind::Gemini => clean_base_url(&provider.base_url),
+        _ => normalize_openai_base_url(&provider.base_url),
+    };
     let clean_model = provider
         .model
         .lines()
@@ -144,6 +225,7 @@ fn convert_webp_to_png(webp_bytes: &[u8]) -> (&'static str, Vec<u8>) {
 pub struct SaltRouter {
     http: Client,
     local_learning_http: Client,
+    discovery_http: Client,
     secrets: Arc<dyn SecretResolver>,
 }
 
@@ -161,9 +243,15 @@ impl SaltRouter {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(network_error)?;
+        // Custom API key headers must stay on the endpoint the user selected.
+        let discovery_http = builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(network_error)?;
         Ok(Self {
             http,
             local_learning_http,
+            discovery_http,
             secrets,
         })
     }
@@ -185,10 +273,109 @@ impl SaltRouter {
 
     fn resolve_api_key(&self, provider: &ProviderConfig) -> SaltResult<String> {
         let key_ref = provider.api_key_ref.trim();
-        if key_ref.is_empty() || provider.kind == AiProviderKind::OllamaLocal {
+        if key_ref.is_empty() {
             return Ok(String::new());
         }
         Ok(self.secrets.resolve_secret(key_ref)?.trim().to_string())
+    }
+
+    /// Fetches the provider's model catalog using the supplied connection details.
+    pub async fn discover_models(
+        &self,
+        req: &ModelDiscoveryRequest,
+    ) -> SaltResult<ModelDiscoveryResult> {
+        let (url, list_field) = model_discovery_endpoint(req.kind, &req.base_url)?;
+        let key_ref = req.api_key_ref.trim();
+        let resolved_key;
+        let api_key = match req.api_key_override.as_deref().map(str::trim) {
+            Some(key) if !key.is_empty() => key,
+            _ if key_ref.is_empty() => "",
+            _ => {
+                resolved_key = self
+                    .secrets
+                    .resolve_secret(key_ref)
+                    .map_err(redact_discovery_lookup_error)?;
+                resolved_key.trim()
+            }
+        };
+        let mut result = ModelDiscoveryResult {
+            models: Vec::new(),
+            truncated: false,
+        };
+        let mut seen_ids = HashSet::new();
+        let mut seen_cursors = HashSet::new();
+        let mut cursor: Option<String> = None;
+        let contains_key = |value: &str| !api_key.is_empty() && value.contains(api_key);
+        let empty_entries: [Value; 0] = [];
+        for _ in 0..20 {
+            let request = self
+                .discovery_http
+                .get(url.clone())
+                .timeout(Duration::from_secs(15));
+            let request =
+                model_discovery_page_request(request, req.kind, api_key, cursor.as_deref())?;
+            let page = read_discovery_page(request, api_key).await?;
+            let entries = match page.get(list_field) {
+                Some(Value::Array(items)) => items.as_slice(),
+                Some(Value::Null)
+                    if matches!(
+                        req.kind,
+                        AiProviderKind::Gemini | AiProviderKind::OllamaLocal
+                    ) =>
+                {
+                    &empty_entries
+                }
+                None if req.kind == AiProviderKind::Gemini && page.is_object() => &empty_entries,
+                _ => {
+                    return Err(SaltError::Network(format!(
+                        "Model discovery response is missing the JSON '{list_field}' array"
+                    )));
+                }
+            };
+            for entry in entries {
+                let mut model = parse_discovered_model(req.kind, entry);
+                // A gateway can echo credentials in metadata. Keep the draft out of the result.
+                if model.id.trim().is_empty()
+                    || contains_key(&model.id)
+                    || !seen_ids.insert(model.id.clone())
+                {
+                    continue;
+                }
+                model.display_name = model.display_name.filter(|value| !contains_key(value));
+                model.owned_by = model.owned_by.filter(|value| !contains_key(value));
+                model.capabilities.retain(|value| !contains_key(value));
+                result.models.push(model);
+            }
+            let next = match req.kind {
+                AiProviderKind::Anthropic if page["has_more"].as_bool() == Some(true) => {
+                    match page["last_id"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                    {
+                        Some(last_id) => Some(last_id),
+                        None => {
+                            result.truncated = true;
+                            return Ok(result);
+                        }
+                    }
+                }
+                AiProviderKind::Gemini => page["nextPageToken"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty()),
+                _ => None,
+            };
+            let Some(next) = next else {
+                return Ok(result);
+            };
+            if !seen_cursors.insert(next.to_owned()) {
+                break;
+            }
+            cursor = Some(next.to_owned());
+        }
+        result.truncated = true;
+        Ok(result)
     }
 
     pub async fn stream_chat(
@@ -333,7 +520,6 @@ impl SaltRouter {
     ) -> RequestBuilder {
         let client = self.learning_client(provider);
         let system = learning_system_prompt(provider, req);
-        let base = &provider.base_url;
         let max_tokens = req.max_tokens.max(1);
         match provider.kind {
             AiProviderKind::OpenAiCompatible | AiProviderKind::OllamaLocal => {
@@ -357,11 +543,10 @@ impl SaltRouter {
                 }))
             }
             AiProviderKind::Anthropic => {
-                let base = base.strip_suffix("/v1").unwrap_or(base);
                 let messages =
                     learning_content_messages(&req.messages, provider.kind, include_images);
                 client
-                    .post(format!("{base}/v1/messages"))
+                    .post(anthropic_api_url(&provider.base_url, "/messages"))
                     .header("x-api-key", api_key)
                     .header("anthropic-version", "2023-06-01")
                     .json(&json!({
@@ -370,21 +555,24 @@ impl SaltRouter {
                     }))
             }
             AiProviderKind::Gemini => {
-                let base = base.strip_suffix("/v1beta").unwrap_or(base);
                 let action = if stream {
-                    "streamGenerateContent?alt=sse"
+                    "streamGenerateContent"
                 } else {
                     "generateContent"
                 };
                 let contents =
                     learning_content_messages(&req.messages, provider.kind, include_images);
-                client
-                    .post(format!("{base}/v1beta/models/{}:{action}", provider.model))
-                    .header("x-goog-api-key", api_key)
-                    .json(&json!({
-                        "system_instruction": { "parts": [{ "text": system }] },
-                        "contents": contents, "generationConfig": { "maxOutputTokens": max_tokens },
-                    }))
+                let endpoint = format!("/models/{}:{action}", provider.model);
+                let builder = client.post(gemini_api_url(&provider.base_url, &endpoint));
+                let builder = if stream {
+                    builder.query(&[("alt", "sse")])
+                } else {
+                    builder
+                };
+                builder.header("x-goog-api-key", api_key).json(&json!({
+                    "system_instruction": { "parts": [{ "text": system }] },
+                    "contents": contents, "generationConfig": { "maxOutputTokens": max_tokens },
+                }))
             }
         }
     }
@@ -615,8 +803,7 @@ impl SaltRouter {
         let payload = json!({ "model": model, "input": texts });
         if provider.kind == AiProviderKind::OllamaLocal {
             let root = base.strip_suffix("/v1").unwrap_or(&base);
-            let response = client
-                .post(format!("{root}/api/embed"))
+            let response = with_bearer(client.post(format!("{root}/api/embed")), &key)
                 .json(&payload)
                 .send()
                 .await
@@ -727,7 +914,7 @@ impl SaltRouter {
         cancel: CancellationToken,
         sink: Arc<dyn StreamSink>,
     ) -> SaltResult<String> {
-        let base = normalize_openai_base_url(&provider.base_url);
+        let base = openai_learning_base(provider);
         let url = format!("{base}/chat/completions");
         let sys_prompt = compose_system_prompt(req);
         let user_text = build_user_prompt(req);
@@ -855,12 +1042,7 @@ impl SaltRouter {
         cancel: CancellationToken,
         sink: Arc<dyn StreamSink>,
     ) -> SaltResult<String> {
-        let base = provider.base_url.trim_end_matches('/');
-        let url = if base.ends_with("/v1") {
-            format!("{base}/messages")
-        } else {
-            format!("{base}/v1/messages")
-        };
+        let url = anthropic_api_url(&provider.base_url, "/messages");
 
         let sys_prompt = compose_system_prompt(req);
         let user_text = build_user_prompt(req);
@@ -934,11 +1116,8 @@ impl SaltRouter {
         cancel: CancellationToken,
         sink: Arc<dyn StreamSink>,
     ) -> SaltResult<String> {
-        let base = provider.base_url.trim_end_matches('/');
-        let url = format!(
-            "{base}/v1beta/models/{}:streamGenerateContent?alt=sse",
-            provider.model
-        );
+        let endpoint = format!("/models/{}:streamGenerateContent", provider.model);
+        let url = gemini_api_url(&provider.base_url, &endpoint);
 
         let sys_prompt = compose_system_prompt(req);
         let user_text = build_user_prompt(req);
@@ -960,6 +1139,7 @@ impl SaltRouter {
         let builder = self
             .http
             .post(&url)
+            .query(&[("alt", "sse")])
             .header("x-goog-api-key", api_key)
             .json(&payload);
 
@@ -1179,47 +1359,92 @@ impl SaltRouter {
             return self.test_openai_connection(&provider, &api_key, start).await;
         }
 
-        let base = provider.base_url.trim_end_matches('/');
         let req = match provider.kind {
             AiProviderKind::Anthropic => {
-                let url = if base.ends_with("/v1") {
-                    format!("{base}/models")
-                } else {
-                    format!("{base}/v1/models")
-                };
-                self.http
-                    .get(url)
-                    .header("x-api-key", &api_key)
-                    .header("anthropic-version", "2023-06-01")
+                let mut builder = self
+                    .discovery_http
+                    .get(anthropic_api_url(&provider.base_url, "/models"))
+                    .header("anthropic-version", "2023-06-01");
+                if !api_key.is_empty() {
+                    match HeaderValue::from_str(&api_key) {
+                        Ok(mut value) => {
+                            value.set_sensitive(true);
+                            builder = builder.header("x-api-key", value);
+                        }
+                        Err(_) => {
+                            return ConnectivityTestResult {
+                                ok: false,
+                                latency_ms: start.elapsed().as_millis() as u64,
+                                message: "API key contains invalid HTTP header characters".into(),
+                            };
+                        }
+                    }
+                }
+                builder
             }
-            AiProviderKind::Gemini => self
-                .http
-                .get(format!("{base}/v1beta/models"))
-                .header("x-goog-api-key", &api_key),
+            AiProviderKind::Gemini => {
+                let mut builder = self
+                    .discovery_http
+                    .get(gemini_api_url(&provider.base_url, "/models"));
+                if !api_key.is_empty() {
+                    match HeaderValue::from_str(&api_key) {
+                        Ok(mut value) => {
+                            value.set_sensitive(true);
+                            builder = builder.header("x-goog-api-key", value);
+                        }
+                        Err(_) => {
+                            return ConnectivityTestResult {
+                                ok: false,
+                                latency_ms: start.elapsed().as_millis() as u64,
+                                message: "API key contains invalid HTTP header characters".into(),
+                            };
+                        }
+                    }
+                }
+                builder
+            }
             _ => unreachable!(),
         };
 
         match req.timeout(Duration::from_secs(12)).send().await {
-            Ok(resp) if resp.status().is_success() => ConnectivityTestResult {
-                ok: true,
-                latency_ms: start.elapsed().as_millis() as u64,
-                message: format!("连接成功 ({})", resp.status()),
-            },
             Ok(resp) => {
                 let code = resp.status();
                 let body = resp.text().await.unwrap_or_default();
+                if code.is_success() {
+                    if let Ok(v) = serde_json::from_str::<Value>(&body) {
+                        if let Some(err) = extract_json_error_value(&v) {
+                            return ConnectivityTestResult {
+                                ok: false,
+                                latency_ms: start.elapsed().as_millis() as u64,
+                                message: redact_discovery_text(&err, &api_key),
+                            };
+                        }
+                        if v.is_object() {
+                            return ConnectivityTestResult {
+                                ok: true,
+                                latency_ms: start.elapsed().as_millis() as u64,
+                                message: format!("连接成功 ({code})"),
+                            };
+                        }
+                    }
+                    return ConnectivityTestResult {
+                        ok: false,
+                        latency_ms: start.elapsed().as_millis() as u64,
+                        message: "接口返回非 JSON 响应，请检查 API 地址是否正确".into(),
+                    };
+                }
                 let detail = extract_api_error_message(&body)
                     .unwrap_or_else(|| format!("HTTP {code}"));
                 ConnectivityTestResult {
                     ok: false,
                     latency_ms: start.elapsed().as_millis() as u64,
-                    message: redact_sensitive_text(&detail),
+                    message: redact_discovery_text(&detail, &api_key),
                 }
             }
             Err(e) => ConnectivityTestResult {
                 ok: false,
                 latency_ms: start.elapsed().as_millis() as u64,
-                message: redact_sensitive_text(&e.to_string()),
+                message: redact_discovery_text(&e.without_url().to_string(), &api_key),
             },
         }
     }
@@ -1230,7 +1455,7 @@ impl SaltRouter {
         api_key: &str,
         start: std::time::Instant,
     ) -> ConnectivityTestResult {
-        let base = normalize_openai_base_url(&provider.base_url);
+        let base = openai_learning_base(provider);
         let chat_url = format!("{base}/chat/completions");
         let payload = json!({
             "model": provider.model,
@@ -1241,7 +1466,19 @@ impl SaltRouter {
 
         let mut builder = self.http.post(&chat_url).json(&payload);
         if !api_key.is_empty() {
-            builder = builder.bearer_auth(api_key);
+            match HeaderValue::from_str(&format!("Bearer {api_key}")) {
+                Ok(mut value) => {
+                    value.set_sensitive(true);
+                    builder = builder.header(AUTHORIZATION, value);
+                }
+                Err(_) => {
+                    return ConnectivityTestResult {
+                        ok: false,
+                        latency_ms: start.elapsed().as_millis() as u64,
+                        message: "API key contains invalid HTTP header characters".into(),
+                    };
+                }
+            }
         }
 
         match builder.timeout(Duration::from_secs(15)).send().await {
@@ -1254,7 +1491,7 @@ impl SaltRouter {
                             return ConnectivityTestResult {
                                 ok: false,
                                 latency_ms: start.elapsed().as_millis() as u64,
-                                message: redact_sensitive_text(&err),
+                                message: redact_discovery_text(&err, api_key),
                             };
                         }
                         if v.get("choices").is_some() || v.get("id").is_some() {
@@ -1283,13 +1520,13 @@ impl SaltRouter {
                 ConnectivityTestResult {
                     ok: false,
                     latency_ms: start.elapsed().as_millis() as u64,
-                    message: redact_sensitive_text(&detail),
+                    message: redact_discovery_text(&detail, api_key),
                 }
             }
             Err(e) => ConnectivityTestResult {
                 ok: false,
                 latency_ms: start.elapsed().as_millis() as u64,
-                message: redact_sensitive_text(&e.to_string()),
+                message: redact_discovery_text(&e.without_url().to_string(), api_key),
             },
         }
     }
@@ -1490,8 +1727,8 @@ impl SaltRouter {
         mime: &str,
         media_bytes: &[u8],
     ) -> SaltResult<String> {
-        let base = provider.base_url.trim_end_matches('/');
-        let url = format!("{base}/v1beta/models/{}:generateContent", provider.model);
+        let endpoint = format!("/models/{}:generateContent", provider.model);
+        let url = gemini_api_url(&provider.base_url, &endpoint);
         let payload = json!({
             "contents": [{
                 "role": "user",
@@ -1546,7 +1783,7 @@ impl SaltRouter {
         prompt: &str,
         webp_bytes: &[u8],
     ) -> SaltResult<String> {
-        let base = normalize_openai_base_url(&provider.base_url);
+        let base = openai_learning_base(provider);
         let url = format!("{base}/chat/completions");
         let (mime, img_bytes) = convert_webp_to_png(webp_bytes);
         let b64 = BASE64.encode(&img_bytes);
@@ -1591,12 +1828,7 @@ impl SaltRouter {
         prompt: &str,
         webp_bytes: &[u8],
     ) -> SaltResult<String> {
-        let base = provider.base_url.trim_end_matches('/');
-        let url = if base.ends_with("/v1") {
-            format!("{base}/messages")
-        } else {
-            format!("{base}/v1/messages")
-        };
+        let url = anthropic_api_url(&provider.base_url, "/messages");
         let (mime, img_bytes) = convert_webp_to_png(webp_bytes);
         let payload = json!({
             "model": provider.model,
@@ -1658,8 +1890,8 @@ impl SaltRouter {
     ) -> SaltResult<String> {
         match provider.kind {
             AiProviderKind::Gemini => {
-                let base = provider.base_url.trim_end_matches('/');
-                let url = format!("{base}/v1beta/models/{}:generateContent", provider.model);
+                let endpoint = format!("/models/{}:generateContent", provider.model);
+                let url = gemini_api_url(&provider.base_url, &endpoint);
                 let payload = json!({
                     "contents": [{ "role": "user", "parts": [{ "text": prompt }] }]
                 });
@@ -1691,12 +1923,7 @@ impl SaltRouter {
                 Ok(text)
             }
             AiProviderKind::Anthropic => {
-                let base = provider.base_url.trim_end_matches('/');
-                let url = if base.ends_with("/v1") {
-                    format!("{base}/messages")
-                } else {
-                    format!("{base}/v1/messages")
-                };
+                let url = anthropic_api_url(&provider.base_url, "/messages");
                 let payload = json!({
                     "model": provider.model,
                     "max_tokens": 512,
@@ -1729,7 +1956,7 @@ impl SaltRouter {
                 Ok(text)
             }
             AiProviderKind::OpenAiCompatible | AiProviderKind::OllamaLocal => {
-                let base = normalize_openai_base_url(&provider.base_url);
+                let base = openai_learning_base(provider);
                 let url = format!("{base}/chat/completions");
                 let payload = json!({
                     "model": provider.model,
@@ -1895,14 +2122,15 @@ fn learning_text_request(
 }
 
 fn openai_learning_base(provider: &ProviderConfig) -> String {
-    let base = provider
-        .base_url
-        .strip_suffix("/embeddings")
-        .unwrap_or(&provider.base_url);
-    if provider.kind == AiProviderKind::OllamaLocal && !base.ends_with("/v1") {
-        format!("{base}/v1")
+    if provider.kind == AiProviderKind::OllamaLocal {
+        let root = normalize_ollama_root_url(&provider.base_url);
+        if root.is_empty() {
+            root
+        } else {
+            format!("{root}/v1")
+        }
     } else {
-        base.into()
+        normalize_openai_base_url(&provider.base_url)
     }
 }
 
@@ -1916,6 +2144,260 @@ fn with_bearer(builder: RequestBuilder, api_key: &str) -> RequestBuilder {
 
 fn network_error(error: impl ToString) -> SaltError {
     SaltError::Network(redact_sensitive_text(&error.to_string()))
+}
+
+fn model_discovery_endpoint(kind: AiProviderKind, raw: &str) -> SaltResult<(Url, &'static str)> {
+    let (base, version, endpoint, list_field) = match kind {
+        AiProviderKind::OpenAiCompatible => (normalize_openai_base_url(raw), "", "/models", "data"),
+        AiProviderKind::Anthropic => (normalize_anthropic_base_url(raw), "/v1", "/models", "data"),
+        AiProviderKind::Gemini => (
+            normalize_gemini_base_url(raw),
+            "/v1beta",
+            "/models",
+            "models",
+        ),
+        AiProviderKind::OllamaLocal => (normalize_ollama_root_url(raw), "", "/api/tags", "models"),
+    };
+    let mut url = Url::parse(&base)
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
+        .ok_or_else(|| {
+            SaltError::InvalidInput(
+                "Model discovery requires a valid HTTP or HTTPS base URL".into(),
+            )
+        })?;
+    let path = versioned_api_path(url.path().trim_end_matches('/'), version, endpoint);
+    url.set_path(&path);
+    url.set_fragment(None);
+    Ok((url, list_field))
+}
+
+fn model_discovery_page_request(
+    request: RequestBuilder,
+    kind: AiProviderKind,
+    api_key: &str,
+    cursor: Option<&str>,
+) -> SaltResult<RequestBuilder> {
+    let (request, auth_header, raw_header) = match kind {
+        AiProviderKind::OpenAiCompatible | AiProviderKind::OllamaLocal => (
+            request,
+            AUTHORIZATION.as_str(),
+            (!api_key.is_empty()).then(|| format!("Bearer {api_key}")),
+        ),
+        AiProviderKind::Anthropic => (
+            request
+                .header("anthropic-version", "2023-06-01")
+                .query(&[("limit", "100")])
+                .query(cursor.map(|value| ("after_id", value)).as_slice()),
+            "x-api-key",
+            (!api_key.is_empty()).then(|| api_key.to_owned()),
+        ),
+        AiProviderKind::Gemini => (
+            request
+                .query(&[("pageSize", "100")])
+                .query(cursor.map(|value| ("pageToken", value)).as_slice()),
+            "x-goog-api-key",
+            (!api_key.is_empty()).then(|| api_key.to_owned()),
+        ),
+    };
+    let Some(raw_header) = raw_header else {
+        return Ok(request);
+    };
+    let mut key = HeaderValue::from_str(&raw_header).map_err(|_| {
+        SaltError::InvalidInput("API key contains invalid HTTP header characters".into())
+    })?;
+    key.set_sensitive(true);
+    Ok(request.header(auth_header, key))
+}
+
+fn redact_discovery_lookup_error(mut error: SaltError) -> SaltError {
+    match &mut error {
+        SaltError::PrivacyBlocked { endpoint, reason } => {
+            *endpoint = redact_sensitive_text(endpoint);
+            *reason = redact_sensitive_text(reason);
+        }
+        SaltError::VaultNotInitialized(message)
+        | SaltError::PageNotFound(message)
+        | SaltError::InvalidInput(message)
+        | SaltError::SecretNotFound(message)
+        | SaltError::Crdt(message)
+        | SaltError::Io(message)
+        | SaltError::Database(message)
+        | SaltError::Network(message)
+        | SaltError::Sync(message)
+        | SaltError::PdfExtraction { message, .. }
+        | SaltError::InvalidStudyDraft(message)
+        | SaltError::WorkflowConflict(message) => *message = redact_sensitive_text(message),
+        SaltError::RateLimited { .. } | SaltError::Cancelled => {}
+    }
+    error
+}
+
+fn redact_discovery_text(text: &str, api_key: &str) -> String {
+    if api_key.is_empty() {
+        redact_sensitive_text(text)
+    } else {
+        redact_sensitive_text(&text.replace(api_key, "[REDACTED]"))
+    }
+}
+
+async fn read_discovery_page(request: RequestBuilder, api_key: &str) -> SaltResult<Value> {
+    let describe = |error: reqwest::Error| {
+        if error.is_timeout() {
+            "request timed out".into()
+        } else if error.is_connect() {
+            "could not connect to provider".into()
+        } else {
+            redact_discovery_text(&error.without_url().to_string(), api_key)
+        }
+    };
+    let response = request.send().await.map_err(|error| {
+        SaltError::Network(format!(
+            "Model discovery request failed: {}",
+            describe(error)
+        ))
+    })?;
+    let status = response.status();
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        let retry_after_secs = response
+            .headers()
+            .get(RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0);
+        return Err(SaltError::RateLimited { retry_after_secs });
+    }
+    let body = response.text().await.map_err(|error| {
+        SaltError::Network(format!(
+            "Model discovery HTTP {status}: {}",
+            describe(error)
+        ))
+    })?;
+    parse_discovery_page(status, &body, api_key)
+}
+
+fn parse_discovery_page(status: StatusCode, body: &str, api_key: &str) -> SaltResult<Value> {
+    let page = serde_json::from_str::<Value>(body);
+    let api_error = page.as_ref().ok().and_then(|page| {
+        page.get("error")
+            .filter(|error| !error.is_null())
+            .and_then(|_| extract_json_error_value(page))
+    });
+    if !status.is_success() {
+        let mut message = format!("Model discovery HTTP {status}");
+        let detail = api_error.or_else(|| {
+            page.as_ref()
+                .ok()?
+                .get("message")?
+                .as_str()
+                .map(str::to_owned)
+        });
+        if let Some(detail) = detail {
+            message.push_str(": ");
+            message.push_str(&redact_discovery_text(&detail, api_key));
+        }
+        return Err(SaltError::Network(message));
+    }
+    if let Some(detail) = api_error {
+        return Err(SaltError::Network(format!(
+            "Model discovery HTTP {status}: {}",
+            redact_discovery_text(&detail, api_key)
+        )));
+    }
+    page.map_err(|_| {
+        SaltError::Network(format!(
+            "Model discovery HTTP {status}: expected a JSON model catalog"
+        ))
+    })
+}
+
+fn normalize_capability_token(raw: &str) -> Option<String> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    if normalized.is_empty() {
+        return None;
+    }
+    let canonical = match normalized.as_str() {
+        "text" | "completion" => "text",
+        "vision" | "image_input" => "vision",
+        "audio" | "audio_input" => "audio",
+        "embedding" | "embeddings" => "embedding",
+        other => return Some(other.to_owned()),
+    };
+    Some(canonical.to_owned())
+}
+
+fn parse_discovered_model(kind: AiProviderKind, entry: &Value) -> DiscoveredModel {
+    let (id, display_name, owned_by, raw_capabilities) = match kind {
+        AiProviderKind::OpenAiCompatible | AiProviderKind::Anthropic => {
+            let capabilities: Vec<&str> = match &entry["capabilities"] {
+                Value::Object(flags) => flags
+                    .iter()
+                    .filter(|(_, value)| {
+                        value.as_bool() == Some(true) || value["supported"].as_bool() == Some(true)
+                    })
+                    .map(|(name, _)| name.as_str())
+                    .collect(),
+                value => discovery_strings(value).collect(),
+            };
+            (
+                entry["id"].as_str(),
+                entry["display_name"].as_str(),
+                entry["owned_by"].as_str(),
+                capabilities,
+            )
+        }
+        AiProviderKind::Gemini => {
+            let name = entry["name"].as_str().map(str::trim);
+            let capabilities = discovery_strings(&entry["supportedGenerationMethods"])
+                .filter_map(|method| match method {
+                    "generateContent" | "streamGenerateContent" => Some("text"),
+                    "embedContent" | "batchEmbedContents" => Some("embedding"),
+                    _ => None,
+                })
+                .collect();
+            (
+                name.map(|name| name.strip_prefix("models/").unwrap_or(name)),
+                entry["displayName"].as_str(),
+                None,
+                capabilities,
+            )
+        }
+        AiProviderKind::OllamaLocal => (
+            entry["name"].as_str().or_else(|| entry["model"].as_str()),
+            None,
+            None,
+            discovery_strings(&entry["capabilities"]).collect(),
+        ),
+    };
+    let mut seen = HashSet::new();
+    let mut capabilities = Vec::new();
+    for raw in raw_capabilities {
+        if let Some(token) = normalize_capability_token(raw) {
+            if seen.insert(token.clone()) {
+                capabilities.push(token);
+            }
+        }
+    }
+    let clean_opt = |value: Option<&str>| {
+        value
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
+    };
+    DiscoveredModel {
+        id: id.map(str::trim).unwrap_or_default().to_owned(),
+        display_name: clean_opt(display_name),
+        owned_by: clean_opt(owned_by),
+        capabilities,
+    }
+}
+
+fn discovery_strings(value: &Value) -> impl Iterator<Item = &str> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
 }
 
 async fn check_learning_response(response: Response) -> SaltResult<Response> {
@@ -2129,7 +2611,7 @@ fn extract_openai_non_stream_text(body: &str) -> Option<String> {
 }
 
 fn extract_json_error_value(v: &Value) -> Option<String> {
-    let err = v.get("error")?;
+    let err = v.get("error").filter(|e| !e.is_null())?;
     if let Some(msg) = err.get("message").and_then(Value::as_str) {
         return Some(msg.to_string());
     }
@@ -2258,13 +2740,17 @@ mod tests {
                 key.eq_ignore_ascii_case("content-length")
                     .then(|| value.trim().parse().unwrap())
             })
-            .unwrap();
+            .unwrap_or(0);
         while buffer.len() < header_end + length {
             let count = sock.read(&mut block).await.unwrap();
             assert_ne!(count, 0, "incomplete HTTP request body");
             buffer.extend_from_slice(&block[..count]);
         }
-        let body = serde_json::from_slice(&buffer[header_end..header_end + length]).unwrap();
+        let body = if length == 0 {
+            Value::Null
+        } else {
+            serde_json::from_slice(&buffer[header_end..header_end + length]).unwrap()
+        };
         (headers, body)
     }
 
@@ -2275,11 +2761,15 @@ mod tests {
             kind,
             base_url: format!("http://{addr}"),
             model: "test-model".into(),
-            api_key_ref: "vault://mock".into(),
+            api_key_ref: if kind == AiProviderKind::OllamaLocal {
+                String::new()
+            } else {
+                "vault://mock".into()
+            },
         }
     }
 
-    async fn mock_learning_http(
+    async fn mock_provider_http(
         kind: AiProviderKind,
         responses: Vec<(&'static str, &'static str, String)>,
     ) -> (
@@ -2291,7 +2781,11 @@ mod tests {
         let server = tokio::spawn(async move {
             let mut requests = Vec::new();
             for (status, content_type, body) in responses {
-                let (mut socket, _) = listener.accept().await.unwrap();
+                let (mut socket, _) =
+                    tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                        .await
+                        .unwrap()
+                        .unwrap();
                 requests.push(read_mock_request(&mut socket).await);
                 let response = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
@@ -2362,7 +2856,7 @@ mod tests {
                 json!({ "candidates": [{ "content": { "parts": [{ "text": "提示" }] } }] }),
             ),
         ] {
-            let (provider, server) = mock_learning_http(
+            let (provider, server) = mock_provider_http(
                 kind,
                 vec![(
                     "200 OK",
@@ -2445,7 +2939,7 @@ mod tests {
     async fn learning_chat_retries_vision_as_text_and_cancels_in_flight() {
         let router = SaltRouter::new(Arc::new(DummySecrets)).unwrap();
         let req = learning_chat_fixture();
-        let (provider, server) = mock_learning_http(
+        let (provider, server) = mock_provider_http(
             AiProviderKind::OpenAiCompatible,
             vec![
                 (
@@ -2509,7 +3003,7 @@ mod tests {
             "mastery_score": 88, "suggested_rating": 3, "strengths": ["Definition"], "gaps": ["Proof"],
             "coach_feedback_markdown": "See [[reference|Wrong title]] and [[fake_id|Fake]].",
         }).to_string();
-        let (provider, server) = mock_learning_http(
+        let (provider, server) = mock_provider_http(
             AiProviderKind::Gemini,
             vec![(
                 "200 OK",
@@ -2631,7 +3125,7 @@ mod tests {
         ] })
         .to_string();
         let expect = vec![vec![1.0, 0.0], vec![0.0, 1.0]];
-        let (provider, server) = mock_learning_http(
+        let (provider, server) = mock_provider_http(
             AiProviderKind::OllamaLocal,
             vec![
                 ("404 Not Found", "application/json", "{}".into()),
@@ -2651,7 +3145,7 @@ mod tests {
         assert_eq!(requests[0].1["input"], json!(texts));
         assert!(!requests[0].0.to_ascii_lowercase().contains("authorization"));
 
-        let (provider, server) = mock_learning_http(
+        let (provider, server) = mock_provider_http(
             AiProviderKind::OllamaLocal,
             vec![(
                 "200 OK",
@@ -2666,7 +3160,7 @@ mod tests {
         );
         assert!(server.await.unwrap()[0].0.starts_with("POST /api/embed "));
 
-        let (provider, server) = mock_learning_http(
+        let (provider, server) = mock_provider_http(
             AiProviderKind::OpenAiCompatible,
             vec![("200 OK", "application/json", compatible)],
         )
@@ -2783,6 +3277,481 @@ mod tests {
             normalize_openai_base_url("https://api.example.com/v1/\nsk-dummy-key"),
             "https://api.example.com/v1"
         );
+        assert_eq!(
+            normalize_openai_base_url("https://api.example.com/proxy/v1/embeddings/"),
+            "https://api.example.com/proxy/v1"
+        );
+    }
+
+    #[test]
+    fn discovery_url_normalization_preserves_gateway_paths() {
+        assert_eq!(
+            normalize_anthropic_base_url("\n https://example.com/claude/v1/messages//\u{7} "),
+            "https://example.com/claude/v1"
+        );
+        assert_eq!(
+            normalize_gemini_base_url("https://example.com/google/v1beta/models/\n"),
+            "https://example.com/google"
+        );
+        assert_eq!(
+            normalize_gemini_base_url("https://example.com/google/models/"),
+            "https://example.com/google"
+        );
+        for suffix in ["/v1", "/v1/chat/completions", "/v1/models", "/api/tags"] {
+            assert_eq!(
+                normalize_ollama_root_url(&format!("https://example.com/ollama{suffix}")),
+                "https://example.com/ollama"
+            );
+        }
+        assert_eq!(normalize_openai_base_url("http://models/"), "http://models");
+        assert_eq!(
+            gemini_api_url("https://example.com/google/v1beta", "/models"),
+            "https://example.com/google/v1beta/models"
+        );
+    }
+
+    #[test]
+    fn discovery_builds_get_requests_with_protocol_headers_and_encoded_query() {
+        let client = Client::new();
+        for (kind, base, expected, field, auth_header, auth_value) in [
+            (
+                AiProviderKind::OpenAiCompatible,
+                "/gateway/v1",
+                "/gateway/v1/models",
+                "data",
+                "authorization",
+                "Bearer draft-token",
+            ),
+            (
+                AiProviderKind::Anthropic,
+                "/gateway",
+                "/gateway/v1/models?limit=100&after_id=next%2Bpage",
+                "data",
+                "x-api-key",
+                "draft-token",
+            ),
+            (
+                AiProviderKind::Gemini,
+                "/gateway/v1beta",
+                "/gateway/v1beta/models?pageSize=100&pageToken=next%2Bpage",
+                "models",
+                "x-goog-api-key",
+                "draft-token",
+            ),
+            (
+                AiProviderKind::OllamaLocal,
+                "/gateway/v1",
+                "/gateway/api/tags",
+                "models",
+                "authorization",
+                "Bearer draft-token",
+            ),
+        ] {
+            let origin = "https://example.com";
+            let (url, list_field) =
+                model_discovery_endpoint(kind, &format!("{origin}{base}")).unwrap();
+            let request = model_discovery_page_request(
+                client.get(url),
+                kind,
+                "draft-token",
+                Some("next+page"),
+            )
+            .unwrap()
+            .build()
+            .unwrap();
+            assert_eq!(request.method(), reqwest::Method::GET);
+            assert_eq!(request.url().as_str(), format!("{origin}{expected}"));
+            assert_eq!(list_field, field);
+            assert_eq!(request.headers()[auth_header], auth_value);
+            assert!(request.headers()[auth_header].is_sensitive());
+            if kind == AiProviderKind::Anthropic {
+                assert_eq!(request.headers()["anthropic-version"], "2023-06-01");
+            }
+        }
+    }
+
+    #[test]
+    fn discovery_parses_only_explicit_capabilities_and_redacts_arbitrary_keys() {
+        let model = parse_discovered_model(
+            AiProviderKind::Gemini,
+            &json!({
+                "name": "models/vision-audio",
+                "supportedGenerationMethods": ["generateContent", "streamGenerateContent", "batchEmbedContents"],
+            }),
+        );
+        assert_eq!(model.id, "vision-audio");
+        assert_eq!(model.capabilities, vec!["text", "embedding"]);
+        let model = parse_discovered_model(
+            AiProviderKind::OpenAiCompatible,
+            &json!({
+                "id": "vision-audio", "capabilities": "text,vision,audio",
+            }),
+        );
+        assert!(model.capabilities.is_empty());
+        let error = parse_discovery_page(
+            StatusCode::FORBIDDEN,
+            r#"{"message":"Rejected !draft+key and sk-other-key"}"#,
+            "!draft+key",
+        )
+        .unwrap_err();
+        assert!(matches!(error, SaltError::Network(message)
+            if message == "Model discovery HTTP 403 Forbidden: Rejected [REDACTED] and [REDACTED_KEY]"));
+        let invalid = parse_discovery_page(StatusCode::OK, "<html>Login</html>", "").unwrap_err();
+        assert!(
+            matches!(invalid, SaltError::Network(message) if message.contains("expected a JSON model catalog"))
+        );
+        assert_eq!(
+            parse_discovery_page(StatusCode::OK, r#"{"data":[],"error":null}"#, "").unwrap(),
+            json!({"data": [], "error": null}),
+        );
+    }
+
+    struct NoDiscoverySecrets;
+    impl SecretResolver for NoDiscoverySecrets {
+        fn resolve_secret(&self, _: &str) -> SaltResult<String> {
+            panic!("discovery must not look up a stored key for this request")
+        }
+    }
+
+    async fn mock_discovery(
+        kind: AiProviderKind,
+        suffix: &str,
+        responses: Vec<(&'static str, &'static str, String)>,
+    ) -> (
+        ModelDiscoveryRequest,
+        tokio::task::JoinHandle<Vec<(String, Value)>>,
+    ) {
+        let (provider, server) = mock_provider_http(kind, responses).await;
+        (
+            ModelDiscoveryRequest {
+                kind,
+                base_url: format!("{}{suffix}", provider.base_url),
+                api_key_ref: String::new(),
+                api_key_override: None,
+            },
+            server,
+        )
+    }
+
+    fn catalog_page(value: Value) -> (&'static str, &'static str, String) {
+        ("200 OK", "application/json", value.to_string())
+    }
+
+    fn assert_catalog_get<'a>(request: &'a (String, Value), path: &str) -> &'a str {
+        assert_eq!(
+            request.0.lines().next().unwrap(),
+            format!("GET {path} HTTP/1.1")
+        );
+        assert_eq!(request.1, Value::Null);
+        &request.0
+    }
+
+    #[tokio::test]
+    async fn discovery_rejects_invalid_urls_before_lookup_and_keeps_draft_out_of_debug() {
+        let router = SaltRouter::new(Arc::new(NoDiscoverySecrets)).unwrap();
+        let mut req = ModelDiscoveryRequest {
+            kind: AiProviderKind::OpenAiCompatible,
+            base_url: String::new(),
+            api_key_ref: "vault://missing".into(),
+            api_key_override: None,
+        };
+        for invalid_url in ["", "not-a-url", "ftp://example.com/v1", "https://[broken"] {
+            req.base_url = invalid_url.into();
+            assert!(matches!(
+                router.discover_models(&req).await,
+                Err(SaltError::InvalidInput(_))
+            ));
+        }
+        req.api_key_override = Some("draft-token-for-debug-test".into());
+        assert!(!format!("{req:?}").contains("draft-token-for-debug-test"));
+    }
+
+    #[tokio::test]
+    async fn openai_discovery_uses_gateway_path_and_in_memory_key_and_deduplicates() {
+        let (mut req, server) = mock_discovery(
+            AiProviderKind::OpenAiCompatible,
+            "/gateway/openai/v1/embeddings/",
+            vec![catalog_page(json!({"data": [
+                {"id": "vision-embedding-by-name", "owned_by": "first"},
+                {"id": "vision-embedding-by-name", "owned_by": "duplicate", "capabilities": ["vision"]},
+                {"id": "chat", "owned_by": "gateway", "capabilities": ["text", "text", 1]},
+                {"id": " "},
+                {},
+                {"id": "custom-draft-token"},
+                {"id": "other", "owned_by": "echo: custom-draft-token"}
+            ]}))],
+        ).await;
+        req.api_key_ref = "vault://unused".into();
+        req.api_key_override = Some("  custom-draft-token  ".into());
+        let router = SaltRouter::new(Arc::new(NoDiscoverySecrets)).unwrap();
+        let result = router.discover_models(&req).await.unwrap();
+        assert_eq!(
+            serde_json::to_value(result).unwrap(),
+            json!({
+                "models": [
+                    {"id": "vision-embedding-by-name", "owned_by": "first"},
+                    {"id": "chat", "owned_by": "gateway", "capabilities": ["text"]},
+                    {"id": "other"}
+                ],
+                "truncated": false
+            })
+        );
+        let requests = server.await.unwrap();
+        let headers = assert_catalog_get(&requests[0], "/gateway/openai/v1/models");
+        assert!(headers.contains("authorization: Bearer custom-draft-token\r\n"));
+    }
+
+    #[tokio::test]
+    async fn openai_discovery_accepts_empty_catalog_without_auth() {
+        let (req, server) = mock_discovery(
+            AiProviderKind::OpenAiCompatible,
+            "/v1",
+            vec![catalog_page(json!({"data": []}))],
+        )
+        .await;
+        let router = SaltRouter::new(Arc::new(NoDiscoverySecrets)).unwrap();
+        let result = router.discover_models(&req).await.unwrap();
+        assert!(result.models.is_empty());
+        assert!(!result.truncated);
+        let requests = server.await.unwrap();
+        assert!(!assert_catalog_get(&requests[0], "/v1/models").contains("authorization:"));
+    }
+
+    #[tokio::test]
+    async fn ollama_discovery_uses_tags_for_root_and_gateway_addresses() {
+        let router = SaltRouter::new(Arc::new(NoDiscoverySecrets)).unwrap();
+        for (suffix, expected_path, page, key, expected_models) in [
+            ("/v1", "/api/tags", json!({"models": []}), None, json!([])),
+            (
+                "/ollama/v1",
+                "/ollama/api/tags",
+                json!({"models": [
+                    {"name": "local:latest", "model": "fallback", "capabilities": ["text"]},
+                    {"model": "embed:latest", "capabilities": {"embedding": true}}
+                ]}),
+                Some("ollama-draft-key"),
+                json!([{"id": "local:latest", "capabilities": ["text"]}, {"id": "embed:latest"}]),
+            ),
+        ] {
+            let (mut req, server) = mock_discovery(
+                AiProviderKind::OllamaLocal,
+                suffix,
+                vec![catalog_page(page)],
+            )
+            .await;
+            req.api_key_ref = if key.is_some() {
+                "vault://unused-when-override-present".into()
+            } else {
+                String::new()
+            };
+            req.api_key_override = key.map(str::to_owned);
+            let result = router.discover_models(&req).await.unwrap();
+            assert_eq!(
+                serde_json::to_value(result.models).unwrap(),
+                expected_models
+            );
+            assert!(!result.truncated);
+            let requests = server.await.unwrap();
+            let headers = assert_catalog_get(&requests[0], expected_path);
+            assert_eq!(
+                headers.contains("authorization: Bearer ollama-draft-key\r\n"),
+                key.is_some()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn anthropic_discovery_paginates_and_guards_repeated_cursors() {
+        struct StoredKey;
+        impl SecretResolver for StoredKey {
+            fn resolve_secret(&self, key_ref: &str) -> SaltResult<String> {
+                assert_eq!(key_ref, "vault://claude");
+                Ok("  anthropic-catalog-token  ".into())
+            }
+        }
+        let router = SaltRouter::new(Arc::new(StoredKey)).unwrap();
+        for repeats in [false, true] {
+            let (mut req, server) = mock_discovery(
+                AiProviderKind::Anthropic,
+                "/gateway/claude/v1/messages/",
+                vec![
+                    catalog_page(json!({"data": [{"id": "first", "display_name": "First"}],
+                        "has_more": true, "last_id": "first/cursor"})),
+                    catalog_page(json!({"data": [{"id": "first"}, {"id": "second",
+                        "capabilities": {"text": true, "vision": false}}],
+                        "has_more": true, "last_id": "second"})),
+                    catalog_page(json!({"data": [{"id": "third"}], "has_more": repeats,
+                        "last_id": "first/cursor"})),
+                ],
+            )
+            .await;
+            req.api_key_ref = " vault://claude ".into();
+            req.api_key_override = Some(" \n ".into());
+            let result = router.discover_models(&req).await.unwrap();
+            assert_eq!(result.truncated, repeats);
+            assert_eq!(
+                serde_json::to_value(result.models).unwrap(),
+                json!([
+                    {"id": "first", "display_name": "First"},
+                    {"id": "second", "capabilities": ["text"]},
+                    {"id": "third"}
+                ])
+            );
+            let requests = server.await.unwrap();
+            for (request, params) in requests.iter().zip([
+                "limit=100",
+                "limit=100&after_id=first%2Fcursor",
+                "limit=100&after_id=second",
+            ]) {
+                let headers =
+                    assert_catalog_get(request, &format!("/gateway/claude/v1/models?{params}"));
+                assert!(headers.contains("x-api-key: anthropic-catalog-token\r\n"));
+                assert!(headers.contains("anthropic-version: 2023-06-01\r\n"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn gemini_discovery_paginates_and_maps_generation_methods() {
+        let (mut req, server) = mock_discovery(
+            AiProviderKind::Gemini,
+            "/google/proxy/v1beta/",
+            vec![
+                catalog_page(json!({
+                    "models": [{"name": "models/gemini-vision", "displayName": "Gemini",
+                        "supportedGenerationMethods": ["generateContent", "streamGenerateContent", "countTokens"]}],
+                    "nextPageToken": "next+/="
+                })),
+                catalog_page(json!({"models": [
+                    {"name": "models/embed-1", "supportedGenerationMethods": ["embedContent", "batchEmbedContents"]},
+                    {"name": "models/", "displayName": "Invalid"},
+                    {"name": "gemini-plain"}
+                ]})),
+            ],
+        ).await;
+        req.api_key_override = Some("gemini-catalog-key".into());
+        let router = SaltRouter::new(Arc::new(NoDiscoverySecrets)).unwrap();
+        let result = router.discover_models(&req).await.unwrap();
+        assert!(!result.truncated);
+        assert_eq!(
+            serde_json::to_value(result.models).unwrap(),
+            json!([
+                {"id": "gemini-vision", "display_name": "Gemini", "capabilities": ["text"]},
+                {"id": "embed-1", "capabilities": ["embedding"]},
+                {"id": "gemini-plain"}
+            ])
+        );
+        let requests = server.await.unwrap();
+        for (request, params) in requests
+            .iter()
+            .zip(["pageSize=100", "pageSize=100&pageToken=next%2B%2F%3D"])
+        {
+            let headers =
+                assert_catalog_get(request, &format!("/google/proxy/v1beta/models?{params}"));
+            assert!(headers.contains("x-goog-api-key: gemini-catalog-key\r\n"));
+        }
+    }
+
+    #[tokio::test]
+    async fn gemini_discovery_truncates_on_page_cap_or_repeated_token() {
+        let router = SaltRouter::new(Arc::new(NoDiscoverySecrets)).unwrap();
+        for (page_count, repeated_token) in [(20, false), (2, true)] {
+            let pages = (0..page_count).map(|page| catalog_page(json!({
+                "models": [{"name": format!("models/model-{page}")}],
+                "nextPageToken": if repeated_token { "repeat".into() } else { page.to_string() }
+            }))).collect();
+            let (req, server) = mock_discovery(AiProviderKind::Gemini, "", pages).await;
+            let result = router.discover_models(&req).await.unwrap();
+            assert!(result.truncated);
+            assert_eq!(result.models.len(), page_count);
+            assert_eq!(server.await.unwrap().len(), page_count);
+        }
+    }
+
+    #[tokio::test]
+    async fn gemini_connection_test_and_halo_stream_use_existing_version_prefix() {
+        let (mut provider, server) = mock_provider_http(
+            AiProviderKind::Gemini,
+            vec![
+                catalog_page(json!({"models": []})),
+                (
+                    "200 OK",
+                    "text/event-stream",
+                    "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello\"}]}}]}\n\n"
+                        .into(),
+                ),
+            ],
+        )
+        .await;
+        provider.base_url.push_str("/gateway/v1beta/");
+        let router = SaltRouter::new(Arc::new(DummySecrets)).unwrap();
+        assert!(router.test_provider_connection(&provider).await.ok);
+        let req = HaloInferenceRequest {
+            page_is_private: false,
+            preset: default_halo_presets()[0].clone(),
+            context_markdown: "test".into(),
+            user_prompt_extra: None,
+            webp_slice: None,
+            output_language: None,
+        };
+        let sink = Arc::new(VecSink(Mutex::new(vec![])));
+        let text = router
+            .stream_halo(&provider, &req, CancellationToken::new(), sink)
+            .await
+            .unwrap();
+        assert_eq!(text, "hello");
+        let requests = server.await.unwrap();
+        assert_catalog_get(&requests[0], "/gateway/v1beta/models");
+        assert!(requests[1]
+            .0
+            .starts_with("POST /gateway/v1beta/models/test-model:streamGenerateContent?alt=sse "));
+    }
+
+    #[tokio::test]
+    async fn discovery_rejects_html_and_reports_http_errors_without_leaking_keys() {
+        let router = SaltRouter::new(Arc::new(NoDiscoverySecrets)).unwrap();
+        let key = "draft-token-with+punctuation";
+        for (kind, status) in [
+            (AiProviderKind::OpenAiCompatible, "401 Unauthorized"),
+            (AiProviderKind::OpenAiCompatible, "403 Forbidden"),
+            (AiProviderKind::OpenAiCompatible, "404 Not Found"),
+            (AiProviderKind::OpenAiCompatible, "405 Method Not Allowed"),
+            (AiProviderKind::OpenAiCompatible, "503 Service Unavailable"),
+            (AiProviderKind::Anthropic, "403 Forbidden"),
+        ] {
+            let (mut req, server) = mock_discovery(kind, "/v1", vec![(
+                status, "application/json",
+                json!({"error": {"message": format!("Catalog access failed for {key}, sk-other-secret")}}).to_string(),
+            )]).await;
+            req.api_key_override = Some(key.into());
+            let Err(SaltError::Network(message)) = router.discover_models(&req).await else {
+                panic!("discovery should report a network error for {status}");
+            };
+            assert!(message.contains(&status[..3]));
+            assert!(message.contains("Catalog access failed"));
+            assert!(!message.contains(key));
+            assert!(!message.contains("sk-other-secret"));
+            server.await.unwrap();
+        }
+
+        let (req, server) = mock_discovery(
+            AiProviderKind::OpenAiCompatible,
+            "/v1",
+            vec![
+                ("200 OK", "text/html", "<html>Gateway login</html>".into()),
+                ("429 Too Many Requests", "application/json", "{}".into()),
+            ],
+        )
+        .await;
+        let Err(SaltError::Network(message)) = router.discover_models(&req).await else {
+            panic!("an HTML login page is not a model catalog");
+        };
+        assert!(message.contains("expected a JSON model catalog"));
+        assert!(matches!(
+            router.discover_models(&req).await,
+            Err(SaltError::RateLimited { .. })
+        ));
+        server.await.unwrap();
     }
 
     #[tokio::test]
@@ -2934,5 +3903,210 @@ mod tests {
         assert_eq!(parsed.transcript_text.as_deref(), Some("格林公式"));
         assert_eq!(parsed.summary_text.as_deref(), Some("曲线积分转化"));
         assert_eq!(parsed.auto_tags, vec!["高数", "微积分"]);
+    }
+
+    #[tokio::test]
+    async fn ollama_authenticated_connection_uses_saved_key_and_v1_inference_paths() {
+        struct OllamaProxySecrets;
+        impl SecretResolver for OllamaProxySecrets {
+            fn resolve_secret(&self, key_ref: &str) -> SaltResult<String> {
+                assert_eq!(key_ref, "vault://ollama_proxy");
+                Ok("ollama-saved-secret".into())
+            }
+        }
+
+        let (mut provider, server) = mock_provider_http(
+            AiProviderKind::OllamaLocal,
+            vec![
+                catalog_page(json!({"models": [{"name": "qwen2.5:7b", "capabilities": ["completion", "VISION"]}]})),
+                (
+                    "200 OK",
+                    "application/json",
+                    json!({"id": "chatcmpl-1", "choices": [{"message": {"content": "pong"}}]}).to_string(),
+                ),
+                (
+                    "200 OK",
+                    "application/json",
+                    json!({"embeddings": [[0.25, 0.75]]}).to_string(),
+                ),
+                (
+                    "200 OK",
+                    "application/json",
+                    json!({"choices": [{"message": {"content": "halo-ok"}}]}).to_string(),
+                ),
+                (
+                    "200 OK",
+                    "application/json",
+                    json!({"choices": [{"message": {"content": "chat-ok"}}]}).to_string(),
+                ),
+            ],
+        )
+        .await;
+        provider.api_key_ref = "vault://ollama_proxy".into();
+        let router = SaltRouter::new(Arc::new(OllamaProxySecrets)).unwrap();
+
+        let discovery = router
+            .discover_models(&ModelDiscoveryRequest {
+                kind: AiProviderKind::OllamaLocal,
+                base_url: provider.base_url.clone(),
+                api_key_ref: provider.api_key_ref.clone(),
+                api_key_override: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(discovery.models.len(), 1);
+        assert_eq!(discovery.models[0].id, "qwen2.5:7b");
+        assert_eq!(discovery.models[0].capabilities, vec!["text", "vision"]);
+
+        let test_res = router.test_provider_connection(&provider).await;
+        assert!(test_res.ok, "unexpected error: {}", test_res.message);
+
+        let vectors = router
+            .embed_texts(&provider, Some("nomic-embed-text"), &["hello".into()])
+            .await
+            .unwrap();
+        assert_eq!(vectors, vec![vec![0.25, 0.75]]);
+
+        let halo_req = HaloInferenceRequest {
+            page_is_private: false,
+            preset: default_halo_presets()[0].clone(),
+            context_markdown: "test".into(),
+            user_prompt_extra: None,
+            webp_slice: None,
+            output_language: None,
+        };
+        let halo_out = router
+            .stream_halo(
+                &provider,
+                &halo_req,
+                CancellationToken::new(),
+                Arc::new(VecSink(Mutex::new(Vec::new()))),
+            )
+            .await
+            .unwrap();
+        assert_eq!(halo_out, "halo-ok");
+
+        let chat_out = router
+            .stream_chat(
+                &provider,
+                &learning_chat_fixture(),
+                CancellationToken::new(),
+                Arc::new(VecSink(Mutex::new(Vec::new()))),
+            )
+            .await
+            .unwrap();
+        assert_eq!(chat_out, "chat-ok");
+
+        let requests = server.await.unwrap();
+        assert_eq!(requests.len(), 5);
+        assert!(requests[0].0.starts_with("GET /api/tags HTTP/1.1"));
+        assert!(requests[1].0.starts_with("POST /v1/chat/completions HTTP/1.1"));
+        assert!(requests[2].0.starts_with("POST /api/embed HTTP/1.1"));
+        assert!(requests[3].0.starts_with("POST /v1/chat/completions HTTP/1.1"));
+        assert!(requests[4].0.starts_with("POST /v1/chat/completions HTTP/1.1"));
+        for (headers, _) in &requests {
+            assert!(
+                headers.contains("authorization: Bearer ollama-saved-secret\r\n"),
+                "missing Bearer auth header in:\n{headers}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn discovery_hardening_handles_empty_objects_null_arrays_invalid_headers_and_truncated_anthropic() {
+        let router = SaltRouter::new(Arc::new(NoDiscoverySecrets)).unwrap();
+
+        // 1. OpenAI/Ollama invalid header chars fail cleanly with InvalidInput
+        for kind in [AiProviderKind::OpenAiCompatible, AiProviderKind::OllamaLocal] {
+            let err = router
+                .discover_models(&ModelDiscoveryRequest {
+                    kind,
+                    base_url: "http://127.0.0.1:1/v1".into(),
+                    api_key_ref: String::new(),
+                    api_key_override: Some("bad\nheader".into()),
+                })
+                .await
+                .unwrap_err();
+            assert!(matches!(err, SaltError::InvalidInput(_)));
+        }
+
+        // 2. Gemini {} and {"models": null} and Ollama {"models": null} succeed as empty catalogs
+        let (gemini_req, gemini_server) = mock_discovery(
+            AiProviderKind::Gemini,
+            "",
+            vec![
+                catalog_page(json!({})),
+                catalog_page(json!({"models": null})),
+            ],
+        )
+        .await;
+        assert!(router.discover_models(&gemini_req).await.unwrap().models.is_empty());
+        assert!(router.discover_models(&gemini_req).await.unwrap().models.is_empty());
+        gemini_server.await.unwrap();
+
+        let (ollama_req, ollama_server) = mock_discovery(
+            AiProviderKind::OllamaLocal,
+            "",
+            vec![catalog_page(json!({"models": null}))],
+        )
+        .await;
+        assert!(router.discover_models(&ollama_req).await.unwrap().models.is_empty());
+        ollama_server.await.unwrap();
+
+        // 3. Anthropic has_more=true without last_id marks truncated=true
+        let (anth_req, anth_server) = mock_discovery(
+            AiProviderKind::Anthropic,
+            "",
+            vec![catalog_page(json!({
+                "data": [{"id": "  claude-sonnet-4  ", "display_name": "  ", "owned_by": "  anthropic  ", "capabilities": {"image_input": {"supported": true}, "completion": true}}],
+                "has_more": true
+            }))],
+        )
+        .await;
+        let anth_res = router.discover_models(&anth_req).await.unwrap();
+        assert!(anth_res.truncated);
+        assert_eq!(anth_res.models.len(), 1);
+        assert_eq!(anth_res.models[0].id, "claude-sonnet-4");
+        assert_eq!(anth_res.models[0].display_name, None);
+        assert_eq!(anth_res.models[0].owned_by.as_deref(), Some("anthropic"));
+        assert!(anth_res.models[0].capabilities.contains(&"vision".to_string()));
+        assert!(anth_res.models[0].capabilities.contains(&"text".to_string()));
+        anth_server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn anthropic_and_gemini_connection_tests_reject_html_and_redact_arbitrary_keys() {
+        struct CustomKeySecrets;
+        impl SecretResolver for CustomKeySecrets {
+            fn resolve_secret(&self, _: &str) -> SaltResult<String> {
+                Ok("custom-secret-token+42".into())
+            }
+        }
+        let router = SaltRouter::new(Arc::new(CustomKeySecrets)).unwrap();
+
+        for kind in [AiProviderKind::Anthropic, AiProviderKind::Gemini] {
+            let (provider, server) = mock_provider_http(
+                kind,
+                vec![
+                    ("200 OK", "text/html", "<html>Login Portal</html>".into()),
+                    (
+                        "403 Forbidden",
+                        "application/json",
+                        json!({"error": {"message": "Denied for custom-secret-token+42"}}).to_string(),
+                    ),
+                ],
+            )
+            .await;
+
+            let html_res = router.test_provider_connection(&provider).await;
+            assert!(!html_res.ok, "HTML 200 should fail for {kind:?}");
+            assert!(html_res.message.contains("JSON"));
+
+            let err_res = router.test_provider_connection(&provider).await;
+            assert!(!err_res.ok);
+            assert!(err_res.message.contains("[REDACTED]"));
+            assert!(!err_res.message.contains("custom-secret-token+42"));
+            server.await.unwrap();
+        }
     }
 }

@@ -224,8 +224,15 @@ class SaltAppState(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val uiPrefsMutex = Mutex()
+    private val routerConfigMutex = Mutex()
+    private val providerSecretMutex = Mutex()
     private val syncMutex = Mutex()
     private var uiPrefsWriteVersion = 0L
+    private var pendingUiPrefsRetry: LocalUiPrefsDto? = null
+    private var routerConfigWriteVersion = 0L
+    private var languageWriteSeq = 0L
+    private var isSavingLanguage = false
+    private var discoveryGeneration = 0L
     private var materialsRefreshId = 0L
     private var searchJob: Job? = null
     private var searchRequestId = 0L
@@ -235,7 +242,11 @@ class SaltAppState(
         private set
 
     val pdfWorkflowState = PdfWorkflowState(initialClient, ::refreshAfterWorkflowCommit)
+    val settingsState = SettingsState(initialClient)
     private var switchingVault = false
+    var pendingVaultSwitchPath by mutableStateOf<String?>(null)
+        private set
+    private var pendingVaultSwitchPersist: ((String) -> Unit)? = null
     private var sourceOpenRequest = 0L
     var isCleaningPdfCache by mutableStateOf(false)
         private set
@@ -243,6 +254,8 @@ class SaltAppState(
     var darkTheme by mutableStateOf(false)
     var showOnboarding by mutableStateOf(false)
     var selectedTab by mutableStateOf(NavTab.Home)
+    var previousNonSettingsTab by mutableStateOf(NavTab.Home)
+        private set
     var initialTabResolved by mutableStateOf(false)
     var editorMode by mutableStateOf(EditorViewMode.Canvas)
 
@@ -263,7 +276,6 @@ class SaltAppState(
     var showVoiceCaptureModal by mutableStateOf(false)
     var showQuickTextCaptureModal by mutableStateOf(false)
     var showCompactSyncModal by mutableStateOf(false)
-    var showCompactSettingsModal by mutableStateOf(false)
     var pendingLaunchRoute by mutableStateOf(LaunchRoute.None)
     var lightboxImageRequest by mutableStateOf<Pair<String, String?>?>(null)
 
@@ -731,10 +743,12 @@ class SaltAppState(
 
     private fun bootstrapVault(checkOnboarding: Boolean) {
         scope.launch {
+            val source = client
+            val prefsVersion = uiPrefsWriteVersion
             val isFirstLaunch = withContext(Dispatchers.IO) {
-                val existing = client.listPages()
+                val existing = source.listPages()
                 if (existing.isEmpty()) {
-                    client.ensureWelcomePage()
+                    source.ensureWelcomePage()
                     true
                 } else {
                     false
@@ -742,13 +756,14 @@ class SaltAppState(
             }
             val (rev, inboxRev, prefs, paired, loadedUiPrefs) = withContext(Dispatchers.IO) {
                 listOf(
-                    runCatching { client.getSyncRevision() }.getOrDefault(0L),
-                    runCatching { client.getInboxSyncRevision() }.getOrDefault(0L),
-                    runCatching { client.getSyncPrefs() }.getOrDefault(LocalSyncPrefsDto()),
-                    runCatching { client.listPairedPeers() }.getOrDefault(emptyList()),
-                    runCatching { client.getUiPrefs() }.getOrDefault(LocalUiPrefsDto()),
+                    runCatching { source.getSyncRevision() }.getOrDefault(0L),
+                    runCatching { source.getInboxSyncRevision() }.getOrDefault(0L),
+                    runCatching { source.getSyncPrefs() }.getOrDefault(LocalSyncPrefsDto()),
+                    runCatching { source.listPairedPeers() }.getOrDefault(emptyList()),
+                    runCatching { source.getUiPrefs() }.getOrDefault(LocalUiPrefsDto()),
                 )
             }
+            if (source !== client) return@launch
             @Suppress("UNCHECKED_CAST")
             run {
                 lastObservedSyncRevision = rev as Long
@@ -756,13 +771,16 @@ class SaltAppState(
                 syncPrefs = prefs as LocalSyncPrefsDto
                 pairedPeers.clear()
                 pairedPeers.addAll(paired as List<PairedPeerDto>)
-                applyUiPrefs(loadedUiPrefs as LocalUiPrefsDto, applyEditorDefaults = true)
+                if (prefsVersion == uiPrefsWriteVersion && pendingUiPrefsRetry == null) {
+                    applyUiPrefs(loadedUiPrefs as LocalUiPrefsDto, applyEditorDefaults = true)
+                }
             }
 
             if (checkOnboarding && isFirstLaunch) {
                 showOnboarding = true
             }
             refreshAllSyncSnapshot()
+            if (source !== client) return@launch
             val preferredId = uiPrefs.recentPages
                 .firstOrNull { rp -> pages.any { it.meta.pageId == rp.pageId } }
                 ?.pageId
@@ -809,18 +827,20 @@ class SaltAppState(
     }
 
     private suspend fun refreshAllSyncSnapshot() {
+        val source = client
+        val routerVer = routerConfigWriteVersion
         val (first, second, third, allInbox) = withContext(Dispatchers.IO) {
-            val dev = runCatching { client.getDeviceState() }.getOrDefault(DeviceStateDto())
-            val list = runCatching { client.listPages() }.getOrDefault(emptyList())
-            val presets = runCatching { client.getHaloPresets() }.getOrDefault(emptyList())
-            val due = runCatching { client.listDueCards() }.getOrDefault(emptyList())
-            val all = runCatching { client.listAllCards() }.getOrDefault(emptyList())
-            val rcfg = runCatching { client.getRouterConfig() }.getOrNull()
-            val dav = runCatching { client.getWebDavConfig() }.getOrDefault(WebDavConfigDto())
-            val inbox = runCatching { client.listInboxItems(showArchivedInbox, 80) }.getOrDefault(emptyList())
-            val prefs = runCatching { client.getSyncPrefs() }.getOrDefault(LocalSyncPrefsDto())
-            val paired = runCatching { client.listPairedPeers() }.getOrDefault(emptyList())
-            val fullInbox = runCatching { client.listInboxItems(true, 200) }.getOrDefault(inbox)
+            val dev = runCatching { source.getDeviceState() }.getOrDefault(DeviceStateDto())
+            val list = runCatching { source.listPages() }.getOrDefault(emptyList())
+            val presets = runCatching { source.getHaloPresets() }.getOrDefault(emptyList())
+            val due = runCatching { source.listDueCards() }.getOrDefault(emptyList())
+            val all = runCatching { source.listAllCards() }.getOrDefault(emptyList())
+            val rcfg = runCatching { source.getRouterConfig() }.getOrNull()
+            val dav = runCatching { source.getWebDavConfig() }.getOrDefault(WebDavConfigDto())
+            val inbox = runCatching { source.listInboxItems(showArchivedInbox, 80) }.getOrDefault(emptyList())
+            val prefs = runCatching { source.getSyncPrefs() }.getOrDefault(LocalSyncPrefsDto())
+            val paired = runCatching { source.listPairedPeers() }.getOrDefault(emptyList())
+            val fullInbox = runCatching { source.listInboxItems(true, 200) }.getOrDefault(inbox)
             Quad(
                 Triple(dev, list, presets),
                 Triple(due, all, rcfg),
@@ -828,6 +848,7 @@ class SaltAppState(
                 fullInbox,
             )
         }
+        if (source !== client) return
         deviceState = first.first
         pages.clear()
         pages.addAll(first.second)
@@ -838,10 +859,13 @@ class SaltAppState(
         allCards.clear()
         allCards.addAll(second.second)
         val rcfg = second.third
-        routerConfig = rcfg
-        if (rcfg != null) {
-            uiLanguage = rcfg.uiLanguage.ifBlank { "system" }
-            aiOutputLanguage = rcfg.aiOutputLanguage.ifBlank { "follow_ui" }
+        if (routerVer == routerConfigWriteVersion && rcfg != null) {
+            routerConfig = rcfg
+            if (!isSavingLanguage && settingsState.languageSaveError == null) {
+                uiLanguage = rcfg.uiLanguage.ifBlank { "system" }
+                aiOutputLanguage = rcfg.aiOutputLanguage.ifBlank { "follow_ui" }
+            }
+            settingsState.syncBaseline(source, rcfg)
         }
         webDavConfig = third.first
         inboxItems.clear()
@@ -871,11 +895,69 @@ class SaltAppState(
         return inboxThumbFallbackByPrimary[norm]
     }
 
-    fun switchVaultDirectory(newVaultPath: String) = switchVaultDirectory(newVaultPath, ::saveLastVaultDirectory)
+    fun requestSwitchVaultDirectory(
+        newVaultPath: String,
+        persistPath: (String) -> Unit = ::saveLastVaultDirectory,
+    ) {
+        if (switchingVault || client.vaultPath == newVaultPath) return
+        if (settingsState.hasAnyUnsavedChanges) {
+            pendingVaultSwitchPath = newVaultPath
+            pendingVaultSwitchPersist = persistPath
+        } else {
+            cancelPendingVaultSwitch()
+            switchVaultDirectory(newVaultPath, persistPath)
+        }
+    }
+
+    fun cancelPendingVaultSwitch() {
+        pendingVaultSwitchPath = null
+        pendingVaultSwitchPersist = null
+    }
+
+    fun confirmVaultSwitchDiscardAndProceed() {
+        val target = pendingVaultSwitchPath ?: return
+        val persist = pendingVaultSwitchPersist ?: return
+        cancelPendingVaultSwitch()
+        settingsState.discardAiChanges()
+        settingsState.discardIntelligenceChanges()
+        switchVaultDirectory(target, persist)
+    }
+
+    fun confirmVaultSwitchSaveAndProceed() {
+        val target = pendingVaultSwitchPath ?: return
+        val persist = pendingVaultSwitchPersist ?: return
+        if (settingsState.isSavingAi || settingsState.isSavingIntelligence) return
+        val source = client
+        scope.launch {
+            if (source !== client || pendingVaultSwitchPath != target || pendingVaultSwitchPersist !== persist) return@launch
+            if (settingsState.hasUnfinishedAddProviderDraft) {
+                val committed = settingsState.commitAddProviderDraft()
+                if (committed == null) {
+                    val message = strings.v071BetaStrings.addProviderRequiresModelHint
+                    settingsState.aiSaveError = message
+                    cancelPendingVaultSwitch()
+                    showToast(message)
+                    return@launch
+                }
+            }
+            val aiSaved = !settingsState.hasUnsavedAiChanges || saveAiSettingsAwait()
+            if (source !== client || pendingVaultSwitchPath != target || pendingVaultSwitchPersist !== persist) return@launch
+            val intelligenceSaved = aiSaved &&
+                (!settingsState.hasUnsavedIntelligenceChanges || saveIntelligenceSettingsAwait())
+            if (source !== client || pendingVaultSwitchPath != target || pendingVaultSwitchPersist !== persist) return@launch
+            cancelPendingVaultSwitch()
+            if (intelligenceSaved && !settingsState.hasAnyUnsavedChanges) {
+                switchVaultDirectory(target, persist)
+            }
+        }
+    }
+
+    fun switchVaultDirectory(newVaultPath: String) = requestSwitchVaultDirectory(newVaultPath)
 
     internal fun switchVaultDirectory(newVaultPath: String, persistPath: (String) -> Unit) {
         if (switchingVault || client.vaultPath == newVaultPath) return
         switchingVault = true
+        val source = client
         sourceOpenRequest++
         isCleaningPdfCache = false
         pdfWorkflowState.bindClient(null)
@@ -885,9 +967,9 @@ class SaltAppState(
             autoSyncJob?.cancel()
             runCatching {
                 withContext(Dispatchers.IO) {
-                    client.stopLanP2p()
-                    client.flushDeltas()
-                    openSaltNoteClient(newVaultPath, deviceName, client.secretVault)
+                    source.stopLanP2p()
+                    source.flushDeltas()
+                    openSaltNoteClient(newVaultPath, deviceName, source.secretVault)
                 }
             }.onSuccess { newClient ->
                 setLanMulticastLock(false)
@@ -901,6 +983,15 @@ class SaltAppState(
                 persistPath(newVaultPath)
                 stopInboxAudioPlayback()
                 client = newClient
+                discoveryGeneration++
+                pendingUiPrefsRetry = null
+                cancelPendingVaultSwitch()
+                routerConfig = null
+                routerSecretEpoch++
+                isSavingLanguage = false
+                uiLanguage = "system"
+                aiOutputLanguage = "follow_ui"
+                settingsState.bindClient(newClient)
                 pdfWorkflowState.bindClient(newClient)
                 switchingVault = false
                 activePage = null
@@ -972,14 +1063,17 @@ class SaltAppState(
 
     fun refreshAll() {
         scope.launch {
-            refreshAllSyncSnapshot()
             val source = client
+            refreshAllSyncSnapshot()
             uiPrefsMutex.withLock {
+                if (source !== client) return@withLock
                 val writeVersion = uiPrefsWriteVersion
                 val loadedUiPrefs = withContext(Dispatchers.IO) {
                     runCatching { source.getUiPrefs() }.getOrNull()
                 }
-                if (source === client && writeVersion == uiPrefsWriteVersion && loadedUiPrefs != null) {
+                if (source === client && writeVersion == uiPrefsWriteVersion &&
+                    pendingUiPrefsRetry == null && loadedUiPrefs != null
+                ) {
                     applyUiPrefs(loadedUiPrefs)
                 }
             }
@@ -1306,16 +1400,30 @@ class SaltAppState(
 
     private fun persistUiPrefs(nextPrefs: LocalUiPrefsDto) {
         uiPrefs = nextPrefs
-        uiPrefsWriteVersion++
+        val targetVersion = ++uiPrefsWriteVersion
         val source = client
+        pendingUiPrefsRetry = nextPrefs
         scope.launch {
             uiPrefsMutex.withLock {
-                if (source !== client) return@withLock
+                if (source !== client || targetVersion != uiPrefsWriteVersion) return@withLock
                 val prefs = uiPrefs
-                withContext(Dispatchers.IO) { runCatching { source.saveUiPrefs(prefs) } }
-                    .onFailure { if (source === client) showToast("${strings.saveFailedPrefix}${it.message.orEmpty()}") }
+                val result = runCatching { withContext(Dispatchers.IO) { source.saveUiPrefs(prefs) } }
+                if (source !== client || targetVersion != uiPrefsWriteVersion) return@withLock
+                result.onSuccess {
+                    settingsState.uiPrefsSaveError = null
+                    pendingUiPrefsRetry = null
+                }.onFailure {
+                    val message = it.message ?: strings.requestFailed
+                    settingsState.uiPrefsSaveError = message
+                    showToast("${strings.saveFailedPrefix}$message")
+                }
             }
         }
+    }
+
+    fun retryUiPrefsSave() {
+        val prefs = pendingUiPrefsRetry ?: uiPrefs
+        persistUiPrefs(prefs.copy(recentPages = uiPrefs.recentPages, recentCards = uiPrefs.recentCards))
     }
 
     fun selectEditorMode(mode: EditorViewMode) {
@@ -2806,137 +2914,341 @@ class SaltAppState(
     // Settings, WebDAV Sync, LAN P2P & Markdown Backup
     // ------------------------------------------------------------------------
 
-    private fun sanitizeRouterConfig(cfg: RouterConfigDto): RouterConfigDto =
+    fun openSettings(showCategoryListOnSinglePane: Boolean = true) {
+        if (selectedTab != NavTab.Settings) {
+            previousNonSettingsTab = selectedTab
+            settingsState.compactShowingDetail = !showCategoryListOnSinglePane
+            selectedTab = NavTab.Settings
+        }
+    }
+
+    fun closeSettings() {
+        if (selectedTab == NavTab.Settings) {
+            selectedTab = previousNonSettingsTab.takeIf { it != NavTab.Settings } ?: NavTab.Home
+        }
+    }
+
+    private fun sanitizeRouterConfigForWrite(cfg: RouterConfigDto): RouterConfigDto =
         cfg.copy(
-            uiLanguage = uiLanguage,
-            aiOutputLanguage = aiOutputLanguage,
+            localWhisperUrl = sanitizeProviderBaseUrlForStorage(cfg.localWhisperUrl),
             defaultEmbeddingProvider = cfg.defaultEmbeddingProvider.trim(),
             embeddingModel = cfg.embeddingModel.trim(),
-            providers = cfg.providers.map { p ->
-                val firstUrlLine = p.baseUrl.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: ""
-                val cleanUrl = firstUrlLine
-                    .split(Regex("\\s+"))
-                    .takeWhile { !it.startsWith("sk-") }
-                    .joinToString("")
-                    .trimEnd('/')
-                val firstModelLine = p.model.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: ""
-                p.copy(
-                    baseUrl = cleanUrl,
-                    model = firstModelLine,
-                    apiKeyRef = p.apiKeyRef.trim(),
-                )
-            },
+            providers = cfg.providers.map { it.sanitizedForSettingsWrite() },
         )
 
+    private suspend fun persistMergedRouterConfig(
+        source: SaltNoteClient,
+        merge: (RouterConfigDto) -> RouterConfigDto,
+    ): Result<RouterConfigDto> = routerConfigMutex.withLock {
+        val result = runCatching {
+            val latest = routerConfig.takeIf { source === client }
+                ?: withContext(Dispatchers.IO) { source.getRouterConfig() }
+            val clean = sanitizeRouterConfigForWrite(merge(latest))
+            withContext(Dispatchers.IO) { source.saveRouterConfig(clean) }
+            clean
+        }
+        result.onSuccess {
+            if (source === client) {
+                routerConfigWriteVersion++
+                routerConfig = it
+            }
+        }
+    }
+
     fun updateLanguageSettings(newUiLang: String, newAiLang: String) {
-        val normalizedUi = newUiLang.ifBlank { "system" }
-        val normalizedAi = newAiLang.ifBlank { "follow_ui" }
+        val normalizedUi = newUiLang.trim().ifBlank { "system" }
+        val normalizedAi = newAiLang.trim().ifBlank { "follow_ui" }
         uiLanguage = normalizedUi
         aiOutputLanguage = normalizedAi
-        val currentCfg = routerConfig
-        if (currentCfg != null) {
-            routerConfig = sanitizeRouterConfig(currentCfg)
-        }
+        val source = client
+        val seq = ++languageWriteSeq
+        isSavingLanguage = true
         scope.launch {
-            runCatching {
-                val merged = withContext(Dispatchers.IO) {
-                    val base = currentCfg ?: client.getRouterConfig()
-                    val clean = sanitizeRouterConfig(base)
-                    client.saveRouterConfig(clean)
-                    clean
-                }
-                routerConfig = merged
-            }.onFailure { err ->
-                showToast("${strings.saveFailedPrefix}${err.message}")
+            val result = persistMergedRouterConfig(source) { base ->
+                base.copy(uiLanguage = normalizedUi, aiOutputLanguage = normalizedAi)
+            }
+            if (source !== client || seq != languageWriteSeq) return@launch
+            isSavingLanguage = false
+            result.onSuccess { saved ->
+                settingsState.languageSaveError = null
+                settingsState.syncBaseline(source, saved)
+            }.onFailure {
+                val message = it.message ?: strings.requestFailed
+                settingsState.languageSaveError = message
+                showToast("${strings.saveFailedPrefix}$message")
             }
         }
     }
 
-    private fun saveProviderSecrets(source: SaltNoteClient, unsavedSecrets: Map<String, String>) {
-        unsavedSecrets.forEach { (keyRef, rawSecret) ->
-            val secret = rawSecret.replace("\n", "").replace("\r", "").trim()
-            if (keyRef.isNotBlank() && secret.isNotEmpty()) {
-                source.secretVault.putSecret(keyRef, secret)
-            }
+    fun retryLanguageSettingsSave() {
+        updateLanguageSettings(uiLanguage, aiOutputLanguage)
+    }
+
+    private data class ConnectionSecretDraft(val groupId: String, val keyRef: String, val value: String)
+
+    fun saveAiSettings(onComplete: ((Boolean) -> Unit)? = null) {
+        val source = client
+        scope.launch {
+            if (source !== client) return@launch
+            val saved = saveAiSettingsAwait()
+            if (source === client) onComplete?.invoke(saved)
         }
     }
 
-    fun saveRouterConfig(cfg: RouterConfigDto, unsavedSecrets: Map<String, String> = emptyMap()) {
-        val clean = sanitizeRouterConfig(cfg)
-        scope.launch {
-            runCatching {
-                withContext(Dispatchers.IO) {
-                    saveProviderSecrets(client, unsavedSecrets)
-                    client.saveRouterConfig(clean)
+    internal suspend fun saveAiSettingsAwait(): Boolean {
+        if (settingsState.isSavingAi || settingsState.savedRouterConfig == null) return false
+        val source = client
+        val draft = settingsState.snapshotAiSettings()
+        val secrets = settingsState.connections.mapNotNull { group ->
+            val secret = settingsState.secretDrafts[group.groupId]
+            if (secret.isNullOrBlank() || group.apiKeyRef.isBlank()) {
+                null
+            } else {
+                ConnectionSecretDraft(group.groupId, group.apiKeyRef.trim(), secret)
+            }
+        }
+
+        settingsState.isSavingAi = true
+        settingsState.aiSaveError = null
+        try {
+            var secretFailure: String? = null
+            for (secret in secrets) {
+                val result = persistProviderSecret(source, secret.keyRef, secret.value)
+                result.onSuccess {
+                    if (source === client) {
+                        applySecretSaveSuccess(secret.keyRef)
+                        clearSubmittedSecretDraft(secret.groupId, secret.keyRef, secret.value)
+                    }
+                }.onFailure {
+                    val message = it.message ?: strings.requestFailed
+                    if (secretFailure == null) secretFailure = message
+                    if (source === client) {
+                        val targetGroupId = resolveActiveGroupId(secret.groupId, secret.keyRef) ?: secret.groupId
+                        settingsState.secretSaveErrors[targetGroupId] = message
+                    }
                 }
-            }.onSuccess {
-                routerConfig = clean
-                if (unsavedSecrets.isNotEmpty()) {
-                    routerSecretEpoch++
+            }
+            if (secretFailure != null) {
+                if (source === client) {
+                    settingsState.aiSaveError = secretFailure
+                    showToast("${strings.saveFailedPrefix}$secretFailure")
                 }
+                return false
+            }
+
+            val configResult = persistMergedRouterConfig(source) { it.withAiSettingsFrom(draft) }
+            val saved = configResult.getOrElse {
+                if (source === client) {
+                    val message = it.message ?: strings.requestFailed
+                    settingsState.aiSaveError = message
+                    showToast("${strings.saveFailedPrefix}$message")
+                }
+                return false
+            }
+            if (source === client) {
+                settingsState.applyAiSaveSuccess(
+                    source,
+                    saved,
+                    preserveDraft = settingsState.snapshotAiSettings() != draft,
+                )
+                settingsState.aiSaveError = null
                 showToast(strings.configSavedToast)
-            }.onFailure { err ->
-                showToast("${strings.saveFailedPrefix}${err.message}")
+            }
+            return true
+        } finally {
+            if (source === client) settingsState.isSavingAi = false
+        }
+    }
+
+    fun saveIntelligenceSettings(onComplete: ((Boolean) -> Unit)? = null) {
+        val source = client
+        scope.launch {
+            if (source !== client) return@launch
+            val saved = saveIntelligenceSettingsAwait()
+            if (source === client) onComplete?.invoke(saved)
+        }
+    }
+
+    internal suspend fun saveIntelligenceSettingsAwait(): Boolean {
+        if (settingsState.isSavingIntelligence || settingsState.savedRouterConfig == null) return false
+        val source = client
+        val draft = settingsState.snapshotIntelligenceSettings()
+        settingsState.isSavingIntelligence = true
+        settingsState.intelligenceSaveError = null
+        try {
+            val result = persistMergedRouterConfig(source) { it.withIntelligenceSettingsFrom(draft) }
+            if (source === client) {
+                result.onSuccess { saved ->
+                    settingsState.applyIntelligenceSaveSuccess(
+                        source,
+                        saved,
+                        preserveDraft = settingsState.snapshotIntelligenceSettings() != draft,
+                    )
+                    showToast(strings.configSavedToast)
+                }.onFailure {
+                    val message = it.message ?: strings.requestFailed
+                    settingsState.intelligenceSaveError = message
+                    showToast("${strings.saveFailedPrefix}$message")
+                }
+            }
+            return result.isSuccess
+        } finally {
+            if (source === client) settingsState.isSavingIntelligence = false
+        }
+    }
+
+    private suspend fun persistProviderSecret(
+        source: SaltNoteClient,
+        keyRef: String,
+        plainSecret: String,
+    ): Result<Unit> = providerSecretMutex.withLock {
+        runCatching {
+            val cleanSecret = plainSecret.replace("\r", "").replace("\n", "").trim()
+            withContext(Dispatchers.IO) {
+                if (cleanSecret.isBlank()) {
+                    source.secretVault.deleteSecret(keyRef)
+                } else {
+                    source.secretVault.putSecret(keyRef, cleanSecret)
+                }
             }
         }
+    }
+
+    private fun applySecretSaveSuccess(keyRef: String) {
+        routerSecretEpoch++
+        settingsState.bumpSecretEpoch(keyRef)
+    }
+
+    private fun resolveActiveGroupId(groupId: String, keyRef: String): String? =
+        settingsState.connections.firstOrNull { it.groupId == groupId }?.groupId
+            ?: settingsState.connections.firstOrNull { it.apiKeyRef.trim() == keyRef }?.groupId
+
+    private fun clearSubmittedSecretDraft(groupId: String, keyRef: String, plainSecret: String) {
+        val targetId = resolveActiveGroupId(groupId, keyRef) ?: groupId
+        val current = settingsState.connections.firstOrNull { it.groupId == targetId }
+        if (settingsState.secretDrafts[targetId] == plainSecret && (current == null || current.apiKeyRef.trim() == keyRef)) {
+            settingsState.secretDrafts.remove(targetId)
+        }
+        if (targetId != groupId && settingsState.secretDrafts[groupId] == plainSecret) {
+            settingsState.secretDrafts.remove(groupId)
+        }
+        settingsState.secretSaveErrors.remove(targetId)
+        settingsState.secretSaveErrors.remove(groupId)
     }
 
     fun saveProviderSecret(keyRef: String, plainSecret: String) {
-        if (keyRef.isBlank()) return
-        val cleanSecret = plainSecret.replace("\n", "").replace("\r", "").trim()
+        val ref = keyRef.trim()
+        if (ref.isEmpty()) return
+        val source = client
         scope.launch {
-            withContext(Dispatchers.IO) {
-                if (cleanSecret.isBlank()) {
-                    client.secretVault.deleteSecret(keyRef)
-                } else {
-                    client.secretVault.putSecret(keyRef, cleanSecret)
-                }
+            val result = persistProviderSecret(source, ref, plainSecret)
+            if (source !== client) return@launch
+            result.onSuccess {
+                applySecretSaveSuccess(ref)
+                showToast(strings.keySavedToast)
+            }.onFailure {
+                showToast("${strings.saveFailedPrefix}${it.message ?: strings.requestFailed}")
             }
-            routerSecretEpoch++
-            showToast(strings.keySavedToast)
         }
     }
 
-    fun saveAndTestProvider(
-        cfg: RouterConfigDto,
-        providerId: String,
-        unsavedSecrets: Map<String, String>,
-    ) {
-        if (testingProviderId != null) return
-        val clean = sanitizeRouterConfig(cfg)
-        testingProviderId = providerId
+    fun saveConnectionSecret(groupId: String, keyRef: String, plainSecret: String) {
+        val ref = keyRef.trim()
+        if (ref.isEmpty() || settingsState.savingSecretGroupIds[groupId] == true) return
+        val source = client
+        settingsState.savingSecretGroupIds[groupId] = true
+        settingsState.secretSaveErrors.remove(groupId)
         scope.launch {
-            val res = withContext(Dispatchers.IO) {
-                runCatching {
-                    unsavedSecrets.forEach { (keyRef, rawSecret) ->
-                        val secret = rawSecret.replace("\n", "").replace("\r", "").trim()
-                        if (keyRef.isNotBlank() && secret.isNotEmpty()) {
-                            client.secretVault.putSecret(keyRef, secret)
-                        }
-                    }
-                    client.saveRouterConfig(clean)
-                    client.testProviderConnection(providerId)
-                }.getOrElse {
-                    ConnectivityTestResultDto(false, 0, it.message ?: strings.connectionFailed)
-                }
+            val result = persistProviderSecret(source, ref, plainSecret)
+            if (source !== client) return@launch
+            settingsState.savingSecretGroupIds.remove(groupId)
+            result.onSuccess {
+                applySecretSaveSuccess(ref)
+                clearSubmittedSecretDraft(groupId, ref, plainSecret)
+                showToast(strings.keySavedToast)
+            }.onFailure {
+                val message = it.message ?: strings.requestFailed
+                settingsState.secretSaveErrors[groupId] = message
+                showToast("${strings.saveFailedPrefix}$message")
             }
-            routerConfig = clean
-            routerSecretEpoch++
-            connectivityResults.value = connectivityResults.value + (providerId to res)
-            testingProviderId = null
         }
     }
+
+    fun discoverModelsForConnection(groupId: String) {
+        val group = settingsState.connections.firstOrNull { it.groupId == groupId } ?: return
+        val catalogs = settingsState.discoveredCatalogs
+        if (catalogs[groupId]?.isLoading == true) return
+        val secret = settingsState.secretDrafts[groupId]?.trim()?.takeIf { it.isNotEmpty() }
+        val source = client
+        val generation = discoveryGeneration
+        val loading = ModelDiscoveryState(isLoading = true)
+        catalogs[groupId] = loading
+        scope.launch {
+            val result = discoverModels(source, group.kind, group.baseUrl, group.apiKeyRef, secret)
+            if (source !== client || generation != discoveryGeneration || catalogs[groupId] !== loading) return@launch
+            val current = settingsState.connections.firstOrNull { it.groupId == groupId }
+            if (current == null || current.kind != group.kind || current.baseUrl != group.baseUrl ||
+                current.apiKeyRef != group.apiKeyRef ||
+                settingsState.secretDrafts[groupId]?.trim()?.takeIf { it.isNotEmpty() } != secret
+            ) {
+                catalogs.remove(groupId)
+            } else {
+                catalogs[groupId] = result
+            }
+        }
+    }
+
+    fun discoverModelsForNewProvider() {
+        val draft = settingsState.addProviderDraft
+        if (draft.discovery.isLoading) return
+        val source = client
+        val generation = discoveryGeneration
+        val loading = ModelDiscoveryState(isLoading = true)
+        settingsState.addProviderDraft = draft.copy(discovery = loading)
+        scope.launch {
+            val result = discoverModels(
+                source,
+                draft.kind,
+                draft.baseUrl,
+                keyRef = "",
+                secret = draft.apiKeyDraft.trim().takeIf { it.isNotEmpty() },
+            )
+            if (source !== client || generation != discoveryGeneration) return@launch
+            val current = settingsState.addProviderDraft
+            if (current.discovery !== loading) return@launch
+            val sameConnection = current.kind == draft.kind && current.baseUrl == draft.baseUrl &&
+                current.apiKeyDraft.trim() == draft.apiKeyDraft.trim()
+            settingsState.addProviderDraft = current.copy(discovery = if (sameConnection) result else ModelDiscoveryState())
+        }
+    }
+
+    private suspend fun discoverModels(
+        source: SaltNoteClient,
+        kind: String,
+        baseUrl: String,
+        keyRef: String,
+        secret: String?,
+    ): ModelDiscoveryState = runCatching {
+        withContext(Dispatchers.IO) {
+            source.discoverProviderModels(kind.trim(), baseUrl, keyRef.trim(), apiKeyOverride = secret)
+        }
+    }.fold(
+        onSuccess = { ModelDiscoveryState(models = it.models, truncated = it.truncated, fetched = true) },
+        onFailure = { ModelDiscoveryState(errorMessage = it.message ?: strings.requestFailed) },
+    )
 
     fun testProviderConnectivity(providerId: String) {
-        if (testingProviderId != null) return
+        if (testingProviderId != null || settingsState.hasUnsavedChangesForModel(providerId)) return
+        val source = client
+        val provider = routerConfig?.providers?.firstOrNull { it.id == providerId } ?: return
+        val fingerprint = settingsState.currentSavedFingerprint(providerId) ?: return
         testingProviderId = providerId
         scope.launch {
-            val res = withContext(Dispatchers.IO) {
-                runCatching { client.testProviderConnection(providerId) }.getOrElse {
-                    ConnectivityTestResultDto(false, 0, it.message ?: strings.connectionFailed)
-                }
-            }
-            connectivityResults.value = connectivityResults.value + (providerId to res)
+            val result = runCatching { withContext(Dispatchers.IO) { source.testProviderConnection(provider.id) } }
+            if (source !== client) return@launch
+            val response = result.getOrElse { ConnectivityTestResultDto(false, 0, it.message ?: strings.connectionFailed) }
+            settingsState.testRecords[providerId] = ProviderTestRecord(response, fingerprint)
+            connectivityResults.value = connectivityResults.value + (providerId to response)
             testingProviderId = null
         }
     }
@@ -4075,34 +4387,24 @@ class SaltAppState(
         }
     }
 
-    fun syncVaultEmbeddings(
-        config: RouterConfigDto? = null,
-        unsavedSecrets: Map<String, String> = emptyMap(),
-    ) {
-        if (isSyncingEmbeddings) return
+    fun syncVaultEmbeddings() {
+        if (isSyncingEmbeddings || settingsState.hasUnsavedChangesAffectingEmbeddingSync) return
         val source = client
-        val clean = config?.let(::sanitizeRouterConfig)
         isSyncingEmbeddings = true
         lastEmbeddingReport = null
+        settingsState.lastEmbeddingError = null
         scope.launch {
-            val result = runCatching {
-                if (clean != null) {
-                    withContext(Dispatchers.IO) {
-                        saveProviderSecrets(source, unsavedSecrets)
-                        source.saveRouterConfig(clean)
-                    }
-                    if (source !== client) return@launch
-                    routerConfig = clean
-                    if (unsavedSecrets.isNotEmpty()) routerSecretEpoch++
-                }
-                withContext(Dispatchers.IO) { source.syncVaultEmbeddings() }
-            }
+            val result = runCatching { withContext(Dispatchers.IO) { source.syncVaultEmbeddings() } }
             if (source !== client) return@launch
             isSyncingEmbeddings = false
             result.onSuccess {
                 lastEmbeddingReport = it
                 showToast(strings.embeddingSyncedToast)
-            }.onFailure { showToast(learningErrorMessage(it)) }
+            }.onFailure {
+                val message = learningErrorMessage(it)
+                settingsState.lastEmbeddingError = message
+                showToast(message)
+            }
         }
     }
 

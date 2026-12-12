@@ -117,6 +117,7 @@ import com.saltnote.ui.screens.QuickTextCaptureDialog
 import com.saltnote.ui.screens.QuickVoiceCaptureDialog
 import com.saltnote.ui.screens.SettingsScreen
 import com.saltnote.ui.screens.SyncScreen
+import com.saltnote.ui.screens.VaultSwitchUnsavedDialog
 import com.saltnote.ui.screens.WelcomeHomeScreen
 import com.saltnote.ui.state.AutoSyncStateKind
 import com.saltnote.ui.state.EditorViewMode
@@ -241,17 +242,17 @@ fun SaltNoteApp(state: SaltAppState) {
                 val isWideScreen = !isCompact
                 val unprocessedInboxCount = state.inboxItems.count { it.state == "unprocessed" }
                 val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-                val showCompactBottomBar = isCompact && !state.isImmersiveEditorMode
+                val showCompactBottomBar = isCompact && !state.isImmersiveEditorMode && state.selectedTab != NavTab.Settings
                 val compactBottomBarInset = if (showCompactBottomBar) 84.dp + navBarBottom else 0.dp
 
-                LaunchedEffect(windowTier) {
+                LaunchedEffect(windowTier, state.selectedTab) {
                     if (!state.initialTabResolved) {
-                        state.selectedTab = NavTab.Home
+                        if (state.selectedTab != NavTab.Settings) state.selectedTab = NavTab.Home
                         state.initialTabResolved = true
                     } else if (isCompact && state.selectedTab == NavTab.Hub) {
                         // Compact merges Home + Salt Inbox into Today Hub
                         state.selectedTab = NavTab.Home
-                    } else if (isCompact && (state.selectedTab == NavTab.Sync || state.selectedTab == NavTab.Settings)) {
+                    } else if (isCompact && state.selectedTab == NavTab.Sync) {
                         state.selectedTab = NavTab.Home
                     }
                 }
@@ -268,7 +269,7 @@ fun SaltNoteApp(state: SaltAppState) {
                         SnackbarHost(snackbarHostState, modifier = Modifier.padding(bottom = compactBottomBarInset))
                     },
                     topBar = {
-                        if (isCompact && !state.isImmersiveEditorMode) {
+                        if (showCompactBottomBar) {
                             val colors = SaltTheme.colors
                             val isTodayHub = state.selectedTab == NavTab.Home || state.selectedTab == NavTab.Hub
                             TopAppBar(
@@ -352,7 +353,7 @@ fun SaltNoteApp(state: SaltAppState) {
                                                 }
                                             }
                                             IconButton(
-                                                onClick = { state.showCompactSettingsModal = true },
+                                                onClick = { state.openSettings(showCategoryListOnSinglePane = true) },
                                                 modifier = Modifier.size(36.dp),
                                             ) {
                                                 Icon(
@@ -391,10 +392,10 @@ fun SaltNoteApp(state: SaltAppState) {
                         animationSpec = tween(SaltMotion.PanelDurationMs, easing = SaltMotion.EmphasizedDecelerate),
                     )
 
-                    val contentPadding = if (isCompact) {
-                        Modifier.padding(top = innerPadding.calculateTopPadding())
-                    } else {
-                        Modifier.padding(innerPadding)
+                    val contentPadding = when {
+                        isCompact && state.selectedTab == NavTab.Settings -> Modifier.safeDrawingPadding()
+                        isCompact -> Modifier.padding(top = innerPadding.calculateTopPadding())
+                        else -> Modifier.padding(innerPadding)
                     }
                     Box(
                         modifier = Modifier.fillMaxSize().then(contentPadding),
@@ -405,12 +406,15 @@ fun SaltNoteApp(state: SaltAppState) {
                                 .padding(start = if (isFullBleedCanvas) 0.dp else railHeaderStartInset),
                         ) {
                             CompositionLocalProvider(LocalSaltCompactBottomBarInset provides compactBottomBarInset) {
-                                if (isCompact) {
+                                if (state.selectedTab == NavTab.Settings) {
+                                    SettingsScreen(state = state, isCompact = isCompact, onExitSettings = state::closeSettings)
+                                } else if (isCompact) {
                                     when (state.selectedTab) {
-                                        NavTab.Home, NavTab.Hub, NavTab.Sync, NavTab.Settings ->
+                                        NavTab.Home, NavTab.Hub, NavTab.Sync ->
                                             WelcomeHomeScreen(state = state, isWideScreen = false)
                                         NavTab.Review -> FsrsReviewScreen(state = state, isCompact = true)
                                         NavTab.Notes -> NotesWorkspaceScreen(state = state, windowTier = windowTier)
+                                        NavTab.Settings -> Unit
                                     }
                                 } else {
                                     when (state.selectedTab) {
@@ -424,7 +428,7 @@ fun SaltNoteApp(state: SaltAppState) {
                                         )
                                         NavTab.Review -> FsrsReviewScreen(state = state, isCompact = false)
                                         NavTab.Sync -> SyncScreen(state = state)
-                                        NavTab.Settings -> SettingsScreen(state = state, isCompact = false)
+                                        NavTab.Settings -> Unit
                                     }
                                 }
                             }
@@ -632,7 +636,7 @@ fun SaltNoteApp(state: SaltAppState) {
                                             selected = state.selectedTab == NavTab.Settings,
                                             label = strings.navSettings,
                                             energy = colors.navEnergy(NavTab.Settings),
-                                            onClick = { state.selectedTab = NavTab.Settings },
+                                            onClick = { state.openSettings() },
                                             icon = {
                                                 Icon(
                                                     Icons.Rounded.Settings,
@@ -738,13 +742,15 @@ fun SaltNoteApp(state: SaltAppState) {
                     }
                 }
 
-                if (state.showCompactSettingsModal) {
-                    CompactModalSheetDialog(
-                        title = strings.settingsTitle,
-                        onDismiss = { state.showCompactSettingsModal = false },
-                    ) {
-                        SettingsScreen(state = state, isCompact = true)
-                    }
+                state.pendingVaultSwitchPath?.let { path ->
+                    val isSaving = state.settingsState.isSavingAi || state.settingsState.isSavingIntelligence
+                    VaultSwitchUnsavedDialog(
+                        targetPath = path,
+                        isSaving = isSaving,
+                        onSaveAndSwitch = state::confirmVaultSwitchSaveAndProceed,
+                        onDiscardAndSwitch = state::confirmVaultSwitchDiscardAndProceed,
+                        onCancel = state::cancelPendingVaultSwitch,
+                    )
                 }
 
                 if (state.showCameraCaptureModal) {
@@ -798,7 +804,7 @@ fun SaltNoteApp(state: SaltAppState) {
                                 initialPath = state.client.vaultPath,
                                 strings = strings,
                                 onPicked = { picked ->
-                                    state.switchVaultDirectory(picked)
+                                    state.requestSwitchVaultDirectory(picked)
                                     state.showOnboarding = false
                                 },
                                 onMessage = { msg -> state.notifyMessage(msg) },

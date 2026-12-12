@@ -43,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -179,6 +180,7 @@ fun SaltCommandPaletteDialog(
     }
 
     LaunchedEffect(Unit) {
+        withFrameNanos { }
         runCatching { focusRequester.requestFocus() }
     }
 
@@ -256,7 +258,7 @@ fun SaltCommandPaletteDialog(
             action.id == "nav:notes" -> state.selectedTab = NavTab.Notes
             action.id == "nav:hub" -> state.selectedTab = NavTab.Hub
             action.id == "nav:sync" -> state.selectedTab = NavTab.Sync
-            action.id == "nav:settings" -> state.selectedTab = NavTab.Settings
+            action.id == "nav:settings" -> state.openSettings(showCategoryListOnSinglePane = true)
             action.id.startsWith("material:") -> state.openMaterialById(action.id.removePrefix("material:"))
             action.id.startsWith("note:") -> {
                 val pageId = action.id.removePrefix("note:")

@@ -1,6 +1,6 @@
-# SaltNote 系统架构参考文档（v0.7b / 0.7.0-beta）
+# SaltNote 系统架构参考文档（v0.7.1-beta）
 
-> 本文档面向开发者日常架构调阅与跨端联调维护，基于当前代码库 **v0.7b（Android `versionCode = 7`、`versionName = "0.7.0-beta"`）** 整理，涵盖跨端分层、Loro CRDT 与 SQLite 双层存储、UniFFI 桥接、核心子系统（双模画布、文档交互与严格选区 SaltHalo、双模式资料夹、PDF 资料工作流与节点契约、AI 学习与同步）、隐私边界不变量、Compose 平台层以及构建排障速查。
+> 本文档面向开发者日常架构调阅与跨端联调维护，基于当前代码库 **v0.7.1-beta（Android `versionCode = 8`、`versionName = "0.7.1-beta"`）** 整理，涵盖跨端分层、Loro CRDT 与 SQLite 双层存储、UniFFI 桥接、核心子系统（双模画布、文档交互与严格选区 SaltHalo、双模式资料夹、PDF 资料工作流与节点契约、BYOK 路由与跨协议只读模型发现、AI 学习与同步）、隐私边界不变量、Compose 平台层与设置状态契约以及构建排障速查。
 
 ---
 
@@ -17,14 +17,14 @@ SaltNote 是一款**本地优先（Local-First）、零中心后端依赖、支�
 
 | 层次 | 关键技术 / Crate / 依赖 | 版本 | 主要职责 |
 | :--- | :--- | :--- | :--- |
-| **SaltNote** | Android 应用版本 | `v0.7b` / `0.7.0-beta` | `versionCode = 7` |
+| **SaltNote** | Android 应用版本 | `v0.7.1-beta` / `0.7.1-beta` | `versionCode = 8` |
 | **Android & Kotlin** | AGP / Kotlin / Compose Multiplatform | `9.1.0` / `2.3.20` / `1.10.2` | 跨平台 UI 框架与 Android 构建工具链（`minSdk 29` / `targetSdk 36` / `compileSdk 37`） |
 | **跨语言桥接** | `uniffi` + `uniffi-bindgen` / JNA | `0.28.3` / `5.16.0` | 生成 Kotlin 绑定、`async_runtime = "tokio"` 异步服务与回调接口 |
 | **CRDT 文档核心** | `loro` / `sha2` / `chrono` | `1.10` | Loro 多容器 CRDT 文档、本地 WAL 崩溃恢复、`.md` 投影、内容寻址资产哈希与工作流原子提交 |
 | **画布与图形引擎** | `rstar` / `image` (PNG/JPEG/WebP) | `0.12` / `0.25` | R-Tree 空间索引、OneEuro 滤波、WebP 切片与图片资产管线 |
 | **PDF 提取与工作流** | `lopdf` / `pulldown-cmark` / Apache PDFBox / Android `PdfRenderer` | `0.48` / `0.13` / `3.0.8` / API 29+ | Rust 统一逐页正文提取与链接净化、节点工作流引擎与本地缓存、桌面端 PDFBox 预览、Android 原生 `PdfRenderer` 预览 |
 | **本地索引与复习** | `rusqlite` (`bundled`) / `fsrs` | `0.32` / `7.0` | SQLite WAL + FTS5 (`unicode61`)、分块向量检索、工作流本机库与 FSRS 排程 |
-| **AI 协议路由** | `reqwest` (`rustls-tls-webpki-roots`) / `tokio` | `0.12` / `1` | OpenAI Compatible / Anthropic / Gemini / Ollama SSE 流式与 Embeddings |
+| **AI 协议路由** | `reqwest` (`rustls-tls-webpki-roots`) / `tokio` | `0.12` / `1` | OpenAI Compatible / Anthropic / Gemini / Ollama SSE 流式、Embeddings 与只读模型发现 |
 | **双引擎同步** | `opendal` (`services-webdav`) / `quinn` / `mdns-sd` / `rcgen` / `rustls` | `0.51` / `0.11` / `0.11` / `0.13` / `0.23` | WebDAV 单写者增量同步与局域网 mDNS + QUIC mTLS (`SLTV2`) P2P 同步/中继 |
 | **UI 生态组件** | `latex-renderer` / `zxing` / `CameraX` / `Glance` | `1.6.3` / `3.5.3` / `1.4.2` / `1.1.1` | KaTeX 公式渲染、二维码配对生成与扫码、快捷拍照与桌面小组件 |
 
@@ -35,13 +35,13 @@ SaltNote 是一款**本地优先（Local-First）、零中心后端依赖、支�
 ```mermaid
 flowchart TD
     AND[":app:androidApp\n(MainActivity / ShareIngestActivity / Widget / QuickTiles / FileProvider / PdfRenderer)"] --> UI
-    UI[":app:composeApp\n(Compose Multiplatform UI + SaltAppState + PdfWorkflowState + PlatformHooks)"] --> NB
+    UI[":app:composeApp\n(Compose Multiplatform UI + SaltAppState + SettingsState + PdfWorkflowState + PlatformHooks)"] --> NB
     NB[":app:nativeBridge\n(SaltNoteClient / WorkflowModels / SecretVault / UniFFI Kotlin)"] -->|"JNI / JNA"| FFI
-    FFI["salt-ffi (saltnote_ffi)\nGlobal Tokio Facade + Workflow Exports + FfiError"] --> CRDT["salt-crdt\n(Loro CRDT + WAL + Workflow Atomic Commit)"]
+    FFI["salt-ffi (saltnote_ffi)\nGlobal Tokio Facade + Workflow & Discovery Exports + FfiError"] --> CRDT["salt-crdt\n(Loro CRDT + WAL + Workflow Atomic Commit)"]
     FFI --> CANVAS["salt-canvas\n(1Euro + rstar R-Tree + WebP Slice)"]
     FFI --> WORKFLOW["salt-workflow\n(lopdf Extract + Node DAG + workflow.sqlite)"]
     FFI --> INTEL["salt-intel\n(SQLite FTS5 + Chunks + FSRS 7)"]
-    FFI --> ROUTER["salt-router\n(BYOK Router + Study Draft + Privacy Guard)"]
+    FFI --> ROUTER["salt-router\n(BYOK Router + Model Discovery + Study Draft + Privacy Guard)"]
     FFI --> SYNC["salt-sync\n(WebDAV + QUIC SLTV2 + SaltRelay)"]
     WORKFLOW --> CRDT
     WORKFLOW --> ROUTER
@@ -63,14 +63,14 @@ flowchart TD
 
 | Crate / Binary | 核心源码 | 职责摘要 |
 | :--- | :--- | :--- |
-| `salt-types` | [lib.rs](../rust/crates/salt-types/src/lib.rs), [workflow.rs](../rust/crates/salt-types/src/workflow.rs) | 全局错误 `SaltError`、笔刷与盐晕预设（`BrushKind::HaloEmerald` / `builtin.emerald_tutor`）、资料模型、`LocalUiPrefs`、v0.7b 工作流数据契约（`PdfErrorCode`、`PdfPageText`、`MaterialSourceRef`、`WorkflowCommitReceipt`、`ResolvedMaterialSource`、`StudyDraftBundle` 校验与 `pulldown_cmark` `salt-material://` 链接净化）、私有地址判断与日志脱敏 |
+| `salt-types` | [lib.rs](../rust/crates/salt-types/src/lib.rs), [workflow.rs](../rust/crates/salt-types/src/workflow.rs) | 全局错误 `SaltError`、笔刷与盐晕预设（`BrushKind::HaloEmerald` / `builtin.emerald_tutor`）、资料模型、`LocalUiPrefs`、v0.7.1-beta 模型目录类型（`DiscoveredModel`、`ModelDiscoveryResult`）、v0.7b 工作流数据契约（`PdfErrorCode`、`PdfPageText`、`MaterialSourceRef`、`WorkflowCommitReceipt`、`ResolvedMaterialSource`、`StudyDraftBundle` 校验与 `pulldown_cmark` `salt-material://` 链接净化）、私有地址判断与日志脱敏 |
 | `salt-canvas` | [lib.rs](../rust/crates/salt-canvas/src/lib.rs) | `OneEuroFilter` 笔迹平滑、16B/点二进制压缩、LOD 三角网格细分、`CanvasSpatialIndex` (`rstar`) 视口/橡皮擦/套索查询、WebP 切片渲染、Markdown 游标上下文提取 |
 | `salt-crdt` | [lib.rs](../rust/crates/salt-crdt/src/lib.rs), [workflow.rs](../rust/crates/salt-crdt/src/workflow.rs) | `VaultPaths`、`VaultStore`、`DeltaPacket`、多画布/多子文档/每页 `materials` CRDT 存储、`wal.bin` 崩溃恢复、`MAX_VAULT_MATERIAL_BYTES` (100 MiB) 校验导入、`replace_leech_card_with_splits` 及 v0.7b `commit_material_workflow` 单次 WAL 原子提交（子文档、闪卡、`material_source_refs`、`card_source_refs`、`workflow_receipts`） |
 | `salt-workflow` | [lib.rs](../rust/crates/salt-workflow/src/lib.rs), [pdf.rs](../rust/crates/salt-workflow/src/pdf.rs), [definition.rs](../rust/crates/salt-workflow/src/definition.rs), [store.rs](../rust/crates/salt-workflow/src/store.rs) | v0.7b 新增：`lopdf` 逐页正文提取、预算控制（页数/解压字节/文本字节）与只读运行快照；可版本化 `WorkflowDefinition` / `NodeDescriptor` / `validate_workflow` 节点图契约与模板 CRUD；`.saltnote/local/workflow.sqlite` 提取缓存、运行状态机、启动崩溃恢复与乐观修订号审核 |
 | `salt-intel` | [lib.rs](../rust/crates/salt-intel/src/lib.rs) | `IntelEngine`、`pages_fts` (`snapshot_index_content` 索引正文与活跃资料元数据)、`page_chunks`/`chunks_fts`（仅切分 Markdown 正文）与 `chunk_embeddings` 混合 RRF 检索、`fsrs_card_state` 调度（填充卡片资料出处摘要）、`refresh_workflow_outputs`、`compute_learning_insights`、`is_leech_card` |
-| `salt-router` | [lib.rs](../rust/crates/salt-router/src/lib.rs) | `SaltRouter`、`enforce_privacy_guard`、SSE 多轮对话 `stream_chat`（含视觉失败回退与取消令牌）、Prompt 组装、Active Recall 工具方法、v0.7b PDF 学习草稿结构化生成与出处校验、Embeddings 与 Inbox 多模态富化 |
+| `salt-router` | [lib.rs](../rust/crates/salt-router/src/lib.rs) | `SaltRouter`、`enforce_privacy_guard`、SSE 多轮对话 `stream_chat`（含视觉失败回退与取消令牌）、Prompt 组装、Active Recall 工具方法、v0.7b PDF 学习草稿结构化生成与出处校验、v0.7.1-beta 跨协议只读模型发现 `discover_models`（保留网关前缀、游标/页码分页与无重定向凭据隔离）、Embeddings 与 Inbox 多模态富化 |
 | `salt-sync` | [lib.rs](../rust/crates/salt-sync/src/lib.rs), [p2p.rs](../rust/crates/salt-sync/src/p2p.rs), [webdav.rs](../rust/crates/salt-sync/src/webdav.rs) | `WebDavSyncClient`（OpenDAL 单写者同步）与 `LanP2pNode`（mDNS + UDP Beacon + QUIC mTLS 1.3 `SLTV2` + `SaltRelay` 中继） |
-| `salt-ffi` | [lib.rs](../rust/crates/salt-ffi/src/lib.rs), [workflow.rs](../rust/crates/salt-ffi/src/workflow.rs) | `saltnote_ffi` 动态库总门面，导出 `SaltEngine`（含 8 个资料管理方法、19 个 PDF 工作流方法与 `WorkflowProgressListener` 回调、严格选区 `trigger_text_halo_in_doc`）、`InboxService` / `IntelService` / `HaloCancelHandle` 与跨平台回调接口 |
+| `salt-ffi` | [lib.rs](../rust/crates/salt-ffi/src/lib.rs), [workflow.rs](../rust/crates/salt-ffi/src/workflow.rs) | `saltnote_ffi` 动态库总门面，导出 `SaltEngine`（含 8 个资料管理方法、19 个 PDF 工作流方法与 `WorkflowProgressListener` 回调、v0.7.1-beta 只读模型发现 `discover_provider_models_json`、严格选区 `trigger_text_halo_in_doc`）、`InboxService` / `IntelService` / `HaloCancelHandle` 与跨平台回调接口 |
 | `uniffi-bindgen` | `rust/uniffi-bindgen` | 构建期从 `saltnote_ffi` 产物生成 Kotlin UniFFI 绑定 |
 
 ### Gradle 模块（[settings.gradle.kts](../settings.gradle.kts)）
@@ -163,6 +163,8 @@ flowchart TD
 - **v0.7b PDF 工作流与出处通道（[salt-ffi/src/workflow.rs](../rust/crates/salt-ffi/src/workflow.rs)）**：
   - `SaltEngine` 新增 19 个工作流与出处方法及轻量回调 `WorkflowProgressListener`（仅推送 `run_id`、`step_id`、`status`，正文按需通过 `get_workflow_run_json` / `get_workflow_extracted_pages_json` 读取）：涵盖节点描述与图校验（`list_workflow_node_types_json`、`validate_workflow_json`）、模板 CRUD（`list/save/delete_workflow_template*`）、异步运行与恢复（`start_pdf_workflow`、`confirm_partial_extraction`、`retry_workflow_generation`、`cancel_workflow`、`discard_workflow_run`、`cleanup_workflow_cache_json`）、乐观修订号审核与原子入库（`update_workflow_review_json`、`commit_workflow_review_json`），以及跨端原文定位（`resolve_material_source_json`、`extract_material_pdf_page_json`、`get_card_material_sources_json`）。
   - 启动本地/Android `content://` PDF 运行时，`SaltEngine::start_pdf_workflow` 在返回前即持有已打开的只读文件句柄并落盘不可变运行快照，Android 侧可在返回后立即安全删除临时暂存文件；切换 Vault 或 `SaltEngine::drop` 时统一取消该引擎所有活动任务并隔离迟到回调。
+- **v0.7.1-beta 只读模型发现通道**：
+  - `SaltEngine::discover_provider_models_json(kind, base_url, api_key_ref, api_key_override)` 与 `SaltNoteClient.discoverProviderModels` 以严格只读方式请求四协议模型目录（支持内存态草稿密钥 `api_key_override` 仅用于本次请求，绝不写入 `router.json` 或系统安全库，且禁用 HTTP 重定向与强制错误脱敏）。
 - **凭据安全存储**：
   - Android（[AndroidSecretVault.kt](../app/nativeBridge/src/androidMain/kotlin/com/saltnote/bridge/AndroidSecretVault.kt)）：使用 `AndroidKeyStore` 生成 AES-256-GCM 主密钥（别名 `saltnote_byok_master_v1`），密文按 `IV (12B) + Ciphertext` 存在应用私有 `SharedPreferences` (`saltnote_encrypted_secrets`)。
   - Desktop（[DesktopSecretVault.kt](../app/nativeBridge/src/desktopMain/kotlin/com/saltnote/bridge/DesktopSecretVault.kt)）：Windows 使用 JNA DPAPI 存入 `%LOCALAPPDATA%\SaltNote\secrets\*.dpapi`；macOS 存入 Keychain (`security`)；Linux 存入 `secret-tool`。
@@ -246,7 +248,7 @@ flowchart LR
 | `builtin.emerald_tutor` | `HaloEmerald` (`#2A9D8F`) | `TextShortCircuitIfClean` | `SocraticTutor` | **v0.5a 苏格拉底诊断**：首轮不剧透答案、多轮对话 `thread`、快捷追问、校验 Vault 引用 `[[page_id|Title]]`、一键抽取误区卡 (`[!salt-emerald]` 融合) |
 
 #### 关键 AI 与学习链路
-- **多协议 BYOK 适配（`AiProviderKind`）**：统一适配 `open_ai_compatible`、Anthropic (`x-api-key`)、Gemini (`x-goog-api-key`) 与本地 `ollama_local`；`stream_chat` 支持多轮上下文、`CancellationToken` 协作取消，当视觉多模态请求遭模型拒绝时可自动回退纯文本模式继续诊断。
+- **多协议 BYOK 适配与只读模型发现（`AiProviderKind`）**：统一适配 `open_ai_compatible`、Anthropic (`x-api-key`)、Gemini (`x-goog-api-key`) 与本地 `ollama_local`；`stream_chat` 支持多轮上下文、`CancellationToken` 协作取消，当视觉多模态请求遭模型拒绝时可自动回退纯文本模式继续诊断；v0.7.1-beta 新增 `discover_models` 统一只读目录拉取（OpenAI `GET {base}/models` 保留网关前缀、Anthropic `GET /v1/models` 游标分页、Gemini `GET /v1beta/models` 翻页与 `models/` 前缀剥离 + `supportedGenerationMethods` 能力标注、Ollama 剥离 `/v1` 请求 `GET /api/tags`）。
 - **FSRS 主动回忆与 Leech 治理**：
   - 渐进提示（`generate_card_hint`）、费曼文本自解释评分与建议评级采纳（`evaluate_feynman_recall`）、迁移应用题测验（`generate_transfer_quiz`）。
   - **Leech 自动判定**：`is_leech_card` 规则为 `lapses >= 2 || (reps >= 3 && difficulty >= 7.8)`；触发后调用 `propose_leech_split` 生成原因诊断、助记提示与 1–3 张可编辑原子卡草案，确认后由 `apply_leech_split_json` 在单次 WAL 事务中原子替换并归档原卡。
@@ -287,11 +289,23 @@ flowchart LR
 
 - **全局状态中枢（[SaltAppState.kt](../app/composeApp/src/commonMain/kotlin/com/saltnote/ui/state/SaltAppState.kt)）**：单向维护页面列表、多画布/子文档/资料夹切换（`EditorViewMode`：`Canvas` / `Document` / `Materials`）、`pageMaterials` 与 `allMaterials` 状态列表、`activeDocumentSelection` 选区状态、`uiPrefs`（含 `editorAutoPairDelimiters`、`defaultMaterialStorageMode`、`defaultStylusOnlyMode`、`defaultDocumentLayout`）、输入防抖与退出/切后台同步落盘（`flushPendingDraftsBlocking`）、取消旧请求并带请求 ID 守卫的检索队列、通过 `syncMutex` 串行化的自动/手动 WebDAV 与 LAN 同步、切库全量状态复位、流式 Halo 气泡（`activeCrystal`）、微复习状态、Mastery Radar、Weakness Briefing（`WeaknessBriefingState`）、同步进度与错误 Toast 提示。
 - **6 大主导航（`NavTab`）**：`Home`（今日工作台/雷达）、`Hub`（盐池碎片与语音/拍照采集）、`Notes`（三模笔记工作区：画布 / 文档 / 资料夹，及侧边栏「笔记 / 全部资料」双视图切换）、`Review`（FSRS 闪卡与主动回忆）、`Sync`（WebDAV 与局域网互传/扫码配对）、`Settings`（五类响应式设置页）。
-- **设置页五类响应式结构（[SettingsScreen.kt](../app/composeApp/src/commonMain/kotlin/com/saltnote/ui/screens/SettingsScreen.kt)）**：
-  - 将原先冗长单页拆分为 `SettingsCategory` 五类：`General`（主题与语言）、`AiModels`（默认角色路由、供应商配置与连接测试，供应商卡片默认折叠）、`Intelligence`（Vault Grounding 与独立 Embeddings 向量同步卡片）、`StorageAndEditor`（Vault 目录切换、路径一键复制、Markdown 备份导出，以及默认资料存储模式/分隔符配对/仅手写笔/默认文档排版 4 项本机偏好）、`About`（版本与设备信息）。
-  - 宽屏采用左侧分类导轨 + 右侧明细区，紧凑屏采用顶部横向滚动分类芯片栏；AI 路由与密钥草稿状态提升至 `SettingsScreen` 顶层，切换分类时草稿保留不丢失并通过 `UnsavedSettingsBanner` 支持跨类统一保存或放弃。
+- **设置页五类响应式架构与保存契约（[SettingsState.kt](../app/composeApp/src/commonMain/kotlin/com/saltnote/ui/state/SettingsState.kt)、[SettingsScreen.kt](../app/composeApp/src/commonMain/kotlin/com/saltnote/ui/screens/SettingsScreen.kt)、[SettingsControls.kt](../app/composeApp/src/commonMain/kotlin/com/saltnote/ui/screens/SettingsControls.kt)、[SettingsAiModelsSection.kt](../app/composeApp/src/commonMain/kotlin/com/saltnote/ui/screens/SettingsAiModelsSection.kt)、[SettingsSections.kt](../app/composeApp/src/commonMain/kotlin/com/saltnote/ui/screens/SettingsSections.kt)）**：
+  - 统一首页顶栏、桌面侧栏与命令面板的设置入口至 `NavTab.Settings`（`openSettings` / `closeSettings`）。`SettingsScreen` 通过 `BoxWithConstraints` 按设置容器实际宽度（`< 720dp` 为单栏两级分类导航，否则左右双栏）自适应切换，窗口缩放与退出重入后保留当前分类、非密钥草稿与会话内发现目录。
+  - 五类内容为：`General`（外观、桌面快捷键与带一行说明的语言下拉）、`AiModels`（文本/视觉/语音默认模型分组下拉、按 `(kind, normalizedBaseUrl, apiKeyRef)` 聚合的供应商连接卡片、跨协议模型发现与添加、本地与局域网 Salt Relay / Whisper）、`Intelligence`（Vault 检索开关与 `#private` 说明、Embedding 模型下拉与按已保存配置驱动的向量索引状态）、`StorageAndEditor`（资料库与备份、附件与 PDF 缓存、编辑器默认项）、`About`（同步版本 `v0.7.1-beta` 与设备统计）。
+  - 统一 `SettingsSelectRow`（Material 3 `DropdownMenu`，键盘 `Tab`/方向键/`Enter`/`Esc` 与焦点恢复至触发行）、整行 `toggleable` `Role.Switch`、`selectable` `Role.RadioButton` 与最小 48 dp 触控热区，配合 `PlatformBackHandler` 在 Android 实现「先收起菜单 -> 返回分类 -> 退出设置」的返回层级。
+  - `SaltAppState` 通过 `routerConfigMutex` 与 `providerSecretMutex` 串行化全部设置写入：语言、AI 服务、智能学习仅将各自分类字段合并到目标 Vault 最新基线，写入失败保留草稿供重试，切换 Vault 前对未保存草稿弹窗确认；连接测试与向量索引严格只读已保存配置，配置/密钥变化自动标记旧测试结果过期。
+
+```mermaid
+flowchart LR
+    UI["SettingsScreen (单栏两级 / 双栏)\nSettingsSelectRow · Switch · Radio"] --> STATE["SettingsState (按 Vault 持有)\n连接聚合 · 草稿 · 目录 · 测试指纹"]
+    STATE -->|"按分类合并写\nrouterConfigMutex"| SAVE["SaltAppState 串行写入\nLanguage / AI / Intelligence"]
+    STATE -->|"单连接写\nproviderSecretMutex"| SEC["SecretVault\n成功后才清空草稿"]
+    STATE -->|"只读发现\n内存草稿密钥"| DISC["SaltRouter::discover_models\nOpenAI / Anthropic / Gemini / Ollama"]
+    STATE -->|"仅读已保存配置"| TEST["testProviderConnectivity &\nsyncVaultEmbeddings"]
+    SAVE --> DISK["router.json (保持平铺旧 ID 兼容)"]
+```
 - **三档响应式布局（`WindowTier`）**：`Compact (<600dp)` 使用单栏与底部导航/折叠雷达、`Medium (600–960dp)` 使用侧边导轨与自适应分栏、`Expanded (>=960dp)` 展示完整三区或双模分屏工作台。
-- **五语本地化（[SaltStrings.kt](../app/composeApp/src/commonMain/kotlin/com/saltnote/ui/i18n/SaltStrings.kt)）**：完整覆盖 **简体中文 / 繁体中文 / English / 日本語 / 한국어**（v0.5b 文案收拢于 `SaltV05BetaStrings`，v0.7b PDF 工作流与原文预览文案收拢于 `SaltV07BetaStrings`），并与 `SaltAppState` 的 AI 输出语言跟随策略协同。
+- **五语本地化（[SaltStrings.kt](../app/composeApp/src/commonMain/kotlin/com/saltnote/ui/i18n/SaltStrings.kt)）**：完整覆盖 **简体中文 / 繁体中文 / English / 日本語 / 한국어**（v0.5b 文案收拢于 `SaltV05BetaStrings`，v0.7b PDF 工作流与原文预览文案收拢于 `SaltV07BetaStrings`，v0.7.1-beta 设置与模型发现文案收拢于 `SaltV071BetaStrings`），并与 `SaltAppState` 的 AI 输出语言跟随策略协同。
 
 ### 6.2 核心组件与屏幕索引
 
@@ -308,11 +322,11 @@ flowchart LR
 | [FsrsReviewScreen.kt](../app/composeApp/src/commonMain/kotlin/com/saltnote/ui/screens/FsrsReviewScreen.kt) | 卡片记忆复习队列、时间预算微复习、`focus_page/tag` 定向复习、Hint / Feynman 评分 / Transfer Quiz 与 Leech 诊断拆分弹窗 |
 | [SaltTrayDrawer.kt](../app/composeApp/src/commonMain/kotlin/com/saltnote/ui/components/SaltTrayDrawer.kt) & [FragmentHubScreen.kt](../app/composeApp/src/commonMain/kotlin/com/saltnote/ui/screens/FragmentHubScreen.kt) | 盐池图片/语音/文本抽屉、离线目标页智能推荐按钮、照片 Halo 圈选与拖拽插入画布/文档 |
 | [SyncScreen.kt](../app/composeApp/src/commonMain/kotlin/com/saltnote/ui/screens/SyncScreen.kt), [QrPairingComponents.kt](../app/composeApp/src/commonMain/kotlin/com/saltnote/ui/components/QrPairingComponents.kt) | 局域网二维码配对（ZXing + CameraX）、PIN 配对、WebDAV 同步 |
-| [SettingsScreen.kt](../app/composeApp/src/commonMain/kotlin/com/saltnote/ui/screens/SettingsScreen.kt) | 五类响应式分类导航与横向标签、AI 路由/供应商折叠卡片与统一保存横幅、Grounding 与独立 Embedding 同步、Vault 路径复制/Markdown 备份导出及本机资料/编辑器偏好 |
+| [SettingsState.kt](../app/composeApp/src/commonMain/kotlin/com/saltnote/ui/state/SettingsState.kt), [SettingsScreen.kt](../app/composeApp/src/commonMain/kotlin/com/saltnote/ui/screens/SettingsScreen.kt), [SettingsControls.kt](../app/composeApp/src/commonMain/kotlin/com/saltnote/ui/screens/SettingsControls.kt), [SettingsAiModelsSection.kt](../app/composeApp/src/commonMain/kotlin/com/saltnote/ui/screens/SettingsAiModelsSection.kt) & [SettingsSections.kt](../app/composeApp/src/commonMain/kotlin/com/saltnote/ui/screens/SettingsSections.kt) | v0.7.1-beta 按 Vault 持有的设置状态、连接聚合与多模型发现、统一单选下拉 `SettingsSelectRow` 与键盘/无障碍控件、窄屏两级分类导航、分类独立未保存横幅、只读测试/向量索引与切库未保存确认弹窗 |
 
 ### 6.3 平台层与生命周期入口
 
-- **平台抽象（[PlatformHooks.kt](../app/composeApp/src/commonMain/kotlin/com/saltnote/ui/platform/PlatformHooks.kt)）**：通过 Kotlin Multiplatform `expect / actual` 为 Android 与 Desktop 分别提供目录/备份导出选择器（`pickVaultDirectory`、`exportMarkdownBackupWithPicker`）、资料文件选择与跨端打开/定位/流式暂存钩子（`pickMaterialFile`、`stageMaterialSourceFile`、`openMaterialExternally`、`revealMaterialInFolder`）、应用内 PDF 页数查询与像素预算页面渲染钩子（`getPdfPageCount`、`renderPdfPageBitmap`，Desktop 使用 Apache PDFBox `3.0.8`，Android 使用 `android.graphics.pdf.PdfRenderer`）、剪贴板、语音录音/播放、网络与计费状态监听、局域网组播锁（`WifiManager.MulticastLock`）、CameraX 拍照与扫码、以及高帧率 `PlatformInkSurface`。
+- **平台抽象（[PlatformHooks.kt](../app/composeApp/src/commonMain/kotlin/com/saltnote/ui/platform/PlatformHooks.kt)）**：通过 Kotlin Multiplatform `expect / actual` 为 Android 与 Desktop 分别提供目录/备份导出选择器（`pickVaultDirectory`、`exportMarkdownBackupWithPicker`）、资料文件选择与跨端打开/定位/流式暂存钩子（`pickMaterialFile`、`stageMaterialSourceFile`、`openMaterialExternally`、`revealMaterialInFolder`）、应用内 PDF 页数查询与像素预算页面渲染钩子（`getPdfPageCount`、`renderPdfPageBitmap`，Desktop 使用 Apache PDFBox `3.0.8`，Android 使用 `android.graphics.pdf.PdfRenderer`）、系统返回键钩子（`PlatformBackHandler`，Android 接入 `androidx.activity.compose.BackHandler`）、剪贴板、语音录音/播放、网络与计费状态监听、局域网组播锁（`WifiManager.MulticastLock`）、CameraX 拍照与扫码、以及高帧率 `PlatformInkSurface`。
 - **Android 多入口单例协同（[SaltClientRegistry.kt](../app/androidApp/src/main/kotlin/com/saltnote/android/SaltClientRegistry.kt)）**：[MainActivity.kt](../app/androidApp/src/main/kotlin/com/saltnote/android/MainActivity.kt)（注册 SAF `OpenDocumentTree`、`OpenDocument` 资料选择器与 `FileProvider` 查看器协同；`onPause()` 先调用 `flushPendingDraftsBlocking()` 再刷盘 `flushDeltas()`，`onDestroy()` 清空全部 `AndroidPlatformContext` Activity 桥接防内存泄漏）、系统分享接收 [ShareIngestActivity.kt](../app/androidApp/src/main/kotlin/com/saltnote/android/ShareIngestActivity.kt)、桌面小组件 [SaltInboxWidget.kt](../app/androidApp/src/main/kotlin/com/saltnote/android/SaltInboxWidget.kt) 与下拉快捷磁贴 [SaltQuickTiles.kt](../app/androidApp/src/main/kotlin/com/saltnote/android/SaltQuickTiles.kt) 共享同一个进程级 `SaltNoteClient` 单例，彻底避免多引擎并发打开带来的 WAL 与 SQLite 锁竞争，并在后台采集后智能触发 LAN / WebDAV 尽力同步。
 - **Desktop 入口（[Main.kt](../app/composeApp/src/desktopMain/kotlin/com/saltnote/desktop/Main.kt)）**：使用默认 `1280x820dp` 窗口承载 `SaltNoteApp`，窗口关闭时依次调用 `appState.dispose()`、`client.flushDeltas()` 与 `client.stopLanP2p()` 确保零丢失落盘与端口释放。
 
@@ -324,11 +338,11 @@ flowchart LR
 
 | 验证目标 | 执行命令 | 备注 |
 | :--- | :--- | :--- |
-| **Rust 工作区单测与混沌测试** | `cd rust; cargo test --workspace` | 涵盖 CRDT 收敛、WAL 压缩与失败回滚、路径穿越防护、Markdown 导出防重名、FSRS 同设备复评与跨设备去重、FTS5/向量混合、Router SSE 与隐私守卫、QUIC/WebDAV 403/429 混沌、v0.5b 双模式资料/严格选区环回，以及 v0.7b PDF 提取/模板 DAG 校验/四协议草稿生成/幂等入库与跨端出处解析（**91 passed, 0 ignored**） |
+| **Rust 工作区单测与混沌测试** | `cd rust; cargo test --workspace` | 涵盖 CRDT 收敛、WAL 压缩与失败回滚、路径穿越防护、Markdown 导出防重名、FSRS 同设备复评与跨设备去重、FTS5/向量混合、Router SSE / 隐私守卫与 v0.7.1-beta 四协议模型发现、QUIC/WebDAV 403/429 混沌、v0.5b 双模式资料/严格选区环回，以及 v0.7b PDF 提取/模板 DAG 校验/四协议草稿生成/幂等入库与跨端出处解析（**108 passed, 0 ignored**） |
 | **桌面端原生库与 UniFFI 生成** | `./gradlew :app:nativeBridge:buildRustDesktop :app:nativeBridge:generateUniFFIBindings` | 修改 Rust FFI 签名后执行；可附加 `--rerun-tasks` 强制重编 |
-| **桌面端全套测试（Bridge + Compose）** | `./gradlew :app:nativeBridge:desktopTest :app:composeApp:desktopTest` | 使用临时 Vault 验证真实 E2E 链路与 Compose 工作流，涵盖 `DesktopBridgeE2ETest`、`PdfWorkflowBridgeE2ETest`、`DocumentEditingUtilsTest`、`SaltAppWorkflowTest`、`SaltNoteAppInteractionTest`、`SaltUiComponentsTest` 与 `PdfWorkflowUiTest`（**8** Bridge + **42** Compose passed） |
+| **桌面端全套测试（Bridge + Compose）** | `./gradlew :app:nativeBridge:desktopTest :app:composeApp:desktopTest` | 使用临时 Vault 验证真实 E2E 链路与 Compose 工作流，涵盖 `DesktopBridgeE2ETest`、`PdfWorkflowBridgeE2ETest`、`DocumentEditingUtilsTest`、`SaltAppWorkflowTest`、`SaltNoteAppInteractionTest`、`SaltUiComponentsTest`、`PdfWorkflowUiTest` 与 `SettingsV071RegressionTest`（**10** Bridge + **52** Compose passed） |
 | **桌面端运行应用** | `./gradlew :app:composeApp:run` | 直接启动 Desktop JVM 客户端 |
-| **Android ARM64 交叉编译与 APK 体积门禁** | `./gradlew :app:nativeBridge:buildRustAndroidArm64 :app:androidApp:assembleDebug :app:androidApp:assembleRelease` | 需通过环境变量或 `local.properties` 提供 `ANDROID_HOME` 与 `ANDROID_NDK_HOME`（已验证 NDK `27.2.12479018`）；v0.7b Release 未签名 APK 实测 **20.84 MB**（门禁 ≤ 35 MB） |
+| **Android ARM64 交叉编译与 APK 体积门禁** | `./gradlew :app:nativeBridge:buildRustAndroidArm64 :app:androidApp:assembleDebug :app:androidApp:assembleRelease` | 需通过环境变量或 `local.properties` 提供 `ANDROID_HOME` 与 `ANDROID_NDK_HOME`（已验证 NDK `27.2.12479018`）；v0.7.1-beta Release 未签名 APK 实测 **20.99 MB**（门禁 ≤ 35 MB） |
 | **Android 分享烟测（需设备/模拟器）** | `./gradlew :app:nativeBridge:buildRustAndroidArm64 :app:androidApp:connectedSmokeAndroidTest` | 使用独立包名 `com.saltnote.alpha.smoke` |
 | **缺陷回归验证集** | `./gradlew :app:composeApp:desktopTest -PsaltnoteReviewRegressions` / `cd rust; cargo test --workspace --locked --no-fail-fast review_regression_` | 验证全部已修复的审查回归缺陷（Kotlin **4 passed**（含切库取消工作流与迟到回调隔离）+ Rust **2 passed**，并已纳入 GitHub Actions CI） |
 
@@ -350,3 +364,4 @@ flowchart LR
 | **v0.5a (`0.5.0-alpha`)** | **AI Native Learning**：第 4 支翡翠绿苏格拉底辅导笔、多轮盐晶对话、FSRS 主动回忆（Hint/Feynman/Transfer Quiz/Leech 拆卡）、Zero-Bloat Vault Grounding & Embeddings、Mastery Radar & Weakness Briefing 及跨页 `source_is_private` 隐私溯源 | [v0.5a 发布说明](saltnote_v0.5-alpha.md) |
 | **v0.5-beta (`0.5.0-beta`)** | 资料夹双模式存储（本机链接 + 100 MiB 内 SHA-256 Vault 资产与 `salt-material://` 内链）、文档 SaltHalo 严格选区发送及闭合分隔符配对、五类响应式设置架构、Design Language 2.0 视觉系统与稳定性加固 | [v0.5b 发布说明](saltnote_v0.5-beta.md) |
 | **v0.7-beta (`0.7.0-beta`)** | **PDF 资料学习工作流**：`salt-workflow` (`lopdf` 逐页提取与预算、节点画布预留契约与可复用模板、`workflow.sqlite` 缓存与崩溃恢复)、结构化学习草稿校验与链接净化、单次 WAL 原子幂等入库（`material_source_refs` / `card_source_refs` / `workflow_receipts`）、桌面 PDFBox 与 Android `PdfRenderer` 应用内共享原文定位预览 | [v0.7b 实现方案与发布说明](saltnote_v0.7-beta.md) |
+| **v0.7.1-beta (`0.7.1-beta`)** | **设置页交互改进与供应商模型发现**：跨协议只读模型发现（OpenAI 兼容 / Anthropic / Gemini / Ollama）、按连接聚合模型且兼容旧 `router.json` ID、按 Vault 持有 `SettingsState` 与串行按分类合并保存、只读连接测试与已保存配置向量索引、窄屏两级分类导航、统一无障碍单选菜单 `SettingsSelectRow`、切库未保存确认与五语 `SaltV071BetaStrings` | [v0.7.1-beta 设置改进方案与发布说明](saltnote_v0.7.1-beta.md) |

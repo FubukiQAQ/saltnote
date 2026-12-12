@@ -1,9 +1,10 @@
-# SaltNote (v0.7b / 0.7.0-beta)
+# SaltNote (v0.7.1-beta)
 
 永久免费开源（Apache-2.0）、本地优先（Local-First）、零中心后端依赖、支持 BYOK 多模态 AI 与 Material Design 3 界面的双模手账与 **AI Native Learning** 笔记应用，覆盖 Android (`arm64-v8a`) 与桌面端（JVM）。
 
 ## 核心特性
 
+- **供应商模型目录与可靠设置中心（v0.7.1-beta）**：在「AI 服务」按供应商连接聚合管理 OpenAI 兼容 / Anthropic / Gemini / Ollama 端点与共享凭据，支持带路径前缀与分页的跨协议只读模型发现（`SaltRouter::discover_models`）、搜索勾选或手动添加多模型并分配为不同默认路由，同时完整保留 `router.json` 旧有 ID 兼容；设置页采用统一单选下拉 `SettingsSelectRow`（支持键盘导航、焦点恢复与无障碍语义）、按容器宽度自适应的窄屏两级分类导航及统一命令面板入口；所有配置写入串行按分类合并、失败保留重试、切库前确认草稿，连接测试与向量索引严格只读已保存配置。
 - **PDF 资料学习工作流（v0.7b）**：在资料夹选中带文字层的 PDF（支持 Vault 同步附件与本机链接），通过 Rust `lopdf` 按物理页提取正文并生成带段落出处的结构化学习笔记与 FSRS 闪卡草稿；支持内置与自定义可复用工作流模板、桌面端审核与原文并排编辑 / 紧凑屏切换保留进度、乐观并发草稿恢复与单次 WAL 事务幂等入库；笔记中的 `salt-material://<id>?ref=<ref>` 链接与 FSRS 卡片「查看原文」共用应用内 PDF 预览（桌面 Apache PDFBox / Android `PdfRenderer`），直达对应物理页并高亮原文段落。
 - **双模笔记与多画布 / 多子文档**：单页支持多画布与多子文档自由扩展；1Euro 滤波配合每点 16 字节二进制压缩及 `rstar` R-Tree 空间索引，支持万级笔画流畅缩放、Markdown + KaTeX 公式与内联 `salt-canvas` 画布块。
 - **资料夹**：PPT/PPTX、DOC/DOCX、XLS/XLSX 和 PDF 可链接到本机文件，也可导入 Vault 作为跨设备同步的资产。文档中的 `salt-material://` 链接可直接打开资料，带 `?ref=` 的引用链接可打开应用内 PDF 原文预览。
@@ -13,7 +14,7 @@
 - **Zero-Bloat Vault Grounding 与盐池采集**：由 `.loro` CRDT 状态在本地 SQLite WAL 中派生 `page_chunks`、`chunks_fts`（FTS5 `unicode61`）与可选 `chunk_embeddings`（Cosine + RRF 混合检索），提供离线 Related Sparks 关联推荐与 Salt Inbox 目标页归档建议；支持文本、拍照、语音采集以及 Android 系统分享接收、Glance 小组件与 Quick Settings 快捷磁贴。
 - **严格隐私边界与系统级凭据隔离**：BYOK 秘钥与 WebDAV 密码通过 `vault://` 引用托管在 Android Keystore (AES-256-GCM) / Windows DPAPI / macOS Keychain / Linux SecretService；`#private` 页面、私密 Inbox、私密 PDF 工作流与跨页 `source_is_private` 会在读取秘钥前拦截任何发往非本机 / 非 RFC1918 内网端点的请求，云端检索与向量同步亦自动过滤私密分块。
 - **双引擎多端同步与局域网算力中继**：支持 Apache OpenDAL WebDAV 原子增量同步（`PUT *.tmp -> MOVE`、指数退避、计费网络大资产延迟），以及基于 mDNS + UDP Beacon + QUIC mTLS 1.3 (`SLTV2`) 的局域网点对点同步和 `SaltRelay` 局域网大模型富化中继。
-- **Design Language 2.0 自适应界面与五语本地化**：支持 Compact / Medium / Expanded 三档响应式布局、亮/暗纸张纹理与能量反馈主题、全局命令面板，以及简体中文、繁体中文、English、日本語、한국어 五种界面语言；设置分为常规、AI 服务、智能学习、存储与编辑器、关于五类，保留未保存的 AI 配置并支持本机工作流缓存清理。
+- **Design Language 2.0 自适应界面与五语本地化**：支持 Compact / Medium / Expanded 三档响应式布局、亮/暗纸张纹理与能量反馈主题、全局命令面板，以及简体中文、繁体中文、English、日本語、한국어 五种界面语言；设置分为常规、AI 服务、智能学习、存储与编辑器、关于五类，统一宽窄屏与命令面板入口，支持本机 PDF 提取缓存清理与全流程草稿保护。
 
 ## 核心架构
 
@@ -26,6 +27,7 @@ flowchart TB
         U3["多画布 / 子文档 / 资料夹"]
         U4["PDF 工作流审核 & 原文预览"]
         U5["盐晶对话 & FSRS 主动回忆"]
+        U6["设置中心 & 供应商模型目录"]
     end
 
     subgraph PLAT["平台适配层"]
@@ -43,7 +45,7 @@ flowchart TB
         C3["salt-canvas\nrstar R-Tree · 1€ 滤波 · WebP 切片"]
         C4["salt-workflow\nlopdf 提取 · 节点契约 · workflow.sqlite"]
         C5["salt-intel\nSQLite FTS5 · 分块向量 · FSRS 7"]
-        C6["salt-router\nOpenAI/Anthropic/Gemini/Ollama"]
+        C6["salt-router\n多协议流式/嵌入/只读模型发现"]
         C7["salt-sync\nOpenDAL WebDAV · QUIC mTLS SLTV2"]
     end
 
@@ -91,7 +93,7 @@ cargo test --workspace
 ./gradlew :app:nativeBridge:buildRustAndroidArm64 :app:androidApp:connectedSmokeAndroidTest
 ```
 
-桌面测试通过临时资料库覆盖首次启动、快速采集、文档切换、搜索、备份、画布、FSRS 复习、v0.5a 学习闭环与 v0.7b PDF 工作流（按页提取、模拟模型生成、审核编辑、幂等双提交、重开 Vault 校验与原文定位预览）。Android 烟测需要支持 `arm64-v8a` 的设备或模拟器，测试包使用独立应用 ID `com.saltnote.alpha.smoke`，覆盖系统分享文本、链接和照片。
+桌面测试通过临时资料库覆盖首次启动、快速采集、文档切换、搜索、备份、画布、FSRS 复习、v0.5a 学习闭环、v0.7b PDF 工作流（按页提取、模拟模型生成、审核编辑、幂等双提交、重开 Vault 校验与原文定位预览）及 v0.7.1-beta 设置与模型发现全链路（四协议模拟模型发现、失败重试、跨分类隔离、只读测试、切库草稿确认、三档宽度缩放、键盘焦点恢复与五语文案校验）。Android 烟测需要支持 `arm64-v8a` 的设备或模拟器，测试包使用独立应用 ID `com.saltnote.alpha.smoke`，覆盖系统分享文本、链接和照片。
 
 以下命令运行审查发现的缺陷回归用例（对应缺陷均已修复，Rust 侧 `review_regression_*` 已纳入默认 `cargo test --workspace`，不再忽略）：
 
@@ -103,8 +105,9 @@ cargo test --workspace --locked --no-fail-fast review_regression_
 
 ## 文档导航
 
-- [变更日志（CHANGELOG）](CHANGELOG.md) —— 基于 `master` 完整提交历史维护的各版本更新记录
-- [系统架构参考文档（v0.7b）](docs/ARCHITECTURE.md) —— 模块拓扑、Loro CRDT + SQLite 双层存储、PDF 工作流与节点契约、UniFFI 桥接、隐私边界、双引擎同步与排障速查
+- [变更日志（CHANGELOG）](CHANGELOG.md) —— 基于提交历史维护的各版本更新记录
+- [系统架构参考文档（v0.7.1-beta）](docs/ARCHITECTURE.md) —— 模块拓扑、Loro CRDT + SQLite 双层存储、PDF 工作流与节点契约、BYOK 路由与模型发现、设置状态契约、UniFFI 桥接、隐私边界、双引擎同步与排障速查
+- [v0.7.1-beta 设置页交互改进与供应商模型发现](docs/saltnote_v0.7.1-beta.md)
 - [v0.7b PDF 资料工作流实现方案与发布说明](docs/saltnote_v0.7-beta.md)
 - [Design Language 2.0 设计系统参考文档](docs/DESIGN_SYSTEM_V2.md)
 - [v0.5b 资料夹、文档编辑与设置发布说明](docs/saltnote_v0.5-beta.md)

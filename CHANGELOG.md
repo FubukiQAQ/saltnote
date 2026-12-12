@@ -6,6 +6,43 @@
 
 ## [Unreleased]
 
+## [v0.7.1-beta] (0.7.1-beta) - 2026-12-12
+
+> Android `versionCode = 8`、`versionName = "0.7.1-beta"`；围绕设置页交付按供应商连接管理与跨协议只读模型发现、窄屏两级分类导航、统一单选下拉菜单，以及串行化保存、密钥隔离与只读连接测试契约。
+
+### 新增
+- **跨协议只读模型发现接口（`salt-types` / `salt-router` / `salt-ffi` / `:app:nativeBridge`）**：
+  - 在 `salt-types` 新增 `DiscoveredModel` 与 `ModelDiscoveryResult`，在 `salt-router` 实现统一只读 `SaltRouter::discover_models`：
+    - **OpenAI 兼容**：基于规范化 Base URL 追加 `/models` 并完整保留自定义网关路径前缀，拒绝非 JSON/HTML 200 门户响应。
+    - **Anthropic**：复用 `x-api-key` 与 `anthropic-version: 2023-06-01` 请求 `/v1/models`，支持 `has_more` + `last_id` / `after_id` 游标分页与上限/循环截断保护。
+    - **Gemini**：请求 `/v1beta/models`（兼容已带 `/v1beta` 的 Base URL）并处理 `nextPageToken` 分页、剥离 `models/` 前缀，利用 `supportedGenerationMethods` 辅助标注 `text` / `embedding` 能力。
+    - **Ollama**：自动剥离推理端点 `/v1` 后缀按根地址请求 `GET /api/tags`。
+  - 支持在内存中携带未保存密钥草稿发起只读发现请求，禁止重定向防凭据外泄，所有错误输出严格经密钥脱敏；通过 `SaltEngine::discover_provider_models_json` 与 `SaltNoteClient.discoverProviderModels` 暴露至双端。
+- **按 Vault 持有的 `SettingsState` 与供应商连接聚合层（`:app:composeApp`）**：
+  - 新增 `SettingsState.kt`，在设置层按 `(kind, normalizedBaseUrl, apiKeyRef)` 将平铺的 `router.json` 聚合为供应商连接卡片，完整保留既有模型本地 ID（兼容旧 Vault、默认路由与已有 PDF 工作流运行），新增模型按连接与远端模型 ID 去重，保存共享连接字段时以单次写入原子更新同组记录。
+  - 新增「添加供应商」与连接内「获取模型列表」交互，支持目录搜索、勾选批量添加、手动填入模型 ID、协议能力标签 / 「能力未验证」标注，并区分「目录可见」与「连接已通过 / 配置已变更需重测」状态。
+  - 新增切换 Vault 前未保存设置确认对话框（`VaultSwitchUnsavedDialog`），支持「保存并切换」「放弃并切换」「取消」。
+- **统一单选控件 `SettingsSelectRow`、窄屏两级导航与五语本地化（`:app:composeApp`）**：
+  - 拆出 `SettingsControls.kt`、`SettingsAiModelsSection.kt`、`SettingsSections.kt` 与 `SettingsScreen.kt`；新增基于 Material 3 `DropdownMenu` 的统一 `SettingsSelectRow`（支持按供应商分组、副标题/不可用原因、缺失 ID 显示「当前模型不可用」、纵向滚动与长标签换行），应用于界面语言、AI 输出语言、默认文本/视觉/语音模型、Embedding 模型及默认文档布局。
+  - 完善键盘与无障碍体验：`SettingsSelectRow` 打开时焦点落于当前项或首个可用项，桌面端支持 `Tab` / 方向键 / `Enter` / `Esc` 并在关闭后恢复焦点至触发行；开关行升级为整行 `toggleable`（`Role.Switch`），资料默认存储改为纵向 `selectable` 单选（`Role.RadioButton`），交互热区不低于 48 dp；通过 `PlatformBackHandler` 接入 Android `BackHandler`，系统返回键先收起菜单，再从分类详情返回五类列表，最后退出设置。
+  - 新增 `SaltV071BetaStrings`（80 项文案），完整覆盖简体中文、繁体中文、English、日本語、한국어 五语，并同步 PDF 工作流模型选择器展示 `连接名 · 模型 ID` 与已添加模型的就地远端模型 ID 编辑（保留原有本地 ID）。
+
+### 修复
+- **设置保存、密钥与测试/索引行为修正**：
+  - 在 `SaltAppState` 引入 `routerConfigMutex` 与 `providerSecretMutex` 串行化写入，所有异步配置保存按分类合并至目标 Vault 最新已保存基线（避免跨分类互相覆盖），写入失败保留草稿与错误提示并支持重试，切库后隔离旧 Vault 迟到回调与跨 Vault 写入版本号。
+  - 强化凭据安全与一致性：新建连接生成的 `vault://provider_<name>_<hex>` 句柄带随机后缀防多 Vault 互相覆盖；修改已保存连接的协议或源地址（scheme/host/port）时自动清空继承的密钥引用与内存草稿，避免旧密钥发送到新主机；AI 保存严格采用「先写密钥、全部成功后再写 `router.json`」顺序；`DesktopSecretVault` 完整传播 macOS Keychain / Linux `secret-tool` 写入失败并脱敏异常文本；无鉴权 OpenAI 兼容端点保留空 `apiKeyRef`，带密钥的 Ollama 代理连接在发现/测试/嵌入/推理链路统一携带 Bearer 鉴权并自动规范化 `/v1` 推理路径；基线配置加载前屏蔽 AI/智能学习误编辑与保存，并在合并连接 `groupId` 时迁移/清理遗留草稿与错误状态。
+  - 密钥保存改为写入系统安全库成功后再清空对应草稿，失败时保留输入以便重试；成功更新密钥或修改地址/模型后自动将旧测试结果标记为过期并隐藏「连接已通过」徽章。
+  - 移除隐式保存测试路径，连接测试改为严格只读已保存模型配置（并按规范化有效端点判断脏状态，拒绝 Anthropic/Gemini HTML 200 门户并脱敏自定义密钥），存在草稿时提示「请先保存更改后再测试」；更新向量索引严格按已保存配置运行，存在影响索引的待保存字段时提示「先保存设置」，进度、成功报告与失败错误独立呈现。
+  - 语言与本机编辑偏好保持即时响应与异步写入，最新写入失败时就地提示未保存并支持重试。
+- **统一设置路由与分类内容整理**：
+  - 统一首页顶栏、桌面侧栏与命令面板（`SaltCommandPalette`）的设置入口至 `NavTab.Settings`（`openSettings` / `closeSettings`），修复窄屏命令面板无法打开设置、窗口缩窄将设置重置回首页、宽屏 `Sync`/`Hub` 进入设置后缩窄退出残留无效标签，以及单栏分类页按 `Esc` 无法退出设置的问题；`SettingsScreen` 按容器实际可用宽度自适应单/双栏并在缩放与退出重入后保留当前分类与未保存草稿，未完成的添加供应商草稿亦纳入切库未保存保护；所有首帧焦点请求均通过 `withFrameNanos` 与异常保护消除焦点初始化告警。
+  - 将 Salt Relay 与 Whisper 地址归入「AI 服务 -> 本地与局域网」；「智能学习」禁用向量检索时清晰展示纯 FTS5 模式并保留旧配置 `embeddingModel` 覆盖项（重复选择同一项不清空，触发行展示实际生效模型）直至改选；「存储与编辑器」整理为「资料库与备份」「附件与 PDF 缓存」「编辑器默认项」三段，明确默认存储模式作用于「添加资料」命令并将清理按钮命名为「清理 PDF 提取缓存」附可重新提取说明；同步关于页版本为 `v0.7.1-beta (0.7.1-beta)`。
+
+### 测试与验证
+- Rust 工作区 `cargo test --workspace --locked --no-fail-fast` 全部通过（**108 passed, 0 failed**），新增 17 项测试覆盖四协议模型发现、网关前缀保留、分页与循环/缺游标截断、空对象/`null` 数组/权限错误/HTML 门户拒绝、非法请求头校验、带鉴权与根地址 Ollama 全链路、密钥脱敏与 FFI 只读保证。
+- 桌面端 `:app:nativeBridge:desktopTest`（**10 passed**，含 `DesktopSecretVault` macOS/Linux 写入失败传播与脱敏单测）、`:app:composeApp:desktopTest`（**52 passed**，零焦点告警，含新增 `SettingsV071RegressionTest` 10 组完整回归测试）与缺陷回归套件 `-PsaltnoteReviewRegressions`（**4 passed**）全部通过，覆盖多 Vault 密钥句柄隔离、换源/换协议清空旧凭据、密钥先于路由落盘、基线加载前防覆写、连接合并草稿迁移、无鉴权 OpenAI 与鉴权 Ollama、就地编辑远端模型 ID、过期徽章隐藏、360 dp/中等/宽屏缩放与退出路由、菜单键盘焦点恢复与 Esc 层级、旧 Vault/PDF 兼容与五语完整性校验。
+- Android ARM64 Debug / Release / SmokeAndroidTest 构建全部通过，Release 未签名 APK 体积 **20.99 MB**（20,987,983 字节），远低于 35 MB 门禁上限。
+
 ## [v0.7-beta] (0.7.0-beta) - 2026-12-11
 
 > Android `versionCode = 7`、`versionName = "0.7.0-beta"`；围绕资料夹 PDF 完整实现本地按页提取、节点契约工作流、可恢复草稿审核、一次性原子入库与应用内原文定位预览。

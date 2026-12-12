@@ -12,8 +12,18 @@ import java.util.Base64
  * - macOS: Keychain via `/usr/bin/security`
  * - Linux: libsecret via `secret-tool`
  */
-class DesktopSecretVault : SecretVault {
-    private val osName = System.getProperty("os.name").lowercase()
+class DesktopSecretVault internal constructor(
+    osNameOverride: String?,
+    private val commandExecutor: (args: List<String>, stdin: String?) -> CommandOutcome,
+) : SecretVault {
+    constructor() : this(null, ::execSystemCommand)
+
+    internal data class CommandOutcome(
+        val exitCode: Int,
+        val output: String,
+    )
+
+    private val osName = (osNameOverride ?: System.getProperty("os.name")).lowercase()
     private val secretsDir: File by lazy {
         val base = when {
             osName.contains("win") -> System.getenv("LOCALAPPDATA")
@@ -49,9 +59,21 @@ class DesktopSecretVault : SecretVault {
     override fun deleteSecret(keyRef: String) {
         val id = normalizeKeyId(keyRef)
         when {
-            osName.contains("win") -> dpapiFile(id).delete()
-            osName.contains("mac") -> runCmd("security", "delete-generic-password", "-s", SERVICE, "-a", id)
-            else -> runCmd("secret-tool", "clear", "service", SERVICE, "account", id)
+            osName.contains("win") -> {
+                val file = dpapiFile(id)
+                if (file.exists() && !file.delete()) {
+                    throw IllegalStateException("Windows DPAPI secret delete failed")
+                }
+            }
+            osName.contains("mac") -> runCmdOrThrow(
+                args = listOf("security", "delete-generic-password", "-s", SERVICE, "-a", id),
+                allowedExitCodes = setOf(0, MAC_KEYCHAIN_ITEM_NOT_FOUND),
+                actionDescription = "macOS Keychain delete",
+            )
+            else -> runCmdOrThrow(
+                args = listOf("secret-tool", "clear", "service", SERVICE, "account", id),
+                actionDescription = "Linux Secret Service delete",
+            )
         }
     }
 
@@ -76,7 +98,11 @@ class DesktopSecretVault : SecretVault {
             ?.takeIf { it.isNotEmpty() }
 
     private fun putMacKeychain(id: String, value: String) {
-        runCmd("security", "add-generic-password", "-U", "-s", SERVICE, "-a", id, "-w", value)
+        runCmdOrThrow(
+            args = listOf("security", "add-generic-password", "-U", "-s", SERVICE, "-a", id, "-w", value),
+            secretToRedact = value,
+            actionDescription = "macOS Keychain write",
+        )
     }
 
     private fun getLinuxSecretService(id: String): String? =
@@ -85,13 +111,12 @@ class DesktopSecretVault : SecretVault {
             ?.takeIf { it.isNotEmpty() }
 
     private fun putLinuxSecretService(id: String, value: String) {
-        runCatching {
-            val proc = ProcessBuilder(
-                "secret-tool", "store", "--label=SaltNote $id", "service", SERVICE, "account", id,
-            ).start()
-            proc.outputStream.use { it.write(value.toByteArray(StandardCharsets.UTF_8)) }
-            proc.waitFor()
-        }
+        runCmdOrThrow(
+            args = listOf("secret-tool", "store", "--label=SaltNote $id", "service", SERVICE, "account", id),
+            stdin = value,
+            secretToRedact = value,
+            actionDescription = "Linux Secret Service write",
+        )
     }
 
     private fun dpapiFile(id: String): File {
@@ -106,12 +131,51 @@ class DesktopSecretVault : SecretVault {
         keyRef.removePrefix("vault://").trim()
 
     private fun runCmd(vararg args: String): String? = runCatching {
-        val proc = ProcessBuilder(*args).redirectErrorStream(true).start()
-        val out = proc.inputStream.bufferedReader().readText()
-        if (proc.waitFor() == 0) out else null
+        val outcome = commandExecutor(args.toList(), null)
+        if (outcome.exitCode == 0) outcome.output else null
     }.getOrNull()
+
+    private fun runCmdOrThrow(
+        args: List<String>,
+        stdin: String? = null,
+        secretToRedact: String = "",
+        allowedExitCodes: Set<Int> = setOf(0),
+        actionDescription: String,
+    ) {
+        fun sanitize(raw: String): String =
+            if (secretToRedact.isNotEmpty()) raw.replace(secretToRedact, "[REDACTED]") else raw
+
+        val outcome = try {
+            commandExecutor(args, stdin)
+        } catch (t: Throwable) {
+            val detail = sanitize(t.message.orEmpty()).trim()
+            throw IllegalStateException(
+                if (detail.isNotEmpty()) "$actionDescription failed: $detail" else "$actionDescription failed",
+            )
+        }
+        if (outcome.exitCode !in allowedExitCodes) {
+            val detail = sanitize(outcome.output).trim()
+            throw IllegalStateException(
+                if (detail.isNotEmpty()) {
+                    "$actionDescription failed (exit ${outcome.exitCode}): $detail"
+                } else {
+                    "$actionDescription failed (exit ${outcome.exitCode})"
+                },
+            )
+        }
+    }
 
     companion object {
         private const val SERVICE = "com.saltnote.byok"
+        private const val MAC_KEYCHAIN_ITEM_NOT_FOUND = 44
+
+        private fun execSystemCommand(args: List<String>, stdin: String?): CommandOutcome {
+            val proc = ProcessBuilder(args).redirectErrorStream(true).start()
+            if (stdin != null) {
+                proc.outputStream.use { it.write(stdin.toByteArray(StandardCharsets.UTF_8)) }
+            }
+            val out = proc.inputStream.bufferedReader().readText()
+            return CommandOutcome(exitCode = proc.waitFor(), output = out)
+        }
     }
 }

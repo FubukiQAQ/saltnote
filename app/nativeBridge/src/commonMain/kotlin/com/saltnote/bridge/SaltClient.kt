@@ -246,6 +246,12 @@ interface SaltNoteClient : AutoCloseable {
     fun getRouterConfig(): RouterConfigDto
     fun saveRouterConfig(config: RouterConfigDto)
     fun testProviderConnection(providerId: String): ConnectivityTestResultDto
+    fun discoverProviderModels(
+        kind: String,
+        baseUrl: String,
+        apiKeyRef: String = "",
+        apiKeyOverride: String? = null,
+    ): ModelDiscoveryResultDto
 
     fun searchNotes(query: String, limit: Int = 30): List<SearchHitDto>
     fun getRelatedNotes(pageId: String, limit: Int = 3): List<RelatedNoteSparkDto>

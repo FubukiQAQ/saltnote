@@ -23,17 +23,94 @@ import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.HexFormat
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.atomic.AtomicInteger
 
 class DesktopBridgeE2ETest {
 
     private class InMemorySecretVault : SecretVault {
         private val map = mutableMapOf<String, String>()
-        override fun getSecret(keyRef: String): String? = map[keyRef]
+        private val accesses = AtomicInteger()
+        val accessCount: Int get() = accesses.get()
+
+        fun snapshot(): Map<String, String> = map.toMap()
+
+        override fun getSecret(keyRef: String): String? {
+            accesses.incrementAndGet()
+            return map[keyRef]
+        }
+
         override fun putSecret(keyRef: String, secretValue: String) {
+            accesses.incrementAndGet()
             map[keyRef] = secretValue
         }
         override fun deleteSecret(keyRef: String) {
+            accesses.incrementAndGet()
             map.remove(keyRef)
+        }
+    }
+
+    @Test
+    fun modelDiscoveryUsesDraftCredentialsAndLeavesVaultUnchanged() {
+        val tempVault = Files.createTempDirectory("saltnote_kt_discovery_").toFile()
+        try {
+            val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+            try {
+                val requests = LinkedBlockingQueue<Triple<String, String, String?>>()
+                fun serveCatalog(path: String, body: String) {
+                    server.createContext(path) { exchange ->
+                        requests.add(Triple(
+                            exchange.requestMethod,
+                            exchange.requestURI.toString(),
+                            exchange.requestHeaders.getFirst("Authorization"),
+                        ))
+                        exchange.responseHeaders.set("Content-Type", "application/json")
+                        val bytes = body.toByteArray()
+                        exchange.sendResponseHeaders(200, bytes.size.toLong())
+                        exchange.responseBody.use { it.write(bytes) }
+                    }
+                }
+                serveCatalog(
+                    "/gateway/openai/v1/models",
+                    """{"data":[{"id":"gateway-chat","display_name":"Gateway Chat","owned_by":"gateway","capabilities":["text"]}]}""",
+                )
+                serveCatalog("/ollama/api/tags", """{"models":[{"name":"local:latest"},{"model":"fallback:latest"}]}""")
+                server.start()
+
+                val secrets = InMemorySecretVault()
+                val keyRef = "vault://openai_api_key"
+                secrets.putSecret(keyRef, "saved-key")
+                val routerFile = tempVault.resolve(".saltnote/config/router.json")
+                val baseUrl = "http://127.0.0.1:${server.address.port}"
+                openSaltNoteClient(tempVault.absolutePath, "Kotlin discovery test", secrets).use { client ->
+                    val routerBefore = routerFile.readBytes()
+                    val modifiedBefore = Files.getLastModifiedTime(routerFile.toPath())
+                    val secretsBefore = secrets.snapshot()
+                    val secretAccessesBefore = secrets.accessCount
+
+                    val openAi = client.discoverProviderModels(
+                        kind = "open_ai_compatible",
+                        baseUrl = "$baseUrl/gateway/openai/v1/",
+                        apiKeyRef = keyRef,
+                        apiKeyOverride = "kotlin-draft-key",
+                    )
+                    val gatewayModel = DiscoveredModelDto("gateway-chat", "Gateway Chat", listOf("text"), "gateway")
+                    assertEquals(ModelDiscoveryResultDto(listOf(gatewayModel)), openAi)
+                    val ollama = client.discoverProviderModels(kind = "ollama_local", baseUrl = "$baseUrl/ollama/v1")
+                    val localModels = listOf(DiscoveredModelDto("local:latest"), DiscoveredModelDto("fallback:latest"))
+                    assertEquals(ModelDiscoveryResultDto(localModels), ollama)
+                    assertEquals(Triple("GET", "/gateway/openai/v1/models", "Bearer kotlin-draft-key"), requests.poll())
+                    assertEquals(Triple("GET", "/ollama/api/tags", null), requests.poll())
+                    assertTrue(requests.isEmpty())
+                    assertArrayEquals(routerBefore, routerFile.readBytes())
+                    assertEquals(modifiedBefore, Files.getLastModifiedTime(routerFile.toPath()))
+                    assertEquals(secretsBefore, secrets.snapshot())
+                    assertEquals(secretAccessesBefore, secrets.accessCount)
+                }
+            } finally {
+                server.stop(0)
+            }
+        } finally {
+            tempVault.deleteRecursively()
         }
     }
 
@@ -156,6 +233,50 @@ class DesktopBridgeE2ETest {
         } finally {
             vault.deleteSecret(keyRef)
         }
+    }
+
+    @Test
+    fun desktopSecretVaultPropagatesMacAndLinuxWriteFailuresWithoutLeakingSecrets() {
+        val secret = "sk-never-echo-in-exception-999"
+        val macFailing = DesktopSecretVault(osNameOverride = "Mac OS X") { _, _ ->
+            DesktopSecretVault.CommandOutcome(
+                exitCode = 36,
+                output = "security: keychain locked for $secret",
+            )
+        }
+        val macError = assertThrows(IllegalStateException::class.java) {
+            macFailing.putSecret("vault://openai", secret)
+        }
+        assertFalse(macError.message.orEmpty().contains(secret))
+        assertTrue(macError.message.orEmpty().contains("[REDACTED]"))
+
+        // macOS delete treats exit 44 (errSecItemNotFound) as idempotent success.
+        val macNotFoundDelete = DesktopSecretVault(osNameOverride = "Mac OS X") { _, _ ->
+            DesktopSecretVault.CommandOutcome(exitCode = 44, output = "could not be found")
+        }
+        macNotFoundDelete.deleteSecret("vault://missing")
+
+        val linuxFailing = DesktopSecretVault(osNameOverride = "Linux") { _, stdin ->
+            assertEquals(secret, stdin)
+            DesktopSecretVault.CommandOutcome(
+                exitCode = 1,
+                output = "secret-tool: cannot unlock keyring for $secret",
+            )
+        }
+        val linuxError = assertThrows(IllegalStateException::class.java) {
+            linuxFailing.putSecret("vault://openai", secret)
+        }
+        assertFalse(linuxError.message.orEmpty().contains(secret))
+        assertTrue(linuxError.message.orEmpty().contains("[REDACTED]"))
+
+        val linuxMissingBinary = DesktopSecretVault(osNameOverride = "Linux") { _, _ ->
+            throw java.io.IOException("Cannot run program \"secret-tool\": $secret")
+        }
+        val launchError = assertThrows(IllegalStateException::class.java) {
+            linuxMissingBinary.putSecret("vault://openai", secret)
+        }
+        assertFalse(launchError.message.orEmpty().contains(secret))
+        assertTrue(launchError.message.orEmpty().contains("[REDACTED]"))
     }
 
     @Test

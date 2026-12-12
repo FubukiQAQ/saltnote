@@ -15,6 +15,10 @@ expect fun defaultVaultDirectory(): String
 expect fun defaultDeviceName(): String
 expect fun systemLanguageTag(): String
 expect fun isDesktopPlatform(): Boolean
+
+@Composable
+expect fun PlatformBackHandler(enabled: Boolean, onBack: () -> Unit)
+
 expect fun saveLastVaultDirectory(path: String)
 expect fun loadImageBitmapFromVault(vaultPath: String, relPath: String): ImageBitmap?
 expect fun readVaultAssetBytes(vaultPath: String, relPath: String): ByteArray?

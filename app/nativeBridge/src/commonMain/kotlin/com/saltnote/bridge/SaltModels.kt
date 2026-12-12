@@ -354,6 +354,20 @@ data class ConnectivityTestResultDto(
 )
 
 @Serializable
+data class DiscoveredModelDto(
+    val id: String,
+    @SerialName("display_name") val displayName: String? = null,
+    val capabilities: List<String> = emptyList(),
+    @SerialName("owned_by") val ownedBy: String? = null,
+)
+
+@Serializable
+data class ModelDiscoveryResultDto(
+    val models: List<DiscoveredModelDto> = emptyList(),
+    val truncated: Boolean = false,
+)
+
+@Serializable
 data class SearchHitDto(
     @SerialName("page_id") val pageId: String,
     val title: String,

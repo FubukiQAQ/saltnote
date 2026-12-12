@@ -230,7 +230,13 @@ private fun WorkflowConfig(state: PdfWorkflowState, labels: SaltV07BetaStrings) 
                 enabled = enabled,
             )
         }
-        WorkflowChoice(labels.provider, state.selectedProvider?.name, state.providers, { "${it.name} · ${it.model}" }, enabled) {
+        WorkflowChoice(
+            labels.provider,
+            state.selectedProvider?.let { "${it.name} · ${it.model}" },
+            state.providers,
+            { "${it.name} · ${it.model}" },
+            enabled,
+        ) {
             state.providerId = it.id
         }
         val model = state.selectedProvider?.model

@@ -146,6 +146,9 @@ actual fun systemLanguageTag(): String = Locale.getDefault().toLanguageTag()
 
 actual fun isDesktopPlatform(): Boolean = true
 
+@Composable
+actual fun PlatformBackHandler(enabled: Boolean, onBack: () -> Unit) = Unit
+
 actual fun saveLastVaultDirectory(path: String) {
     runCatching {
         vaultConfigFile().writeText(path.trim())
