@@ -5,6 +5,12 @@ on:
     branches: [ main, master ]
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag override (leave empty to derive from app/androidApp/build.gradle.kts versionName)'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -12,7 +18,7 @@ permissions:
 jobs:
   detect-versions:
     name: Detect release versions
-    if: github.ref_type == 'tag' || (!github.event.deleted && github.ref_name == github.event.repository.default_branch)
+    if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || (!github.event.deleted && github.ref_name == github.event.repository.default_branch)
     runs-on: ubuntu-latest
     outputs:
       releases: ${{ steps.versions.outputs.releases }}
@@ -24,6 +30,7 @@ jobs:
         id: versions
         env:
           BEFORE: ${{ github.event.before }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           python3 - <<'PY'
           import json
@@ -32,6 +39,7 @@ jobs:
           import subprocess
 
           version_file = "app/androidApp/build.gradle.kts"
+          semver_re = re.compile(r"[0-9]+(?:\.[0-9]+)+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?(?:\+[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?")
 
           def git(*args):
               return subprocess.check_output(["git", *args], encoding="utf-8").strip()
@@ -43,9 +51,27 @@ jobs:
               match = re.search(r'^\s*versionName\s*=\s*"([^"]+)"', contents, re.MULTILINE)
               return match[1] if match else None
 
+          def version_to_tag(version, commit):
+              if not semver_re.fullmatch(version):
+                  raise SystemExit(f"Invalid versionName {version!r} at {commit}")
+              # Keep SaltNote's existing tag spelling: 0.5.0-beta becomes v0.5-beta.
+              return "v" + re.sub(r"^(0\.[0-9]+)\.0(?=-)", r"\1", version)
+
           head = git("rev-parse", "HEAD")
           releases = {}
-          if os.environ["GITHUB_REF_TYPE"] == "tag":
+          if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
+              input_tag = os.environ.get("INPUT_TAG", "").strip()
+              if input_tag:
+                  if not re.fullmatch(r"v[0-9A-Za-z._+-]+", input_tag):
+                      raise SystemExit(f"Invalid release tag input {input_tag!r}")
+                  tag = input_tag
+              else:
+                  version = version_at(head)
+                  if not version:
+                      raise SystemExit(f"Missing versionName in {version_file} at {head}")
+                  tag = version_to_tag(version, head)
+              releases[tag] = head
+          elif os.environ["GITHUB_REF_TYPE"] == "tag":
               releases[os.environ["GITHUB_REF_NAME"]] = head
           else:
               before = os.environ["BEFORE"]
@@ -55,19 +81,29 @@ jobs:
                       git("fetch", "--no-tags", "origin", before)
                   commits = git("rev-list", "--first-parent", "--reverse", f"{before}..{head}").splitlines()
 
+              active_tag = None
               for commit in commits:
                   version = version_at(commit)
                   parents = git("rev-list", "--parents", "-n", "1", commit).split()[1:]
-                  if not version or (parents and version == version_at(parents[0])):
+                  prev_version = version_at(parents[0]) if parents else None
+                  if not version:
+                      active_tag = None
                       continue
 
-                  if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?(?:\+[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?", version):
-                      raise SystemExit(f"Invalid versionName {version!r} at {commit}")
-                  # Keep SaltNote's existing tag spelling: 0.5.0-beta becomes v0.5-beta.
-                  tag = "v" + re.sub(r"^(0\.[0-9]+)\.0(?=-)", r"\1", version)
+                  if parents and version == prev_version:
+                      # If follow-up commits in the same push keep the newly bumped version,
+                      # advance the release SHA so we build the complete state rather than an
+                      # incomplete intermediate commit.
+                      if active_tag and version_to_tag(version, commit) == active_tag and active_tag in releases:
+                          releases[active_tag] = commit
+                      continue
+
+                  tag = version_to_tag(version, commit)
+
                   if tag in releases:
                       raise SystemExit(f"Multiple version changes in this push produce {tag}")
                   releases[tag] = commit
+                  active_tag = tag
 
           matrix = [{"tag": tag, "sha": sha} for tag, sha in releases.items()]
           print(json.dumps(matrix))
@@ -117,7 +153,7 @@ jobs:
           mkdir -p dist
           tar -C app/composeApp/build/compose/binaries/main/app -czf "dist/SaltNote-$TAG-$ARTIFACT.tar.gz" .
       - name: Package macOS ZIP
-        if: matrix.platform.os == 'macos-latest'
+        if: startsWith(matrix.platform.os, 'macos-')
         run: |
           mkdir -p dist
           APP_DIR=$(find app/composeApp/build/compose/binaries/main/app -maxdepth 1 -mindepth 1 | head -n1)
@@ -182,7 +218,7 @@ jobs:
   publish-release:
     name: Publish GitHub Release (${{ matrix.release.tag }})
     needs: [ detect-versions, build-desktop, build-android ]
-    if: ${{ !cancelled() && needs.detect-versions.result == 'success' && needs.detect-versions.outputs.releases != '[]' }}
+    if: ${{ needs.detect-versions.result == 'success' && needs.build-desktop.result == 'success' && needs.build-android.result == 'success' && needs.detect-versions.outputs.releases != '[]' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -207,8 +243,9 @@ jobs:
           pattern: release-${{ matrix.release.sha }}-*
           merge-multiple: true
       - name: Generate SHA256 checksums
-        working-directory: release-assets
         run: |
+          mkdir -p release-assets
+          cd release-assets
           for suffix in windows-x64.zip linux-x64.tar.gz macos-arm64.zip android-arm64-debug.apk android-arm64-release-unsigned.apk; do
             if [[ ! -f "SaltNote-$TAG-$suffix" ]]; then
               echo "Missing release asset: SaltNote-$TAG-$suffix" >&2
