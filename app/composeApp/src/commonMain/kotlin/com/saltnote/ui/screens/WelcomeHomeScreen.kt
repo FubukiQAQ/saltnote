@@ -73,7 +73,9 @@ import com.saltnote.bridge.InboxItemViewDto
 import com.saltnote.bridge.InboxKindDto
 import com.saltnote.bridge.PageSummaryDto
 import com.saltnote.ui.components.AutoSyncStatusPill
+import com.saltnote.ui.components.DemoOnboardingCard
 import com.saltnote.ui.components.LocalSaltCompactBottomBarInset
+import com.saltnote.ui.components.TodayStudyPlanCard
 import com.saltnote.ui.components.MasteryRadarSection
 import com.saltnote.ui.components.SaltEmptyState
 import com.saltnote.ui.components.SaltEnergySurface
@@ -255,6 +257,8 @@ fun WelcomeHomeScreen(
                 }
 
                 if (useTwoColumns) {
+                    DemoOnboardingCard(state = state)
+                    TodayStudyPlanCard(state = state)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(20.dp),
@@ -293,6 +297,8 @@ fun WelcomeHomeScreen(
                         }
                     }
                 } else {
+                    DemoOnboardingCard(state = state)
+                    TodayStudyPlanCard(state = state)
                     RecentNotesDashboardSection(
                         state = state,
                         recentPages = recentPages,
@@ -388,6 +394,14 @@ fun WelcomeHomeScreen(
                         onClick = { showNewPageDialog = true },
                     )
                 }
+            }
+
+            item(key = "mobile-demo-onboarding") {
+                DemoOnboardingCard(state = state)
+            }
+
+            item(key = "mobile-today-plan") {
+                TodayStudyPlanCard(state = state)
             }
 
             item(key = "mobile-micro-review") {

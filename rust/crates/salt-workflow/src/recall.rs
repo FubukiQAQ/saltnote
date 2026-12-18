@@ -74,7 +74,7 @@ fn read_active_strokes(tx: &Transaction<'_>, attempt_id: &str) -> SaltResult<Vec
     Ok(out)
 }
 
-fn read_attempt_row(
+pub(crate) fn read_attempt_row(
     tx: &Transaction<'_>,
     attempt_id: &str,
     include_ink: bool,
@@ -928,6 +928,7 @@ impl WorkflowStore {
         request: &CommitRecallReviewRequest,
         verified_local_binding: Option<&str>,
     ) -> SaltResult<(RecallCommitReceipt, RecallRecord)> {
+        let _maintenance = vault.maintenance_read()?;
         let _guard = self.commit_lock.lock();
         let now = now_utc_ms();
 

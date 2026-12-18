@@ -404,6 +404,8 @@ private fun BacklinkItemRow(
         BacklinkObjectKind.Annotation -> Icons.AutoMirrored.Rounded.StickyNote2
         BacklinkObjectKind.InkPage -> Icons.Rounded.Brush
         BacklinkObjectKind.Recall -> Icons.Rounded.History
+        BacklinkObjectKind.ExamItem -> Icons.Rounded.History
+        BacklinkObjectKind.Mistake -> Icons.Rounded.History
     }
     val displayTitle = when (item.objectKind) {
         BacklinkObjectKind.InkPage -> labels.inkLayerItem.replace("{count}", (item.strokeCount ?: 0).toString())

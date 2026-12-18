@@ -304,6 +304,7 @@ data class SaltStrings(
     val v07BetaStrings: SaltV07BetaStrings,
     val v071BetaStrings: SaltV071BetaStrings,
     val v08BetaStrings: SaltV08BetaStrings,
+    val v10RcStrings: SaltV10RcStrings,
 ) {
     val navInbox: String get() = inboxStrings.navInbox
     val hubTitle: String get() = inboxStrings.hubTitle
@@ -5516,6 +5517,7 @@ private val ZhCnStrings = SaltStrings(
     v07BetaStrings = ZhCnV07BetaStrings,
     v071BetaStrings = ZhCnV071BetaStrings,
     v08BetaStrings = ZhCnV08BetaStrings,
+    v10RcStrings = ZhCnV10RcStrings,
     languageCode = "zh-CN",
     navNotes = "笔记",
     navReview = "复习",
@@ -5749,6 +5751,7 @@ private val ZhTwStrings = ZhCnStrings.copy(
     v07BetaStrings = ZhTwV07BetaStrings,
     v071BetaStrings = ZhTwV071BetaStrings,
     v08BetaStrings = ZhTwV08BetaStrings,
+    v10RcStrings = ZhTwV10RcStrings,
     languageCode = "zh-TW",
     navNotes = "筆記",
     navReview = "複習",
@@ -5953,6 +5956,7 @@ private val EnStrings = SaltStrings(
     v07BetaStrings = EnV07BetaStrings,
     v071BetaStrings = EnV071BetaStrings,
     v08BetaStrings = EnV08BetaStrings,
+    v10RcStrings = EnV10RcStrings,
     languageCode = "en",
     navNotes = "Notes",
     navReview = "Review",
@@ -6186,6 +6190,7 @@ private val JaStrings = EnStrings.copy(
     v07BetaStrings = JaV07BetaStrings,
     v071BetaStrings = JaV071BetaStrings,
     v08BetaStrings = JaV08BetaStrings,
+    v10RcStrings = JaV10RcStrings,
     languageCode = "ja",
     navNotes = "ノート",
     navReview = "復習",
@@ -6300,6 +6305,7 @@ private val KoStrings = EnStrings.copy(
     v07BetaStrings = KoV07BetaStrings,
     v071BetaStrings = KoV071BetaStrings,
     v08BetaStrings = KoV08BetaStrings,
+    v10RcStrings = KoV10RcStrings,
     languageCode = "ko",
     navNotes = "노트",
     navReview = "복습",

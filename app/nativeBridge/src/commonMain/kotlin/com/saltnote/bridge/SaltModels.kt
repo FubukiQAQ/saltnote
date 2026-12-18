@@ -601,12 +601,13 @@ data class EmbeddingSyncReportDto(
     @SerialName("model_id") val modelId: String,
 )
 
+@Serializable
 data class MicroSessionPlanDto(
-    val sessionId: String,
-    val budgetSeconds: Int,
-    val estimatedSeconds: Int,
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("budget_seconds") val budgetSeconds: Int,
+    @SerialName("estimated_seconds") val estimatedSeconds: Int,
     val cards: List<ReviewCardViewDto>,
-    val totalDueCount: Int,
+    @SerialName("total_due_count") val totalDueCount: Int,
 )
 
 @Serializable

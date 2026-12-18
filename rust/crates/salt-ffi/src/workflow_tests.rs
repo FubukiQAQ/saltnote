@@ -1637,3 +1637,335 @@ fn study_index_json_hides_private_sources_and_rebuilds_backlinks() {
     assert_eq!(previous.anchor_kind, None);
     assert_eq!(previous.material_title, None);
 }
+
+#[test]
+fn m1_rich_legacy_backup_restore_and_failure_isolation() {
+    use salt_types::*;
+    let temp = TestDir::new();
+    let root = temp.0.join("source");
+    let pdf = temp.0.join("lecture.pdf");
+    fixture_pdf(&pdf, None);
+    let recovery = crate::VaultRecoveryService::new();
+    let (page, deleted, asset_rel, recall_id, run_id, device, hashes, material_id, source_hash);
+    {
+        let engine = engine(&root);
+        let private = engine
+            .vault
+            .create_page(
+                "Private title",
+                PageMode::Study,
+                true,
+                vec![],
+                "Sensitive sample",
+            )
+            .unwrap();
+        page = private.page_id;
+        let material = add_asset(&engine, &page, &pdf);
+        material_id = material.material_id.clone();
+        source_hash = material.asset_hash.clone().unwrap();
+        let source = salt_crdt::PdfStudySource {
+            view: engine
+                .vault
+                .find_material_view(&material_id)
+                .unwrap()
+                .unwrap(),
+            source_hash: source_hash.clone(),
+            page_count: 5,
+            local_binding: None,
+        };
+        let geometry = PageGeometry::from_crop_box([0.0, 0.0, 600.0, 800.0], 0).unwrap();
+        engine
+            .vault
+            .commit_pdf_study(
+                &source,
+                "test_annotation",
+                Some(0),
+                Some(geometry),
+                salt_crdt::PdfStudyEdit::Annotation(ApplyPdfAnnotationRequest::Create {
+                    annotation_id: Some("ann_m1".into()),
+                    anchor: PdfAnchorInput::Page {
+                        page_index: 0,
+                        label: None,
+                    },
+                    kind: PdfAnnotationKind::StickyNote,
+                    color_argb: 0xff000000,
+                    note_text: "M1 annotation".into(),
+                }),
+            )
+            .unwrap();
+        let stroke = PdfInkStrokeInput {
+            stroke_id: "stroke_m1".into(),
+            brush_kind: "pen".into(),
+            color_argb: 0xff000000,
+            base_width: 4.0,
+            coord_version: PAGE_COORD_VERSION,
+            points: vec![
+                PdfInkPoint {
+                    x: 5.0,
+                    y: 8.0,
+                    pressure: 1.0,
+                    dt_ms: 0,
+                },
+                PdfInkPoint {
+                    x: 10.0,
+                    y: 15.0,
+                    pressure: 1.0,
+                    dt_ms: 10,
+                },
+            ],
+        };
+        engine
+            .vault
+            .commit_pdf_study(
+                &source,
+                "test_pdf_ink",
+                Some(0),
+                Some(geometry),
+                salt_crdt::PdfStudyEdit::AppendInk(vec![stroke.clone()]),
+            )
+            .unwrap();
+        let recall = engine
+            .workflows
+            .start_recall_attempt(
+                &page,
+                &material_id,
+                &source_hash,
+                true,
+                Some(5),
+                RecallScope {
+                    page_ranges: vec![PageRange {
+                        start_page: 0,
+                        end_page: 0,
+                    }],
+                    anchor_ref_ids: vec![],
+                    pending_anchors: vec![],
+                },
+                "Recall prompt".into(),
+                Some(90),
+                None,
+            )
+            .unwrap();
+        recall_id = recall.attempt_id.clone();
+        let recall = engine
+            .workflows
+            .save_recall_answer(
+                &recall_id,
+                &SaveRecallAnswerRequest {
+                    expected_revision: recall.revision,
+                    answer_text: Some("Saved local answer".into()),
+                    elapsed_ms: Some(1000),
+                    assisted: None,
+                },
+            )
+            .unwrap();
+        engine
+            .workflows
+            .append_recall_ink(
+                &recall_id,
+                &AppendRecallInkRequest {
+                    expected_revision: recall.revision,
+                    strokes: vec![stroke],
+                },
+            )
+            .unwrap();
+        // A local-link workflow contains a necessary immutable source snapshot.
+        let local = add_local(&engine, &page, &pdf);
+        let request: salt_workflow::StartPdfWorkflowRequest =
+            serde_json::from_value(json!({"material_id":local.material_id,"page_range":"2-5"}))
+                .unwrap();
+        let run = engine
+            .workflows
+            .start_run(&engine.vault, request, None)
+            .unwrap();
+        let run = engine
+            .workflows
+            .extract_run(&engine.vault, &run, &CancellationToken::new())
+            .unwrap();
+        assert_eq!(run.status, RunStatus::AwaitingPartialConfirmation);
+        run_id = run.run_id.clone();
+        assert!(run.snapshot_file_path.is_some());
+        engine
+            .vault
+            .capture_inbox_item(
+                salt_types::InboxKind::QuickText,
+                Some("Inbox text".into()),
+                None,
+                None,
+                None,
+                0,
+                true,
+            )
+            .unwrap();
+        deleted = engine
+            .vault
+            .create_page("Deleted page", PageMode::Study, false, vec![], "")
+            .unwrap()
+            .page_id;
+        let (_, rel) = content_addressed_asset_rel_path(b"unique deleted asset", "png");
+        asset_rel = rel;
+        engine
+            .vault
+            .store_asset_bytes(&asset_rel, b"unique deleted asset")
+            .unwrap();
+        engine
+            .vault
+            .update_page_body(&deleted, &format!("![image]({asset_rel})"))
+            .unwrap();
+        engine.vault.delete_page(&deleted).unwrap();
+        let mut config = engine.vault.load_router_config().unwrap();
+        config.providers[0].api_key_ref = "vault://m1-secret".into();
+        engine.vault.save_router_config(&config).unwrap();
+        engine
+            .vault
+            .save_webdav_config(&WebDavConfig {
+                enabled: true,
+                password_key_ref: "vault://webdav-m1-secret".into(),
+                endpoint: "https://example.test".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        engine.vault.flush_all_dirty_deltas().unwrap();
+        device = engine.vault.device_state().device_id;
+        hashes = engine.vault.compute_vault_logical_hashes().unwrap();
+    }
+    fs::remove_file(root.join(".saltnote/vault_format.json")).unwrap();
+    fn inventory(root: &Path) -> Vec<(PathBuf, String)> {
+        fn walk(dir: &Path, out: &mut Vec<(PathBuf, String)>) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, out);
+                } else {
+                    out.push((
+                        path.clone(),
+                        salt_types::sha256_hex(&fs::read(path).unwrap()),
+                    ));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(root, &mut out);
+        out.sort();
+        out
+    }
+    let before = inventory(&root);
+    let inspected: VaultInspectionReport = serde_json::from_str(
+        &recovery
+            .inspect_vault_json(root.to_string_lossy().into())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(inspected.format_state, VaultFormatState::LegacyV08);
+    assert_eq!(inspected.page_count, 2);
+    assert_eq!(inspected.workflow_draft_count, 1);
+    assert_eq!(inspected.recall_draft_count, 1);
+    assert_eq!(inventory(&root), before);
+    let checkpoint = temp.0.join("checkpoint");
+    let info: UpgradeCheckpointInfo = serde_json::from_str(
+        &recovery
+            .create_upgrade_checkpoint_json(
+                root.to_string_lossy().into(),
+                checkpoint.to_string_lossy().into(),
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(info.verified_readonly);
+    let engine = engine(&root);
+    let archive = temp.0.join("sample.saltbackup");
+    let result: BackupResult = serde_json::from_str(
+        &engine
+            .create_backup_json(
+                archive.to_string_lossy().into(),
+                "{}".into(),
+                Some("m1 password".into()),
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(result.status, BackupVerificationStatus::Verified);
+    assert!(result.manifest.contains_private);
+    assert_eq!(result.manifest.deleted_page_count, 1);
+    assert_eq!(result.manifest.draft_count, 2);
+    assert_eq!(result.manifest.root_state_hash, hashes.0);
+    let staged: RestoreStageResult = serde_json::from_str(
+        &recovery
+            .stage_restore_json(
+                archive.to_string_lossy().into(),
+                Some("m1 password".into()),
+                temp.0.to_string_lossy().into(),
+                "Restored".into(),
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(staged.cold_reopen_verified);
+    assert_ne!(staged.new_device_id, device);
+    let final_dir = temp.0.join("activated");
+    assert!(recovery
+        .activate_restore_json(
+            staged.restore_id.clone(),
+            root.join("nested").to_string_lossy().into()
+        )
+        .is_err());
+    recovery
+        .activate_restore_json(staged.restore_id, final_dir.to_string_lossy().into())
+        .unwrap();
+    let vault = VaultStore::open(&final_dir, None).unwrap();
+    let workflows = salt_workflow::WorkflowStore::open(&vault).unwrap();
+    assert_eq!(vault.compute_vault_logical_hashes().unwrap(), hashes);
+    assert!(vault.get_page_meta(&deleted).unwrap().is_deleted);
+    assert_eq!(
+        fs::read(vault.asset_abs_path_checked(&asset_rel).unwrap()).unwrap(),
+        b"unique deleted asset"
+    );
+    assert!(vault
+        .load_router_config()
+        .unwrap()
+        .providers
+        .iter()
+        .all(|p| p.api_key_ref.is_empty()));
+    assert!(!vault.load_webdav_config().unwrap().enabled);
+    assert!(!vault.load_sync_prefs().auto_sync_on_edit);
+    let overlay = vault
+        .get_pdf_page_overlay(&page, &material_id, &source_hash, 0)
+        .unwrap();
+    assert_eq!(overlay.annotations.len(), 1);
+    let recalled = workflows
+        .load_recall_attempt(&vault, &recall_id, true)
+        .unwrap();
+    assert_eq!(recalled.answer_text, "Saved local answer");
+    assert_eq!(recalled.strokes.len(), 1);
+    let run = workflows.get_run(&run_id).unwrap();
+    assert!(Path::new(run.snapshot_file_path.as_ref().unwrap()).starts_with(&final_dir));
+    assert!(Path::new(run.snapshot_file_path.as_ref().unwrap()).is_file());
+    let original = engine.vault.compute_vault_logical_hashes().unwrap();
+    assert!(recovery
+        .verify_backup_json(archive.to_string_lossy().into(), Some("wrong".into()))
+        .is_err());
+    let truncated = temp.0.join("truncated.saltbackup");
+    let bytes = fs::read(&archive).unwrap();
+    fs::write(&truncated, &bytes[..bytes.len() - 1]).unwrap();
+    assert!(recovery
+        .stage_restore_json(
+            truncated.to_string_lossy().into(),
+            Some("m1 password".into()),
+            temp.0.to_string_lossy().into(),
+            "bad".into()
+        )
+        .is_err());
+    assert!(recovery
+        .stage_restore_json(
+            archive.to_string_lossy().into(),
+            Some("m1 password".into()),
+            root.to_string_lossy().into(),
+            "bad".into()
+        )
+        .is_err());
+    assert_eq!(
+        engine.vault.compute_vault_logical_hashes().unwrap(),
+        original
+    );
+    assert_eq!(fs::read(&archive).unwrap(), bytes);
+}

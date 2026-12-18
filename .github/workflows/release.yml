@@ -11,6 +11,15 @@ on:
         description: 'Release tag override (leave empty to derive from app/androidApp/build.gradle.kts versionName)'
         required: false
         type: string
+      target_sha:
+        description: 'Optional commit SHA to bind the release to (defaults to HEAD)'
+        required: false
+        type: string
+      dry_run:
+        description: 'Preview release matrix, notes, and artifacts without publishing to GitHub Releases'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -31,6 +40,7 @@ jobs:
         env:
           BEFORE: ${{ github.event.before }}
           INPUT_TAG: ${{ inputs.tag }}
+          INPUT_TARGET_SHA: ${{ inputs.target_sha }}
         run: |
           python3 - <<'PY'
           import json
@@ -60,17 +70,19 @@ jobs:
           head = git("rev-parse", "HEAD")
           releases = {}
           if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
+              input_sha = os.environ.get("INPUT_TARGET_SHA", "").strip()
+              target = git("rev-parse", f"{input_sha}^{{commit}}") if input_sha else head
               input_tag = os.environ.get("INPUT_TAG", "").strip()
               if input_tag:
                   if not re.fullmatch(r"v[0-9A-Za-z._+-]+", input_tag):
                       raise SystemExit(f"Invalid release tag input {input_tag!r}")
                   tag = input_tag
               else:
-                  version = version_at(head)
+                  version = version_at(target)
                   if not version:
-                      raise SystemExit(f"Missing versionName in {version_file} at {head}")
-                  tag = version_to_tag(version, head)
-              releases[tag] = head
+                      raise SystemExit(f"Missing versionName in {version_file} at {target}")
+                  tag = version_to_tag(version, target)
+              releases[tag] = target
           elif os.environ["GITHUB_REF_TYPE"] == "tag":
               releases[os.environ["GITHUB_REF_NAME"]] = head
           else:
@@ -196,18 +208,38 @@ jobs:
       - name: Build Android ARM64 .so & APKs
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
-        run: ./gradlew :app:nativeBridge:buildRustAndroidArm64 :app:androidApp:assembleDebug :app:androidApp:assembleRelease --console=plain
-      - name: Enforce Release APK Size <= 35MB & Stage APKs
+          SALTNOTE_KEYSTORE_BASE64: ${{ secrets.SALTNOTE_KEYSTORE_BASE64 }}
+          SALTNOTE_KEYSTORE_PASSWORD: ${{ secrets.SALTNOTE_KEYSTORE_PASSWORD }}
+          SALTNOTE_KEY_ALIAS: ${{ secrets.SALTNOTE_KEY_ALIAS }}
+          SALTNOTE_KEY_PASSWORD: ${{ secrets.SALTNOTE_KEY_PASSWORD }}
         run: |
-          REL_APK="app/androidApp/build/outputs/apk/release/androidApp-release-unsigned.apk"
+          if [[ -n "${SALTNOTE_KEYSTORE_BASE64:-}" ]]; then
+            KEYSTORE_TMP="$(mktemp /tmp/saltnote-keystore-XXXXXX.jks)"
+            trap 'rm -f "$KEYSTORE_TMP"' EXIT
+            printf '%s' "$SALTNOTE_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_TMP"
+            export SALTNOTE_KEYSTORE_PATH="$KEYSTORE_TMP"
+          fi
+          ./gradlew :app:nativeBridge:buildRustAndroidArm64 :app:androidApp:assembleDebug :app:androidApp:assembleRelease --console=plain
+      - name: Enforce Release APK Size <= 35 MiB (36,700,160 bytes), Verify Signature & Stage APKs
+        run: |
+          SIGNED_APK="app/androidApp/build/outputs/apk/release/androidApp-release.apk"
+          UNSIGNED_APK="app/androidApp/build/outputs/apk/release/androidApp-release-unsigned.apk"
           DBG_APK="app/androidApp/build/outputs/apk/debug/androidApp-debug.apk"
-          SIZE_BYTES=$(stat -c%s "$REL_APK")
-          SIZE_MB=$(du -m "$REL_APK" | cut -f1)
-          echo "Built Release APK size: ${SIZE_MB} MB (${SIZE_BYTES} bytes)"
-          test "$SIZE_MB" -le 35
           mkdir -p dist
           cp "$DBG_APK" "dist/SaltNote-$TAG-android-arm64-debug.apk"
-          cp "$REL_APK" "dist/SaltNote-$TAG-android-arm64-release-unsigned.apk"
+          if [[ -f "$SIGNED_APK" ]]; then
+            REL_APK="$SIGNED_APK"
+            OUT_NAME="SaltNote-$TAG-android-arm64-release.apk"
+            APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n1)"
+            "$APKSIGNER" verify --verbose --print-certs "$REL_APK"
+          else
+            REL_APK="$UNSIGNED_APK"
+            OUT_NAME="SaltNote-$TAG-android-arm64-release-unsigned.apk"
+          fi
+          SIZE_BYTES=$(stat -c%s "$REL_APK")
+          echo "Built Release APK size: ${SIZE_BYTES} bytes (limit: 36700160 bytes)"
+          test "$SIZE_BYTES" -le 36700160
+          cp "$REL_APK" "dist/$OUT_NAME"
       - uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.release.sha }}-android-arm64
@@ -246,18 +278,23 @@ jobs:
         run: |
           mkdir -p release-assets
           cd release-assets
-          for suffix in windows-x64.zip linux-x64.tar.gz macos-arm64.zip android-arm64-debug.apk android-arm64-release-unsigned.apk; do
+          for suffix in windows-x64.zip linux-x64.tar.gz macos-arm64.zip android-arm64-debug.apk; do
             if [[ ! -f "SaltNote-$TAG-$suffix" ]]; then
               echo "Missing release asset: SaltNote-$TAG-$suffix" >&2
               exit 1
             fi
           done
+          if [[ ! -f "SaltNote-$TAG-android-arm64-release.apk" && ! -f "SaltNote-$TAG-android-arm64-release-unsigned.apk" ]]; then
+            echo "Missing Android release APK asset for $TAG" >&2
+            exit 1
+          fi
           ls -lh
           sha256sum SaltNote-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           TAG_REFS="$(git ls-remote --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}")"
           TAG_SHA="$(awk '$2 ~ /\^\{\}$/ { peeled = $1 } !sha { sha = $1 } END { print peeled ? peeled : sha }' <<< "$TAG_REFS")"
@@ -267,12 +304,17 @@ jobs:
           fi
 
           TITLE="SaltNote ($TAG)"
+          PRERELEASE_FLAG=""
           case "$TAG" in
-            *-beta|*-beta.*) TITLE="SaltNote Beta ($TAG)" ;;
+            *-alpha|*-alpha.*) TITLE="SaltNote Alpha ($TAG)"; PRERELEASE_FLAG="--prerelease" ;;
+            *-beta|*-beta.*) TITLE="SaltNote Beta ($TAG)"; PRERELEASE_FLAG="--prerelease" ;;
+            *-rc|*-rc.*) TITLE="SaltNote Release Candidate ($TAG)"; PRERELEASE_FLAG="--prerelease" ;;
           esac
 
           NOTES_FILE="$(mktemp)"
-          if [[ "$TAG" == v0.5-beta ]]; then
+          if [[ -f "docs/RELEASE_NOTES_$TAG.md" ]]; then
+            cat "docs/RELEASE_NOTES_$TAG.md" > "$NOTES_FILE"
+          elif [[ "$TAG" == v0.5-beta ]]; then
             cat > "$NOTES_FILE" <<'EOF'
           SaltNote 是一款采用 Apache-2.0 协议开源的本地优先手账与学习笔记应用，支持自带 API 密钥（BYOK）的多模态 AI，无需中心后端。
 
@@ -304,9 +346,23 @@ jobs:
           - **macOS（Apple Silicon）**解压 `*-macos-arm64.zip`，打开 `SaltNote.app`。
           - 使用 `SHA256SUMS.txt` 校验以上安装包和压缩包的 SHA-256。
           EOF
+          if [[ "${DRY_RUN:-false}" == "true" ]]; then
+            echo "[DRY RUN] Would publish $TAG ($TITLE) targeting $TARGET_SHA (prerelease=${PRERELEASE_FLAG:-no})"
+            cat "$NOTES_FILE"
+            exit 0
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
+            EXISTING_SUMS="$(mktemp)"
+            if gh release download "$TAG" --pattern "SHA256SUMS.txt" --output "$EXISTING_SUMS" >/dev/null 2>&1; then
+              if ! diff -u "$EXISTING_SUMS" release-assets/SHA256SUMS.txt; then
+                echo "Refusing to silently overwrite published release $TAG with different checksums" >&2
+                exit 1
+              fi
+              echo "Idempotent re-run: checksums match existing release $TAG."
+              exit 0
+            fi
             gh release upload "$TAG" release-assets/* --clobber
-            gh release edit "$TAG" --title "$TITLE" --notes-file "$NOTES_FILE" --prerelease
+            gh release edit "$TAG" --title "$TITLE" --notes-file "$NOTES_FILE" $PRERELEASE_FLAG
           else
-            gh release create "$TAG" release-assets/* --title "$TITLE" --notes-file "$NOTES_FILE" --prerelease --target "$TARGET_SHA"
+            gh release create "$TAG" release-assets/* --title "$TITLE" --notes-file "$NOTES_FILE" $PRERELEASE_FLAG --target "$TARGET_SHA"
           fi

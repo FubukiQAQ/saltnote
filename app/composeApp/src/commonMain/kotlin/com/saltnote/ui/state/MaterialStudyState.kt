@@ -76,6 +76,7 @@ internal sealed interface MaterialStudyWorkspace {
     data class Reader(val state: PdfReaderState) : MaterialStudyWorkspace
     data class Atlas(val state: AtlasState, val returnToReader: StudyReturnTarget?) : MaterialStudyWorkspace
     data class Recall(val state: RecallState, val returnToReader: StudyReturnTarget?) : MaterialStudyWorkspace
+    data class Exam(val state: ExamState, val returnToReader: StudyReturnTarget?) : MaterialStudyWorkspace
 }
 
 class MaterialStudyState internal constructor(
@@ -93,6 +94,7 @@ class MaterialStudyState internal constructor(
     val reader: PdfReaderState? get() = (workspace as? MaterialStudyWorkspace.Reader)?.state
     val atlas: AtlasState? get() = (workspace as? MaterialStudyWorkspace.Atlas)?.state
     val recall: RecallState? get() = (workspace as? MaterialStudyWorkspace.Recall)?.state
+    val exam: ExamState? get() = (workspace as? MaterialStudyWorkspace.Exam)?.state
     internal var standaloneBacklinks by mutableStateOf<StandaloneMaterialBacklinks?>(null)
         private set
     var pendingReaderReturn by mutableStateOf<StudyReturnTarget?>(null)
@@ -228,6 +230,33 @@ class MaterialStudyState internal constructor(
         )
     }
 
+    internal fun openExam(
+        destinationPageId: String,
+        initialMode: com.saltnote.bridge.ExamModeDto = com.saltnote.bridge.ExamModeDto.QuickQuiz,
+        goalIds: List<String> = emptyList(),
+        taskInstanceId: String? = null,
+        initialScopes: List<com.saltnote.bridge.StudyGoalScopeDto> = emptyList(),
+        returnToReader: StudyReturnTarget? = null,
+        onCommitted: (com.saltnote.bridge.ExamCommitResultDto) -> Unit = {},
+        onNotify: (String) -> Unit = {},
+    ): ExamState? {
+        val source = client ?: return null
+        closeStandaloneBacklinks()
+        close(clearReaderReturn = false)
+        val state = ExamState(
+            client = source,
+            destinationPageId = destinationPageId,
+            initialMode = initialMode,
+            goalIds = goalIds,
+            taskInstanceId = taskInstanceId,
+            initialScopes = initialScopes,
+            onCommitted = onCommitted,
+            onNotify = onNotify,
+        )
+        workspace = MaterialStudyWorkspace.Exam(state = state, returnToReader = returnToReader)
+        return state
+    }
+
     internal fun close(clearReaderReturn: Boolean = true): Job? {
         if (clearReaderReturn) pendingReaderReturn = null
         val activeWorkspace = workspace ?: return closing
@@ -242,6 +271,11 @@ class MaterialStudyState internal constructor(
             }
             is MaterialStudyWorkspace.Recall -> {
                 closing = activeWorkspace.state.stop(cleanupScope)
+            }
+            is MaterialStudyWorkspace.Exam -> {
+                closing = cleanupScope.launch(NonCancellable) {
+                    activeWorkspace.state.flushAndClose()
+                }
             }
         }
         return closing

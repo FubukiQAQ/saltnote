@@ -19,13 +19,14 @@ use std::{
 pub const DEFAULT_CACHE_BYTES: u64 = 64 * 1024 * 1024;
 
 pub struct WorkflowStore {
-    conn: Mutex<Connection>,
+    pub(crate) conn: Mutex<Connection>,
+    vault_paths: salt_crdt::VaultPaths,
     snapshot_dir: PathBuf,
     pub(crate) reader_files: ReaderFiles,
     pub(crate) commit_lock: Mutex<()>,
 }
 
-const RUN_COLUMNS: &str = "run_id, material_id, page_id, source_hash, source_is_private,
+pub(crate) const RUN_COLUMNS: &str = "run_id, material_id, page_id, source_hash, source_is_private,
     template_id, template_revision, definition_snapshot_json, input_fingerprint, status,
     current_step, step_states_json, draft_revision, draft_bundle_json, extracted_pages_json,
     warning_pages_json, commit_receipt_json, error_code, error_message, snapshot_file_path,
@@ -33,15 +34,21 @@ const RUN_COLUMNS: &str = "run_id, material_id, page_id, source_hash, source_is_
 
 impl WorkflowStore {
     pub fn open(vault: &VaultStore) -> SaltResult<Self> {
+        let _maintenance = vault.maintenance_read()?;
         let local = vault.paths().local_dir();
         let snapshot_dir = local.join("workflow_snapshots");
         fs::create_dir_all(&snapshot_dir).map_err(io_error)?;
-        let conn = Connection::open(local.join("workflow.sqlite")).map_err(db_error)?;
+        let mut conn = Connection::open(local.join("workflow.sqlite")).map_err(db_error)?;
         conn.busy_timeout(Duration::from_secs(5))
             .map_err(db_error)?;
-        conn.execute_batch("
-            PRAGMA journal_mode = WAL;
-            PRAGMA foreign_keys = ON;
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;").map_err(db_error)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS schema_meta (version INTEGER NOT NULL);").map_err(db_error)?;
+        let version: Option<u32> = tx.query_row("SELECT version FROM schema_meta", [], |r| r.get(0)).optional().map_err(db_error)?;
+        if version.is_some_and(|v| v > salt_types::WORKFLOW_DB_SCHEMA_VERSION) {
+            return Err(SaltError::UnsupportedFormat("Future workflow schema".into()));
+        }
+        tx.execute_batch("
             CREATE TABLE IF NOT EXISTS pdf_page_cache (
                 pdf_sha256 TEXT NOT NULL,
                 extractor_version INTEGER NOT NULL,
@@ -96,16 +103,32 @@ impl WorkflowStore {
             );
             CREATE INDEX IF NOT EXISTS workflow_runs_material ON workflow_runs(material_id, created_at_utc);
         ").map_err(db_error)?;
-        conn.execute_batch(crate::recall::RECALL_SCHEMA_SQL)
-            .map_err(db_error)?;
+        tx.execute_batch(crate::recall::RECALL_SCHEMA_SQL).map_err(db_error)?;
+        tx.execute_batch(crate::exam::EXAM_SCHEMA_SQL).map_err(db_error)?;
+        tx.execute("DELETE FROM schema_meta", []).map_err(db_error)?;
+        tx.execute("INSERT INTO schema_meta VALUES (?1)", [salt_types::WORKFLOW_DB_SCHEMA_VERSION]).map_err(db_error)?;
+        // A restored vault can be activated by renaming its directory.
+        let ids: Vec<String> = {
+            let mut stmt = tx.prepare("SELECT run_id FROM workflow_runs WHERE snapshot_file_path IS NOT NULL").map_err(db_error)?;
+            let ids = stmt.query_map([], |r| r.get(0)).map_err(db_error)?.collect::<Result<_, _>>().map_err(db_error)?;
+            ids
+        };
+        for id in ids {
+            salt_types::validate_study_id(&id)?;
+            let path = snapshot_dir.join(format!("{id}.pdf"));
+            tx.execute("UPDATE workflow_runs SET snapshot_file_path=?1 WHERE run_id=?2", params![path.to_string_lossy(), id]).map_err(db_error)?;
+        }
+        tx.commit().map_err(db_error)?;
         let store = Self {
             conn: Mutex::new(conn),
+            vault_paths: vault.paths().clone(),
             snapshot_dir,
             reader_files: ReaderFiles::open(&local)?,
             commit_lock: Mutex::new(()),
         };
         store.recover(vault)?;
         store.recover_recalls(vault)?;
+        store.recover_exams(vault)?;
         store.cleanup_material_cache(None, None)?;
         Ok(store)
     }
@@ -142,10 +165,11 @@ impl WorkflowStore {
         self.transaction(operation)
     }
 
-    fn transaction<T>(
+    pub(crate) fn transaction<T>(
         &self,
         operation: impl FnOnce(&Transaction<'_>) -> SaltResult<T>,
     ) -> SaltResult<T> {
+        let _maintenance = salt_crdt::recovery::lock_maintenance_file(&self.vault_paths, false)?;
         let mut conn = self.conn.lock();
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -400,6 +424,7 @@ impl WorkflowStore {
     }
 
     pub fn delete_template(&self, id: &str) -> SaltResult<()> {
+        let _maintenance = salt_crdt::recovery::lock_maintenance_file(&self.vault_paths, false)?;
         if id.starts_with("builtin.") {
             return Err(SaltError::InvalidInput(
                 "Built-in templates cannot be deleted".into(),
@@ -434,6 +459,7 @@ impl WorkflowStore {
         source_hash: &str,
         prefs: &ReaderPrefs,
     ) -> SaltResult<()> {
+        let _maintenance = salt_crdt::recovery::lock_maintenance_file(&self.vault_paths, false)?;
         self.conn
             .lock()
             .execute(
@@ -550,6 +576,7 @@ impl WorkflowStore {
         material_id: Option<&str>,
         max_cache_bytes: Option<u64>,
     ) -> SaltResult<CacheCleanup> {
+        let _maintenance = salt_crdt::recovery::lock_maintenance_file(&self.vault_paths, false)?;
         let (removed_pages, remaining_bytes) = self.trim_page_cache(material_id, max_cache_bytes)?;
 
         // Serialize the live-set check with run insertion so GC cannot remove a
@@ -593,7 +620,7 @@ fn associate_material(tx: &Transaction<'_>, material: &str, hash: &str) -> SaltR
     Ok(())
 }
 
-fn read_run(conn: &Connection, id: &str) -> SaltResult<WorkflowRun> {
+pub(crate) fn read_run(conn: &Connection, id: &str) -> SaltResult<WorkflowRun> {
     conn.query_row(
         &format!("SELECT {RUN_COLUMNS} FROM workflow_runs WHERE run_id=?1"),
         [id],
@@ -604,7 +631,7 @@ fn read_run(conn: &Connection, id: &str) -> SaltResult<WorkflowRun> {
     .ok_or_else(|| SaltError::InvalidInput(format!("Workflow run {id} not found")))
 }
 
-fn decode_run(row: &Row<'_>) -> rusqlite::Result<WorkflowRun> {
+pub(crate) fn decode_run(row: &Row<'_>) -> rusqlite::Result<WorkflowRun> {
     Ok(WorkflowRun {
         run_id: row.get(0)?,
         material_id: row.get(1)?,
@@ -632,7 +659,7 @@ fn decode_run(row: &Row<'_>) -> rusqlite::Result<WorkflowRun> {
     })
 }
 
-fn write_run(tx: &Transaction<'_>, run: &WorkflowRun) -> SaltResult<()> {
+pub(crate) fn write_run(tx: &Transaction<'_>, run: &WorkflowRun) -> SaltResult<()> {
     tx.execute("UPDATE workflow_runs SET source_hash=?2, input_fingerprint=?3, status=?4,
         current_step=?5, step_states_json=?6, draft_revision=?7, draft_bundle_json=?8,
         extracted_pages_json=?9, warning_pages_json=?10, commit_receipt_json=?11,
@@ -670,7 +697,7 @@ pub(crate) fn io_error(error: std::io::Error) -> SaltError {
 pub(crate) fn db_error(error: rusqlite::Error) -> SaltError {
     SaltError::Database(error.to_string())
 }
-fn encode<T: Serialize>(value: &T) -> SaltResult<String> {
+pub(crate) fn encode<T: Serialize>(value: &T) -> SaltResult<String> {
     serde_json::to_string(value).map_err(|error| SaltError::Database(error.to_string()))
 }
 fn tag<T: Serialize>(value: &T) -> SaltResult<String> {
@@ -679,7 +706,7 @@ fn tag<T: Serialize>(value: &T) -> SaltResult<String> {
 fn conversion_error(index: usize, error: serde_json::Error) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(index, rusqlite::types::Type::Text, Box::new(error))
 }
-fn decode<T: DeserializeOwned>(row: &Row<'_>, index: usize) -> rusqlite::Result<T> {
+pub(crate) fn decode<T: DeserializeOwned>(row: &Row<'_>, index: usize) -> rusqlite::Result<T> {
     serde_json::from_str(row.get_ref(index)?.as_str()?)
         .map_err(|error| conversion_error(index, error))
 }

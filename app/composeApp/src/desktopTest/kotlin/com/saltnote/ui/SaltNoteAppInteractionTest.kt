@@ -45,10 +45,12 @@ class SaltNoteAppInteractionTest {
         val settingsLabels = strings.v071BetaStrings
         for (isCompact in listOf(false, true)) {
             withWorkflowVault { vault ->
+                var expectedAutoPair = false
                 vault.withState {
                     val state = this
                     val client = state.client
                     val initialPrefs = client.getUiPrefs()
+                    expectedAutoPair = !initialPrefs.editorAutoPairDelimiters
                     val provider = client.getRouterConfig().providers.first()
                     val draftUrl = "https://example.invalid/v1"
                     runDesktopComposeUiTest(
@@ -76,7 +78,9 @@ class SaltNoteAppInteractionTest {
                         selectCategory(labels.settingsCategoryIntelligence)
                         onNodeWithText(settingsLabels.embeddingAndIndexSectionTitle).assertIsDisplayed()
                         selectCategory(labels.settingsCategoryAbout)
-                        onNodeWithText("v0.8-beta (0.8.0-beta)").assertIsDisplayed()
+                        onNodeWithText(
+                            "${com.saltnote.ui.screens.SALTNOTE_VERSION_LABEL} (${com.saltnote.ui.screens.SALTNOTE_VERSION_NAME})",
+                        ).assertIsDisplayed()
                         selectCategory(labels.settingsCategoryGeneral)
                         onNodeWithText(strings.darkThemeTitle).assertIsDisplayed()
                         selectCategory(labels.settingsCategoryAi)
@@ -110,7 +114,9 @@ class SaltNoteAppInteractionTest {
                         onNodeWithText(settingsLabels.aiUnsavedBanner).assertDoesNotExist()
                         onNode(hasSetTextAction() and hasText(draftUrl)).assertDoesNotExist()
                     }
-                    assertEquals(!initialPrefs.editorAutoPairDelimiters, vault.open().getUiPrefs().editorAutoPairDelimiters)
+                }
+                vault.open().use { reopened ->
+                    assertEquals(expectedAutoPair, reopened.getUiPrefs().editorAutoPairDelimiters)
                 }
             }
         }
@@ -198,7 +204,7 @@ class SaltNoteAppInteractionTest {
             }
         }
 
-        val captured = vault.open().listInboxItems().single()
+        val captured = vault.open().use { it.listInboxItems().single() }
         assertEquals(text, captured.textNote)
         assertEquals(InboxKindDto.QuickText, captured.kind)
         assertTrue(captured.isPrivate)

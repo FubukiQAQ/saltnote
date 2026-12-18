@@ -51,7 +51,17 @@ import com.saltnote.bridge.SearchHitDto
 import com.saltnote.bridge.StrokeSample
 import com.saltnote.bridge.SyncReportDto
 import com.saltnote.bridge.WebDavConfigDto
+import com.saltnote.bridge.StudyGoalDto
+import com.saltnote.bridge.StudyGoalScopeDto
+import com.saltnote.bridge.StudyGoalStatusDto
+import com.saltnote.bridge.ExamModeDto
+import com.saltnote.bridge.ExamAttemptDto
+import com.saltnote.bridge.ExamPhaseDto
+import com.saltnote.bridge.PlanEventKindDto
+import com.saltnote.bridge.PlannedTaskDto
+import com.saltnote.bridge.PlannedTaskKindDto
 import com.saltnote.bridge.openSaltNoteClient
+import com.saltnote.bridge.openVaultRecoveryClient
 import kotlin.jvm.JvmName
 import kotlin.math.roundToInt
 import com.saltnote.ui.components.LanPairingCodec
@@ -266,6 +276,57 @@ class SaltAppState(
         private set
     val pdfWorkflowState = PdfWorkflowState(initialClient, ::refreshAfterWorkflowCommit)
     val settingsState = SettingsState(initialClient)
+    val studyPlanState = StudyPlanState(
+        scope = scope,
+        clientProvider = { client },
+        onNotify = ::showToast,
+        onVaultMutated = {
+            scheduleAutoSync(isCapture = false)
+            refreshUnfinishedExamAttempts()
+        },
+    )
+    val mistakeState = MistakeState(
+        scope = scope,
+        clientProvider = { client },
+        onNotify = ::showToast,
+        onVaultMutated = {
+            studyPlanState.refresh()
+            scheduleAutoSync(isCapture = false)
+        },
+    )
+    val maintenanceState = VaultMaintenanceState(
+        scope = scope,
+        clientProvider = { client },
+        deviceName = deviceName,
+        flushBeforeMaintenance = { flushPendingDocumentEdits() },
+        onSwitchToRestoredVault = { restoredPath -> requestSwitchVaultDirectory(restoredPath) },
+        onNotify = ::showToast,
+        onVaultMutated = {
+            refreshAll()
+            studyPlanState.refresh()
+            mistakeState.refresh()
+            scheduleAutoSync(isCapture = false)
+        },
+    )
+    var unfinishedExamAttempts by mutableStateOf<List<ExamAttemptDto>>(emptyList())
+        private set
+    var activePlannerReviewTaskInstanceId by mutableStateOf<String?>(null)
+        private set
+    var showDemoOnboardingBanner by mutableStateOf(true)
+    var showGoalEditorDialog by mutableStateOf(false)
+    var editingGoalDraft by mutableStateOf<StudyGoalDto?>(null)
+    var showWeekPlanDialog by mutableStateOf(false)
+    var showMistakesDialog by mutableStateOf(false)
+    var showTrashDialog by mutableStateOf(false)
+    var showVersionHistoryDialog by mutableStateOf(false)
+    var showFullBackupDialog by mutableStateOf(false)
+    var showRecoveryWizardDialog by mutableStateOf(false)
+    var showVaultCheckDialog by mutableStateOf(false)
+    var showDiagnosticsDialog by mutableStateOf(false)
+    val isClosedBookExamActive: Boolean
+        get() = materialStudyState.exam?.isClosedBookActive == true
+    val hasDemoVaultContent: Boolean
+        get() = pages.any { page -> page.meta.tags.any { it.equals(DEMO_VAULT_TAG, ignoreCase = true) } }
     private var switchingVault = false
     var pendingVaultSwitchPath by mutableStateOf<String?>(null)
         private set
@@ -557,6 +618,9 @@ class SaltAppState(
         materialStudyState.resume()
         refreshInboxOnly()
         refreshPairedPeersOnly()
+        studyPlanState.refresh()
+        mistakeState.refresh()
+        refreshUnfinishedExamAttempts()
         if (localDirtyEpoch > lastSyncedEpoch) {
             scheduleAutoSync(isCapture = true, forceNow = true)
         }
@@ -825,6 +889,10 @@ class SaltAppState(
             if ((prefs as LocalSyncPrefsDto).lanAutoStart && networkState.isWifiOrEthernet && lanNodeInfo == null) {
                 toggleLanP2p(true, silent = true)
             }
+            studyPlanState.refresh()
+            mistakeState.refresh()
+            maintenanceState.refreshTrash()
+            refreshUnfinishedExamAttempts()
         }
     }
 
@@ -1007,9 +1075,20 @@ class SaltAppState(
             autoSyncJob?.cancel()
             runCatching {
                 withContext(Dispatchers.IO) {
+                    val inspection = openVaultRecoveryClient().use { recovery ->
+                        recovery.inspectVault(newVaultPath)
+                    }
+                    if (inspection.blockingErrors.isNotEmpty()) {
+                        error(
+                            "${strings.v10RcStrings.recovery.candidateVaultBlockedError} " +
+                                "(${inspection.blockingErrors.joinToString(", ")})",
+                        )
+                    }
                     source.stopLanP2p()
                     source.flushDeltas()
-                    openSaltNoteClient(newVaultPath, deviceName, source.secretVault)
+                    val opened = openSaltNoteClient(newVaultPath, deviceName, source.secretVault)
+                    runCatching { source.close() }
+                    opened
                 }
             }.onSuccess { newClient ->
                 setLanMulticastLock(false)
@@ -1034,6 +1113,11 @@ class SaltAppState(
                 settingsState.bindClient(newClient)
                 pdfWorkflowState.bindClient(newClient)
                 materialStudyState.bindClient(newClient)
+                studyPlanState.rebindClient { client }
+                mistakeState.rebindClient { client }
+                maintenanceState.rebindClient { client }
+                unfinishedExamAttempts = emptyList()
+                activePlannerReviewTaskInstanceId = null
                 activeCardDetail = null
                 pendingCardSourcePicker = null
                 activeMaterialReviewScope = null
@@ -1772,18 +1856,14 @@ class SaltAppState(
 
     fun deletePage(pageId: String) {
         scope.launch {
-            if (activePage?.meta?.pageId == pageId) {
-                bodySaveJob?.cancel()
-                pendingBodyDirty = false
-                pendingBodyPageId = null
-                pendingBodyDocId = null
-                pendingBodyText = null
-                if (pendingTitlePageId == pageId) {
-                    titleSaveJob?.cancel()
-                    pendingTitlePageId = null
-                    pendingTitleValue = null
+            if (activePage?.meta?.pageId == pageId || pendingBodyPageId == pageId || pendingTitlePageId == pageId) {
+                if (!flushPendingDocumentEdits()) {
+                    showToast(strings.v10RcStrings.recovery.flushBeforeDeleteFailedError)
+                    return@launch
                 }
-                closeCrystalBubble()
+                if (activePage?.meta?.pageId == pageId) {
+                    closeCrystalBubble()
+                }
             }
             runCatching {
                 withContext(Dispatchers.IO) {
@@ -1792,6 +1872,9 @@ class SaltAppState(
                 }
             }.onSuccess {
                 refreshAll()
+                studyPlanState.refresh()
+                mistakeState.refresh()
+                maintenanceState.refreshTrash()
                 val remaining = withContext(Dispatchers.IO) {
                     runCatching { client.listPages() }.getOrDefault(emptyList())
                 }
@@ -3345,6 +3428,7 @@ class SaltAppState(
                 client.createFlashcard(pid, null, front.trim(), back.trim())
             }
             refreshCardsOnly()
+            studyPlanState.refresh()
             showToast(strings.cardAddedToast)
             scheduleAutoSync(isCapture = false)
         }
@@ -3408,6 +3492,7 @@ class SaltAppState(
                 currentCardRevealed = false
                 cardShownAtMs = System.currentTimeMillis()
                 refreshCardsOnly()
+                studyPlanState.refresh()
                 scheduleAutoSync(isCapture = false)
             }.onFailure { err ->
                 showToast("${strings.saveFailedPrefix}${err.message}")
@@ -4937,8 +5022,21 @@ class SaltAppState(
         val elapsedMs = (System.currentTimeMillis() - cardShownAtMs).coerceIn(500L, 600_000L).toInt()
         submittingMicroCardId = card.cardId
         scope.launch {
+            val plannerTaskId = activePlannerReviewTaskInstanceId
             val result = runCatching {
-                withContext(Dispatchers.IO) { source.submitCardReview(card.pageId, card.cardId, rating, elapsedMs) }
+                withContext(Dispatchers.IO) {
+                    if (plannerTaskId != null) {
+                        source.submitCardReviewWithOp(
+                            pageId = card.pageId,
+                            cardId = card.cardId,
+                            rating = rating,
+                            durationMs = elapsedMs,
+                            reviewOperationId = "plan-$plannerTaskId-${card.cardId}-$microSessionIndex",
+                        )
+                    } else {
+                        source.submitCardReview(card.pageId, card.cardId, rating, elapsedMs)
+                    }
+                }
             }
             submittingMicroCardId = null
             if (source !== client) return@launch
@@ -4954,6 +5052,8 @@ class SaltAppState(
                         microSessionIndex++
                     } else {
                         isMicroSessionFinished = true
+                        studyPlanState.completeActiveTaskIfMatches(activePlannerReviewTaskInstanceId)
+                        activePlannerReviewTaskInstanceId = null
                     }
                 }
                 refreshCardsOnly()
@@ -5304,9 +5404,216 @@ class SaltAppState(
         openPage(card.pageId, targetHaloId = card.anchorHaloId)
     }
 
+    // ------------------------------------------------------------------------
+    // v1.0-RC: Study Plan Execution, Salt Exam, Mistakes, History & Demo Vault
+    // ------------------------------------------------------------------------
+
+    fun refreshUnfinishedExamAttempts() {
+        val source = client
+        scope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching {
+                    source.listExamAttempts().filter { it.phase != ExamPhaseDto.Saved }
+                }.getOrDefault(emptyList())
+            }
+            if (source === client) {
+                unfinishedExamAttempts = loaded
+            }
+        }
+    }
+
+    fun openExamWorkspace(
+        mode: ExamModeDto = ExamModeDto.QuickQuiz,
+        goalIds: List<String> = emptyList(),
+        taskInstanceId: String? = null,
+        scopes: List<StudyGoalScopeDto> = emptyList(),
+        resumeAttemptId: String? = null,
+        retryMistakeIds: List<String> = emptyList(),
+    ) {
+        val destPageId = activePage?.meta?.pageId ?: pages.firstOrNull()?.meta?.pageId ?: run {
+            showToast(strings.selectOrCreateNote)
+            return
+        }
+        val exam = materialStudyState.openExam(
+            destinationPageId = destPageId,
+            initialMode = mode,
+            goalIds = goalIds,
+            taskInstanceId = taskInstanceId,
+            initialScopes = scopes,
+            onCommitted = { commit ->
+                refreshCardsOnly()
+                refreshAll()
+                mistakeState.refresh()
+                refreshUnfinishedExamAttempts()
+                studyPlanState.completeActiveTaskIfMatches(commit.receipt.taskInstanceId, commit.receipt.recordId)
+                studyPlanState.refresh()
+                scheduleAutoSync(isCapture = false)
+            },
+            onNotify = ::showToast,
+        ) ?: return
+        when {
+            resumeAttemptId != null -> exam.resumeAttempt(resumeAttemptId)
+            retryMistakeIds.isNotEmpty() -> exam.startFromMistakeRetry(retryMistakeIds)
+        }
+    }
+
+    fun closeExamWorkspace() {
+        materialStudyState.close(clearReaderReturn = false)
+        refreshUnfinishedExamAttempts()
+        studyPlanState.refresh()
+        mistakeState.refresh()
+    }
+
+    fun executePlannedTask(task: PlannedTaskDto) {
+        when (task.kind) {
+            PlannedTaskKindDto.DueReview -> {
+                studyPlanState.beginTask(task) { instance ->
+                    startPlannerReviewSession(
+                        cardIds = instance.frozenCardIds.ifEmpty { task.cardIds },
+                        taskInstanceId = instance.taskInstanceId,
+                        label = task.title,
+                    )
+                }
+            }
+            PlannedTaskKindDto.MistakeRetry -> {
+                studyPlanState.beginTask(task) { instance ->
+                    openExamWorkspace(
+                        mode = ExamModeDto.MistakeRetry,
+                        goalIds = task.goalIds,
+                        taskInstanceId = instance.taskInstanceId,
+                        retryMistakeIds = instance.frozenMistakeIds.ifEmpty { task.mistakeIds },
+                    )
+                }
+            }
+            PlannedTaskKindDto.PinnedExam -> {
+                studyPlanState.beginTask(task) { instance ->
+                    openExamWorkspace(
+                        mode = ExamModeDto.TimedMock,
+                        goalIds = task.goalIds,
+                        taskInstanceId = instance.taskInstanceId,
+                    )
+                }
+            }
+            PlannedTaskKindDto.ActiveRecall -> {
+                studyPlanState.beginTask(task) {
+                    val mat = task.materialId?.let { mid -> allMaterials.firstOrNull { it.material.materialId == mid } }
+                    if (mat != null) {
+                        openRecallFromMaterial(mat)
+                    } else {
+                        selectedTab = NavTab.Review
+                    }
+                }
+            }
+            PlannedTaskKindDto.Reading -> {
+                studyPlanState.beginTask(task) {
+                    val mat = task.materialId?.let { mid -> allMaterials.firstOrNull { it.material.materialId == mid } }
+                    if (mat != null) {
+                        openMaterial(mat)
+                    } else if (task.pageId != null) {
+                        selectedTab = NavTab.Notes
+                        openPage(task.pageId!!)
+                    }
+                }
+            }
+        }
+    }
+
+    fun startPlannerReviewSession(cardIds: List<String>, taskInstanceId: String, label: String) {
+        if (cardIds.isEmpty()) return
+        val source = client
+        val requestId = ++reviewSessionRequestId
+        isBuildingReviewSession = true
+        activePlannerReviewTaskInstanceId = taskInstanceId
+        activeReviewFocusLabel = label
+        selectedTab = NavTab.Review
+        scope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) { source.buildPlannerReviewSession(cardIds) }
+            }
+            if (source !== client || requestId != reviewSessionRequestId) return@launch
+            isBuildingReviewSession = false
+            result.onSuccess { plan ->
+                microSessionPlan = plan
+                microSessionIndex = 0
+                isMicroSessionFinished = plan.cards.isEmpty()
+                currentCardRevealed = false
+                cardShownAtMs = System.currentTimeMillis()
+            }.onFailure { err ->
+                showToast(err.message ?: strings.requestFailed)
+            }
+        }
+    }
+
+    fun openVersionHistoryForActivePage() {
+        val pid = activePage?.meta?.pageId ?: return
+        maintenanceState.loadVersionHistory(pid)
+        showVersionHistoryDialog = true
+    }
+
+    fun openTrashViewer() {
+        maintenanceState.refreshTrash()
+        showTrashDialog = true
+    }
+
+    fun openMistakesViewer(materialId: String? = null) {
+        if (materialId != null) {
+            mistakeState.updateFilters(materialId = materialId)
+        } else {
+            mistakeState.refresh()
+        }
+        showMistakesDialog = true
+    }
+
+    fun loadDemoVaultExperience() {
+        val source = client
+        scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) { createDemoVaultExperience(source) }
+            }.onSuccess { artifacts ->
+                showOnboarding = false
+                showDemoOnboardingBanner = false
+                refreshAll()
+                studyPlanState.refresh()
+                mistakeState.refresh()
+                refreshUnfinishedExamAttempts()
+                openPage(artifacts.pageId)
+                showToast(strings.v10RcStrings.plan.demoVaultCreatedToast)
+            }.onFailure { err ->
+                showToast(err.message ?: strings.saveFailedPrefix)
+            }
+        }
+    }
+
+    fun deleteDemoVaultContent() {
+        val source = client
+        scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val demoPages = source.listPages().filter { page ->
+                        page.meta.tags.any { it.equals(DEMO_VAULT_TAG, ignoreCase = true) }
+                    }
+                    demoPages.forEach { source.deletePage(it.meta.pageId) }
+                    val demoGoals = source.listStudyGoals().filter { it.title.startsWith("Demo:") }
+                    demoGoals.forEach { goal ->
+                        source.saveStudyGoal(goal.copy(status = StudyGoalStatusDto.Archived), goal.revision)
+                    }
+                    source.flushDeltas()
+                }
+            }.onSuccess {
+                refreshAll()
+                studyPlanState.refresh()
+                maintenanceState.refreshTrash()
+                showToast(strings.v10RcStrings.plan.demoVaultDeletedToast)
+            }.onFailure { err ->
+                showToast(err.message ?: strings.deleteFailedPrefix)
+            }
+        }
+    }
+
     fun dispose(): Job? {
         val closingReader = materialStudyState.bindClient(null)
         pdfWorkflowState.dispose()
+        maintenanceState.clearStagedRestoreBlocking()
         flushPendingDraftsBlocking()
         closeCrystalBubble()
         cancelAndCloseWeaknessBriefing()

@@ -51,6 +51,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -195,6 +196,17 @@ fun FsrsReviewScreen(
                 )
 
                 Spacer(Modifier.weight(1f))
+
+                if (!isCompact) {
+                    OutlinedButton(
+                        onClick = { state.openExamWorkspace(com.saltnote.bridge.ExamModeDto.QuickQuiz) },
+                        shape = SaltContours.Pill,
+                    ) { Text(strings.v10RcStrings.exam.startExamAction) }
+                    OutlinedButton(
+                        onClick = { state.openMistakesViewer() },
+                        shape = SaltContours.Pill,
+                    ) { Text("${strings.v10RcStrings.exam.mistakesBookTitle} (${state.mistakeState.openMistakeCount})") }
+                }
 
                 if (!showAllCards) {
                     Box {

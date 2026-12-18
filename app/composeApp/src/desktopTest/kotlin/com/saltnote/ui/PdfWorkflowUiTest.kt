@@ -291,8 +291,11 @@ class PdfWorkflowUiTest {
                         assertEquals(oldId, cancels.poll(8, TimeUnit.SECONDS))
                         listener.onProgress(oldId, "review", "ready_for_review")
                         await { client.vaultPath == newPath && activePage != null }
-                        withTimeout(8_000) {
-                            while (native.getWorkflowRun(oldId).status != WorkflowRunStatus.Cancelled) delay(20)
+                        gate.countDown()
+                        vault.open().use { reopenedOld ->
+                            withTimeout(8_000) {
+                                while (reopenedOld.getWorkflowRun(oldId).status != WorkflowRunStatus.Cancelled) delay(20)
+                            }
                         }
                         assertFalse(onAppThread { pdfWorkflowState.isOpen })
                         assertNull(onAppThread { pdfWorkflowState.runId })

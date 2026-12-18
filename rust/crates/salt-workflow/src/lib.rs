@@ -1,8 +1,13 @@
 mod definition;
+mod exam;
+pub mod history;
 mod pdf;
 mod reader;
 mod recall;
 mod store;
+pub mod portable;
+pub use history::HistoryStore;
+pub use portable::inspect_workflow_db_readonly;
 
 pub use definition::*;
 pub use pdf::{ExtractionBudget, EXTRACTOR_VERSION, MAX_PDF_FILE_BYTES};
@@ -28,35 +33,7 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RunStatus {
-    Extracting,
-    AwaitingPartialConfirmation,
-    Generating,
-    ReadyForReview,
-    Committing,
-    Committed,
-    Failed,
-    Cancelled,
-    Interrupted,
-}
-
-impl RunStatus {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Extracting => "extracting",
-            Self::AwaitingPartialConfirmation => "awaiting_partial_confirmation",
-            Self::Generating => "generating",
-            Self::ReadyForReview => "ready_for_review",
-            Self::Committing => "committing",
-            Self::Committed => "committed",
-            Self::Failed => "failed",
-            Self::Cancelled => "cancelled",
-            Self::Interrupted => "interrupted",
-        }
-    }
-}
+pub use salt_types::{RunStatus, ExtractionWarning};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkflowRun {
@@ -95,13 +72,6 @@ pub struct WorkflowInput {
     pub selected_page_indices: Vec<u32>,
     pub(crate) source_binding: Option<String>,
     pub(crate) staged_source_path: Option<PathBuf>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ExtractionWarning {
-    pub code: PdfErrorCode,
-    pub failed_page_indices: Vec<u32>,
-    pub available_page_indices: Vec<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -494,6 +464,7 @@ impl WorkflowStore {
             (!run.source_hash.is_empty()).then_some(run.source_hash.as_str()),
         )?;
         pdf::validate_pdf_header(&bytes)?;
+        let _maintenance = vault.maintenance_read()?;
         if let Some(snapshot) = snapshot.as_ref().filter(|_| resume.is_none()) {
             persist_snapshot(snapshot, &bytes)?;
         }
@@ -512,6 +483,7 @@ impl WorkflowStore {
             current.input.staged_source_path = None;
             current.recompute_fingerprint()
         })?;
+        drop(_maintenance);
         check_cancel(cancel)?;
         let mut remaining = run.input.extraction_budget;
         let doc = PdfDocument::open(&bytes, remaining)?;
@@ -704,6 +676,7 @@ impl WorkflowStore {
         run_id: &str,
         expected_revision: u32,
     ) -> SaltResult<WorkflowCommitReceipt> {
+        let _maintenance = vault.maintenance_read()?;
         let _guard = self.commit_lock.lock();
         let run = self.get_run(run_id)?;
         if run.draft_revision != expected_revision {

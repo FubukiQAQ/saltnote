@@ -130,6 +130,15 @@ fun SaltCommandPaletteDialog(
             add(CommandPaletteAction("action:toggle_tray", strings.cmdToggleSaltTray, strings.saltTrayTitle, "Ctrl+Shift+I"))
             add(CommandPaletteAction("action:start_review", strings.cmdStartMicroReview, "$dueCount ${strings.todayPulseDue}", "Ctrl+3"))
             addAll(learningCommandPaletteItems(strings))
+            val rel = strings.v10RcStrings.release
+            add(CommandPaletteAction("action:study_goal", rel.cmdStudyGoalTitle, strings.v10RcStrings.plan.todayPlanTitle))
+            add(CommandPaletteAction("action:start_exam", rel.cmdStartExamTitle, strings.v10RcStrings.exam.examWorkspaceTitle))
+            add(CommandPaletteAction("action:mistakes_book", rel.cmdMistakesTitle, strings.v10RcStrings.exam.mistakesBookTitle))
+            add(CommandPaletteAction("action:trash", rel.cmdTrashTitle, strings.v10RcStrings.recovery.trashTitle))
+            add(CommandPaletteAction("action:version_history", rel.cmdVersionHistoryTitle, strings.v10RcStrings.recovery.versionHistoryTitle))
+            add(CommandPaletteAction("action:full_backup", rel.cmdFullBackupTitle, strings.v10RcStrings.recovery.fullBackupSectionTitle))
+            add(CommandPaletteAction("action:restore_backup", rel.cmdRestoreBackupTitle, strings.v10RcStrings.recovery.recoveryWizardTitle))
+            add(CommandPaletteAction("action:vault_check", rel.cmdVaultCheckTitle, strings.v10RcStrings.recovery.vaultCheckTitle))
             add(CommandPaletteAction("action:sync_now", strings.cmdTriggerSync, strings.syncTitle))
             add(CommandPaletteAction("nav:home", strings.navHome, "", "Ctrl+1"))
             add(CommandPaletteAction("nav:notes", strings.navNotes, "", "Ctrl+2"))
@@ -254,6 +263,20 @@ fun SaltCommandPaletteDialog(
                 } else {
                     state.startFocusedMicroReview(topic.pageId, topic.key.takeIf { topic.isTag }, topic.label)
                 }
+            }
+            action.id == "action:study_goal" -> {
+                state.editingGoalDraft = null
+                state.showGoalEditorDialog = true
+            }
+            action.id == "action:start_exam" -> state.openExamWorkspace(com.saltnote.bridge.ExamModeDto.QuickQuiz)
+            action.id == "action:mistakes_book" -> state.openMistakesViewer()
+            action.id == "action:trash" -> state.openTrashViewer()
+            action.id == "action:version_history" -> state.openVersionHistoryForActivePage()
+            action.id == "action:full_backup" -> state.showFullBackupDialog = true
+            action.id == "action:restore_backup" -> state.showRecoveryWizardDialog = true
+            action.id == "action:vault_check" -> {
+                state.maintenanceState.runVaultCheck(com.saltnote.bridge.VaultCheckScopeDto.Quick)
+                state.showVaultCheckDialog = true
             }
             action.id == "action:sync_now" -> state.triggerManualAutoSync()
             action.id == "action:shortcuts" -> state.showShortcutCheatsheet = true

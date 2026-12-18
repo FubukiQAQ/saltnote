@@ -1,5 +1,7 @@
 mod atlas;
+pub mod exam_index;
 mod material_links;
+pub mod planner;
 
 use fsrs::{MemoryState, DEFAULT_PARAMETERS, FSRS};
 use parking_lot::Mutex;
@@ -138,6 +140,8 @@ impl IntelEngine {
         })
     }
 
+    pub fn index_refresh_needed(&self) -> bool { self.index_needs_rebuild.load(Ordering::Acquire) }
+
     /// Rebuilds the local search, FSRS and material backlinks indexes from Vault state.
     pub fn rebuild_from_vault(&self, vault: &VaultStore) -> SaltResult<()> {
         let _refresh = self.refresh_lock.lock();
@@ -217,7 +221,7 @@ impl IntelEngine {
                     Ok(DocChangeEvent::MaterialStudyUpdated { page_id, .. }) => {
                         let _ = engine.refresh_material_study(&vault, &page_id);
                     }
-                    Ok(DocChangeEvent::InboxUpdated) => {}
+                    Ok(DocChangeEvent::InboxUpdated | DocChangeEvent::StudyPlanUpdated) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         let _ = engine.rebuild_from_vault(&vault);
                     }
@@ -243,8 +247,14 @@ impl IntelEngine {
     }
 
     pub fn refresh_workflow_outputs(&self, vault: &VaultStore, page_id: &str) -> SaltResult<()> {
-        self.refresh_vault_page(vault, page_id, true, true)
-            .map(drop)
+        let result = self.refresh_vault_page(vault, page_id, true, true).map(drop);
+        if result.is_err() {
+            // Even when FTS/search tables need rebuilding, still refresh FSRS card state so
+            // newly committed cards remain immediately reviewable while preserving pending status.
+            let _ = self.refresh_vault_page(vault, page_id, false, true);
+            self.index_needs_rebuild.store(true, Ordering::Release);
+        }
+        result
     }
 
     pub fn refresh_card_outputs(
@@ -1308,6 +1318,15 @@ fn weakest_topics(stats: HashMap<String, TopicAccumulator>) -> Vec<TopicMasteryS
     topics
 }
 
+pub(crate) fn review_card_view_pub(
+    card: FsrsCardState,
+    snap_opt: Option<&PageSnapshot>,
+    now: i64,
+    material_source: Option<&CardMaterialSourceSummary>,
+) -> ReviewCardView {
+    review_card_view(card, snap_opt, now, material_source)
+}
+
 fn review_card_view(
     card: FsrsCardState,
     snap_opt: Option<&PageSnapshot>,
@@ -1993,12 +2012,18 @@ fn effective_review_logs<'a>(raw_logs: &[&'a ReviewLog]) -> Vec<&'a ReviewLog> {
             .then(a.log_id.cmp(&b.log_id))
     });
 
-    // 2. Deduplicate exact log_ids AND merge cross-device reviews within 15 minutes
+    // 2. Deduplicate exact log_ids, review operation_ids, AND merge cross-device reviews within 15 minutes
     let mut effective_logs: Vec<&ReviewLog> = Vec::with_capacity(sorted.len());
     let mut seen = HashSet::new();
+    let mut seen_ops = HashSet::new();
     for log in sorted {
         if !seen.insert(log.log_id.as_str()) {
             continue;
+        }
+        if let Some(op_id) = log.operation_id.as_deref().filter(|s| !s.is_empty()) {
+            if !seen_ops.insert(op_id) {
+                continue;
+            }
         }
         if let Some(prev) = effective_logs.last() {
             if log.device_id != prev.device_id
@@ -2427,6 +2452,7 @@ mod tests {
                 reviewed_at_utc: now - age,
                 duration_ms: 18_000,
                 device_id: format!("device{index}"),
+                operation_id: None,
             };
             vault.append_review_log(&target.page_id, &log).unwrap();
             if index == 3 {
@@ -2578,6 +2604,7 @@ mod tests {
             reviewed_at_utc: t0 + 10_000,
             duration_ms: 4200,
             device_id: "tablet-dev".into(),
+            operation_id: None,
         };
         let log_desktop = ReviewLog {
             log_id: "log-b".into(),
@@ -2586,6 +2613,7 @@ mod tests {
             reviewed_at_utc: t0 + 10_000 + 5 * 60 * 1000, // 5 minutes later offline!
             duration_ms: 3100,
             device_id: "desktop-dev".into(),
+            operation_id: None,
         };
 
         let state_single = compute_fsrs_state_for_card(&card, &[&log_tablet]).unwrap();
@@ -2625,6 +2653,7 @@ mod tests {
             reviewed_at_utc: reviewed_at,
             duration_ms: 4_000,
             device_id: "tablet".into(),
+            operation_id: None,
         };
         let first_state = compute_fsrs_state_for_card(&card, &[&again]).unwrap();
         assert_eq!(first_state.due_at_utc, reviewed_at + 10 * 60 * 1_000);
@@ -2636,6 +2665,7 @@ mod tests {
             reviewed_at_utc: first_state.due_at_utc,
             duration_ms: 2_000,
             device_id: again.device_id.clone(),
+            operation_id: None,
         };
         let after_retry = compute_fsrs_state_for_card(&card, &[&good, &again]).unwrap();
         assert_eq!(after_retry.reps, 2);
@@ -2729,6 +2759,7 @@ mod tests {
                         reviewed_at_utc: now - 5 * 86_400_000, // ~5 days ago => R in [0.70, 0.90]
                         duration_ms: 0, // zero duration keeps cold-start 18s for first check
                         device_id: "phone".into(),
+                        operation_id: None,
                     },
                 )
                 .unwrap();
@@ -2758,6 +2789,7 @@ mod tests {
                         reviewed_at_utc: now - 60 * 86_400_000, // R << 0.50
                         duration_ms: 0,
                         device_id: "phone".into(),
+                        operation_id: None,
                     },
                 )
                 .unwrap();

@@ -35,21 +35,23 @@ import java.util.concurrent.TimeUnit
 class SaltAppWorkflowTest {
     @Test
     fun editingAcrossDocumentsAndPagesPersistsSearchAndPortableBackup() = withWorkflowVault { vault ->
+        lateinit var lectureId: String
+        lateinit var homeworkId: String
+        val mainBody = "# 热力学\n\nEntropy describes the accessible states."
+        val homeworkBody = "# Homework\n\n测量数据和 calorimeter calibration."
         vault.withState {
             awaitState { activePage != null }
             onAppThread { createNewPage("热力学课堂", "study", isPrivate = true, customTags = listOf(" #物理 ", "#物理")) }
             awaitState { activePage?.meta?.title == "热力学课堂" && editorMode == EditorViewMode.Document }
-            val lectureId = onAppThread { requireNotNull(activePage).meta.pageId }
+            lectureId = onAppThread { requireNotNull(activePage).meta.pageId }
 
-            val mainBody = "# 热力学\n\nEntropy describes the accessible states."
             onAppThread {
                 onBodyMarkdownEdited(mainBody)
                 createDocument("Homework")
             }
             awaitState { activePage?.documents?.any { it.docId == activeDocId && it.title == "Homework" } == true }
-            val homeworkId = onAppThread { activeDocId }
+            homeworkId = onAppThread { activeDocId }
 
-            val homeworkBody = "# Homework\n\n测量数据和 calorimeter calibration."
             onAppThread {
                 onBodyMarkdownEdited(homeworkBody)
                 updateSearchQuery("calorimeter")
@@ -69,8 +71,8 @@ class SaltAppWorkflowTest {
             awaitState { snackbarMessage?.startsWith(strings.backupExportedToast) == true }
             val exportedNotes = requireNotNull(backup.resolve("pages").listFiles()).map(File::readText)
             assertTrue(exportedNotes.any { mainBody in it && homeworkBody in it })
-
-            val reopened = vault.open()
+        }
+        vault.open().use { reopened ->
             val saved = reopened.getPageSnapshot(lectureId)
             assertTrue(saved.meta.isPrivate)
             assertEquals(listOf("物理"), saved.meta.tags)
@@ -82,19 +84,25 @@ class SaltAppWorkflowTest {
 
     @Test
     fun inboxPhotoAndTextFlowIntoTheChosenCanvasAndDocument() = withWorkflowVault { vault ->
+        lateinit var pageId: String
+        lateinit var floorPlanId: String
+        lateinit var strokeId: String
+        lateinit var imageId: String
+        lateinit var photoId: String
+        lateinit var textId: String
         vault.withState {
             awaitState { activePage != null }
             onAppThread { createNewPage("Museum field notes", "journal", isPrivate = false) }
             awaitState { activePage?.meta?.title == "Museum field notes" }
-            val pageId = onAppThread { requireNotNull(activePage).meta.pageId }
+            pageId = onAppThread { requireNotNull(activePage).meta.pageId }
             onAppThread { createCanvas("Floor plan") }
             awaitState { activeCanvasId != "main" && activePage?.canvases?.any { it.canvasId == activeCanvasId } == true }
-            val floorPlanId = onAppThread { activeCanvasId }
+            floorPlanId = onAppThread { activeCanvasId }
 
             val samples = listOf(StrokeSample(32f, 36f, 0.5f, 0), StrokeSample(45f, 44f, 0.8f, 12))
             onAppThread { onCanvasStrokeCompleted(floorPlanId, samples) }
             awaitState { canvasStrokes.any { !it.strokeId.startsWith("pending-") } }
-            val strokeId = onAppThread { canvasStrokes.single().strokeId }
+            strokeId = onAppThread { canvasStrokes.single().strokeId }
             onAppThread { onEraserMove(floorPlanId, 38f, 40f, radiusOverride = 25f) }
             awaitState { canvasStrokes.isEmpty() }
 
@@ -102,21 +110,23 @@ class SaltAppWorkflowTest {
             onAppThread { captureInboxPhoto(image, image, isPrivate = false, noteText = "Gallery receipt") }
             awaitState { inboxItems.any { it.kind == InboxKindDto.PhotoNote } }
             val photo = onAppThread { inboxItems.single { it.kind == InboxKindDto.PhotoNote } }
+            photoId = photo.inboxId
             onAppThread { consumeInboxIntoActivePage(photo) }
             awaitState { inboxItems.none { it.inboxId == photo.inboxId } && selectedImageId != null }
-            val imageId = onAppThread { requireNotNull(selectedImageId) }
+            imageId = onAppThread { requireNotNull(selectedImageId) }
 
             onAppThread { switchDocument("main") }
             awaitState { editorMode == EditorViewMode.Document }
             onAppThread { captureInboxText("  Photograph the entrance again.  ", isPrivate = true) }
             awaitState { inboxItems.any { it.kind == InboxKindDto.QuickText } }
             val text = onAppThread { inboxItems.single { it.kind == InboxKindDto.QuickText } }
+            textId = text.inboxId
             assertTrue(text.isPrivate)
             assertEquals("Photograph the entrance again.", text.textNote)
             onAppThread { consumeInboxIntoActivePage(text) }
             awaitState { inboxItems.none { it.inboxId == text.inboxId } && "Photograph the entrance again." in editableBody }
-
-            val reopened = vault.open()
+        }
+        vault.open().use { reopened ->
             val page = reopened.getPageSnapshot(pageId)
             assertTrue(page.canvases.single { it.canvasId == "main" }.images.isEmpty())
             val floorPlan = page.canvases.single { it.canvasId == floorPlanId }
@@ -125,13 +135,14 @@ class SaltAppWorkflowTest {
             assertEquals(imageId, floorPlan.images.single().imageId)
             assertTrue("Photograph the entrance again." in page.bodyMarkdown)
             val archive = reopened.listInboxItems(includeArchived = true).associateBy { it.inboxId }
-            assertEquals(imageId, archive.getValue(photo.inboxId).consumedBlockId)
-            assertEquals(pageId, archive.getValue(text.inboxId).consumedPageId)
+            assertEquals(imageId, archive.getValue(photoId).consumedBlockId)
+            assertEquals(pageId, archive.getValue(textId).consumedPageId)
         }
     }
 
     @Test
     fun microReviewRatesTheCardAndReopenRestoresTheScheduleAndRecentVisit() = withWorkflowVault { vault ->
+        lateinit var reviewedCardId: String
         vault.withState {
             awaitState { activePage != null }
             onAppThread { createManualFlashcard("What is enthalpy?", "H = U + pV") }
@@ -139,16 +150,17 @@ class SaltAppWorkflowTest {
             onAppThread { startMicroReviewSession(budgetSeconds = 90, rescueMode = false) }
             awaitState { microSessionPlan?.cards?.size == 1 }
             val card = onAppThread { requireNotNull(microSessionPlan).cards.single() }
+            reviewedCardId = card.cardId
             onAppThread { submitMicroCardRating(card, 3) }
             awaitState { isMicroSessionFinished && allCards.any { it.cardId == card.cardId && it.reps == 1 } }
             awaitState { uiPrefs.recentCards.firstOrNull()?.cardId == card.cardId }
-
-            val reopened = vault.open()
-            val review = reopened.listAllCards().single { it.cardId == card.cardId }
+        }
+        vault.open().use { reopened ->
+            val review = reopened.listAllCards().single { it.cardId == reviewedCardId }
             assertEquals(1, review.reps)
             assertTrue(review.dueAtUtc > requireNotNull(review.lastReviewUtc))
-            assertTrue(reopened.listDueCards().none { it.cardId == card.cardId })
-            assertEquals(card.cardId, reopened.getUiPrefs().recentCards.first().cardId)
+            assertTrue(reopened.listDueCards().none { it.cardId == reviewedCardId })
+            assertEquals(reviewedCardId, reopened.getUiPrefs().recentCards.first().cardId)
         }
     }
 
@@ -199,14 +211,15 @@ class SaltAppWorkflowTest {
             }
         }
 
-        val reopened = vault.open()
-        val replacementCards = reopened.getPageSnapshot(notes.pageId).cards
-            .filter { it.cardKind == "atomic_split" }
-        assertEquals(drafts.map { it.front }.toSet(), replacementCards.map { it.front }.toSet())
-        assertTrue(replacementCards.all { it.misconceptionNote == misconception })
-        assertTrue(reopened.listAllCards().none { it.cardId == original.cardId })
-        assertEquals(3, reopened.getLearningInsights().totalCards)
-        assertEquals(related.pageId, reopened.suggestInboxTargetPage(inboxId)?.pageId)
+        vault.open().use { reopened ->
+            val replacementCards = reopened.getPageSnapshot(notes.pageId).cards
+                .filter { it.cardKind == "atomic_split" }
+            assertEquals(drafts.map { it.front }.toSet(), replacementCards.map { it.front }.toSet())
+            assertTrue(replacementCards.all { it.misconceptionNote == misconception })
+            assertTrue(reopened.listAllCards().none { it.cardId == original.cardId })
+            assertEquals(3, reopened.getLearningInsights().totalCards)
+            assertEquals(related.pageId, reopened.suggestInboxTargetPage(inboxId)?.pageId)
+        }
     }
 
     @Tag("review-regression")
@@ -221,7 +234,9 @@ class SaltAppWorkflowTest {
                 dispose()
                 client.flushDeltas()
             }
-            assertEquals("Last sentence before closing", vault.open().getPageSnapshot(page.pageId).bodyMarkdown)
+        }
+        vault.open().use { reopened ->
+            assertEquals("Last sentence before closing", reopened.getPageSnapshot(page.pageId).bodyMarkdown)
         }
     }
 
@@ -306,7 +321,9 @@ class SaltAppWorkflowTest {
             }
         }
 
-        assertEquals("Renamed Before Close", vault.open().getPageSnapshot(page.pageId).meta.title)
+        vault.open().use { reopened ->
+            assertEquals("Renamed Before Close", reopened.getPageSnapshot(page.pageId).meta.title)
+        }
     }
 }
 
@@ -340,6 +357,8 @@ internal class WorkflowVault(val directory: File) {
             state.test()
         } finally {
             state.onAppThread { dispose() }?.join()
+            runCatching { state.client.close() }
+            runCatching { client.close() }
         }
     }
 }

@@ -1,0 +1,16 @@
+[package]
+name = "salt-backup"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[dependencies]
+age = { version = "0.13", default-features = false }
+chrono = { version = "0.4", features = ["serde"] }
+hex = "0.4"
+salt-types = { path = "../salt-types" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+thiserror = "2.0"
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }

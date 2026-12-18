@@ -10,6 +10,8 @@ enum class BacklinkObjectKind {
     @SerialName("annotation") Annotation,
     @SerialName("ink_page") InkPage,
     @SerialName("recall") Recall,
+    @SerialName("exam_item") ExamItem,
+    @SerialName("mistake") Mistake,
 }
 
 @Serializable
@@ -115,6 +117,8 @@ data class AtlasPageSummaryDto(
     @SerialName("last_recall_assisted") val lastRecallAssisted: Boolean? = null,
     @SerialName("adopted_missing_count") val adoptedMissingCount: Int = 0,
     @SerialName("recall_created_card_count") val recallCreatedCardCount: Int = 0,
+    @SerialName("exam_count") val examCount: Int = 0,
+    @SerialName("open_mistake_count") val openMistakeCount: Int = 0,
     @SerialName("state_refresh_needed") val stateRefreshNeeded: Boolean = false,
 )
 
@@ -140,6 +144,8 @@ data class AtlasAggregateMetricsDto(
     @SerialName("last_recall_assisted") val lastRecallAssisted: Boolean? = null,
     @SerialName("adopted_missing_count") val adoptedMissingCount: Int = 0,
     @SerialName("recall_created_card_count") val recallCreatedCardCount: Int = 0,
+    @SerialName("exam_count") val examCount: Int = 0,
+    @SerialName("open_mistake_count") val openMistakeCount: Int = 0,
     @SerialName("state_refresh_needed") val stateRefreshNeeded: Boolean = false,
 )
 

@@ -426,8 +426,10 @@ class DesktopBridgeE2ETest {
         val secrets = InMemorySecretVault()
         fun open() = openSaltNoteClient(vault.absolutePath, "Kotlin-v05-Beta-Test", secrets)
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        var client: SaltNoteClient? = null
+        var reopened: SaltNoteClient? = null
         try {
-            val client = open()
+            client = open()
             val mainParagraph = "MainDocumentOnlyParagraph"
             val heading = "# UnselectedHeading"
             val priorParagraph = "EarlierUnselectedParagraph"
@@ -508,7 +510,9 @@ class DesktopBridgeE2ETest {
             val remainingIds = setOf(updated.materialId, retainedLink.materialId)
             assertEquals(remainingIds, client.listAllMaterials().map { it.material.materialId }.toSet())
             assertTrue(client.flushDeltas() > 0)
-            val reopened = open()
+            client.close()
+            client = null
+            reopened = open()
             assertEquals(remainingIds, reopened.listAllMaterials().map { it.material.materialId }.toSet())
             val reopenedViews = reopened.listPageMaterials(page.pageId).associateBy { it.material.materialId }
             assertEquals(remainingIds, reopenedViews.keys)
@@ -569,6 +573,8 @@ class DesktopBridgeE2ETest {
             assertTrue(contextRequest.contains(nearbyParagraph))
             assertFalse(contextRequest.contains(mainParagraph))
         } finally {
+            runCatching { reopened?.close() }
+            runCatching { client?.close() }
             server.stop(0)
             directory.deleteRecursively()
         }

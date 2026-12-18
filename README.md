@@ -1,8 +1,12 @@
-# SaltNote (v0.8-beta)
+# SaltNote (v1.0.0-rc.1)
 
-永久免费开源（Apache-2.0）、本地优先（Local-First）、零中心后端依赖、支持 BYOK 多模态 AI 与 Material Design 3 界面的双模手账与 **AI Native Learning** 笔记应用，覆盖 Android (`arm64-v8a`) 与桌面端（JVM）。
+永久免费开源（Apache-2.0）、本地优先（Local-First）、零中心后端依赖、支持 BYOK 多模态 AI 与 Material Design 3 界面的个人学习系统与双模笔记本，覆盖 Android (`arm64-v8a`) 与桌面端（JVM）。
 
 ## 核心特性
+
+- **学习目标与今日动态计划（v1.0.0-rc.1）**：围绕笔记、标签与教材 PDF 范围建立多学习目标（目标/考试日期、每日预算、活跃星期、固定模考位），首页离线生成今日学习计划与 7 天预览，自动分配到期复习、错题重做、主动回忆与精读任务，支持预算微调、区间并集进度统计、多端冲突解决、私密目标折叠与基于 `operation_id` 的幂等复习提交。
+- **Salt Exam 闭卷模拟考与错题本（v1.0.0-rc.1）**：支持快速小测、限时模拟考、错题重做与自定义组卷（单选、多选、填空、简答、综合五类题型，确定性离线组卷）；闭卷作答物理隔离参考答案、锁定命令面板与跨页快捷跳转，集成可撤销 `StudyInkSurface` 手写草稿与防回拨计时器；复盘支持整数毫分制计分、作废题重算、采分点自评与可选四协议 AI 辅助出题/批改（前置 `#private` 零秘钥拦截 + 预览确认 + 逐项采纳），单页原子入库且绝不伪造 FSRS `ReviewLog`；错题本按「跨自然日 2 次独立全对」推进掌握阶段并联动学习计划、资料反查与 Salt Atlas。
+- **加密完整备份、独立恢复、回收站与版本历史（v1.0.0-rc.1）**：基于纯 Rust `salt-backup`（`age` scrypt + ChaCha20-Poly1305 + ZIP64）一键生成并校验可迁移的 `.saltbackup` 完整备份（含笔记、资产、脱敏便携配置、工作流/测验/回忆草稿与版本历史）；支持打开前只读体检、冷重启哈希验证的新目录安全恢复、独占 `writer.lock`、刷盘删页保护、回收站安全还原、段落 Diff 版本历史（「恢复为副本」默认 / 「覆写当前」确认）、脱敏诊断报告、WebDAV 远端兼容性预检，以及可一键删除的离线 Demo 体验库。
 
 - **应用内 PDF 阅读与批注（v0.8-beta）**：资料夹与 Markdown 链接默认在应用内分页阅读 PDF（桌面端 Apache PDFBox 64 MiB 缓存 / Android 原生 `PdfRenderer` 24 MiB 缓存、单页 ≤ 200 万像素、邻页预取与 100 MiB 上限校验），支持续读位置/缩放/书签/自定义页段、分批可取消的跨页全文查找、段落高亮、区域框选、便签、独立手写笔迹层（与笔记普通画布完全隔离）、一键摘录生成带出处子文档与手动闪卡，并保留「用其他应用打开」。
 - **资料反向引用与精确往返（v0.8-beta）**：基于可重建的 SQLite `material_links` 索引，按全资料或物理页反查关联笔记、闪卡、批注、手写页与已保存回忆（兼容 v0.7 既有工作流产物、支持多出处卡片与 Leech 拆卡出处继承），支持双向跳转并在编辑正文刷盘后返回原 PDF 页码与缩放视口；公开视图默认隐藏私密页面标题、内容与计数。
@@ -26,31 +30,32 @@
 flowchart TB
     subgraph UI["Compose Multiplatform Material Design 3 UI (Kotlin / Skiko)"]
         direction LR
-        U1["今日工作台 & 雷达"]
-        U2["盐池采集"]
-        U3["多画布 / 子文档 / 资料夹"]
-        U4["PDF 阅读批注 · 反查 · Salt Atlas"]
-        U5["空白画布回忆 · 盐晶对话 · FSRS"]
+        U1["今日计划 & 首页工作台"]
+        U2["盐池采集 & 多画布 / 文档 / 资料夹"]
+        U3["PDF 阅读批注 · 反查 · Salt Atlas"]
+        U4["Salt Exam · 错题本 · 空白回忆 · FSRS"]
+        U5["回收站 · 版本历史 · 加密备份/恢复"]
         U6["设置中心 & 供应商模型目录"]
     end
 
     subgraph PLAT["平台适配层"]
         direction LR
-        AND["Android 平台层 (:app:androidApp)\n运动预测湿墨 · PdfRenderer · CameraX\nGlance · 系统分享 · FileProvider · Keystore"]
+        AND["Android 平台层 (:app:androidApp)\n运动预测湿墨 · PdfRenderer · SAF 备份\nCameraX · Glance · 系统分享 · Keystore"]
         DESK["Desktop 平台层 (:app:composeApp)\n键鼠模拟压感 · Apache PDFBox\nDPAPI / Keychain / libsecret"]
     end
 
-    BRIDGE["UniFFI 0.28+ 跨语言桥接 (:app:nativeBridge / salt-ffi)\n全局 Tokio 运行时 · 流式与进度回调 · 系统凭据注入"]
+    BRIDGE["UniFFI 0.28+ 跨语言桥接 (:app:nativeBridge / salt-ffi)\nSaltEngine + 独立 VaultRecoveryService · 流式回调 · 凭据注入"]
 
     subgraph CORE["Shared Rust Core (rust/crates/*)"]
         direction LR
-        C1["salt-types\n共享模型 · 锚点/地图/回忆 · 隐私守卫"]
-        C2["salt-crdt\nLoro CRDT · WAL · 批注/回忆原子入库"]
+        C1["salt-types\n共享模型 · 计划/测验/恢复 · 隐私守卫"]
+        C2["salt-crdt\nLoro CRDT · WAL/锁 · 事务提交 · 回收站"]
         C3["salt-canvas\nrstar R-Tree · 1€ 滤波 · 有界 WebP 切片"]
-        C4["salt-workflow\nlopdf 阅读/提取 · 工作流 · 回忆草稿库"]
-        C5["salt-intel\nFTS5 · 分块向量 · 反查索引 · Atlas · FSRS 7"]
-        C6["salt-router\n多协议流式/嵌入/模型发现/视觉回忆对照"]
-        C7["salt-sync\nOpenDAL WebDAV · QUIC mTLS SLTV2"]
+        C4["salt-workflow\nlopdf 阅读/提取 · 工作流 · Exam/回忆/历史库"]
+        C5["salt-intel\nFTS5 · 排程器 · 错题 · 反查 · Atlas · FSRS 7"]
+        C6["salt-router\n多协议流式/嵌入/模型发现/回忆与测验 AI"]
+        C7["salt-sync\nWebDAV 兼容预检 · QUIC mTLS SLTV2"]
+        C8["salt-backup\n纯 Rust age + ZIP64 加密流式备份"]
     end
 
     UI --> PLAT
@@ -88,7 +93,7 @@ cargo test --workspace
 ./gradlew :app:nativeBridge:buildRustAndroidArm64 :app:androidApp:installDebug
 ```
 
-> 请通过环境变量（`ANDROID_HOME`、`ANDROID_NDK_HOME`）或未纳入版本控制的 `local.properties` 指定本地 Android SDK 与 NDK（已验证 NDK `27.2.12479018`）。Release 未签名 APK 受 35 MB 体积门禁约束。
+> 请通过环境变量（`ANDROID_HOME`、`ANDROID_NDK_HOME`）或未纳入版本控制的 `local.properties` 指定本地 Android SDK 与 NDK（已验证 NDK `27.2.12479018`）。Release APK 受精确字节门禁 `<= 36,700,160` 字节（35 MiB）约束；配置 `SALTNOTE_KEYSTORE_PATH` / `SALTNOTE_KEYSTORE_PASSWORD` / `SALTNOTE_KEY_ALIAS` / `SALTNOTE_KEY_PASSWORD` 环境变量即可启用 Release 签名。
 
 ### 5. 运行真实使用流程与回归测试
 
@@ -97,7 +102,7 @@ cargo test --workspace
 ./gradlew :app:nativeBridge:buildRustAndroidArm64 :app:androidApp:connectedSmokeAndroidTest
 ```
 
-桌面测试通过临时资料库覆盖首次启动、快速采集、文档切换、搜索、备份、画布、FSRS 复习、v0.5a 学习闭环、v0.7b PDF 工作流、v0.7.1-beta 设置与模型发现全链路，以及 v0.8-beta PDF 应用内阅读与批注、资料反向引用、Salt Atlas 学习地图与按页复习、离线/视觉 AI 空白画布主动回忆、五语文案完整性及 300 页 PDFBox 连续翻页基准。Android 烟测需要支持 `arm64-v8a` 的设备或模拟器，测试包使用独立应用 ID `com.saltnote.alpha.smoke`，覆盖系统分享文本、链接和照片。
+桌面测试通过临时资料库覆盖首次启动、Demo 体验库、快速采集、文档切换、搜索、画布、FSRS 复习、v0.5a 学习闭环、v0.7b PDF 工作流、v0.7.1-beta 设置与模型发现、v0.8-beta PDF 阅读批注/反查/Salt Atlas/空白回忆，以及 v1.0.0-rc.1 学习目标与排程、Salt Exam 闭卷与复盘、错题重做、删页刷盘保护、回收站与版本历史、加密 `.saltbackup` 备份与冷重启恢复、五语完整性反射校验与 300 页 PDFBox 基准。Android 烟测需要支持 `arm64-v8a` 的设备或模拟器，测试包使用独立应用 ID `com.saltnote.alpha.smoke`，覆盖系统分享文本、链接和照片。
 
 以下命令运行审查发现的缺陷回归用例（对应缺陷均已修复，Rust 侧 `review_regression_*` 已纳入默认 `cargo test --workspace`，不再忽略）：
 
@@ -110,7 +115,9 @@ cargo test --workspace --locked --no-fail-fast review_regression_
 ## 文档导航
 
 - [变更日志（CHANGELOG）](CHANGELOG.md) —— 基于提交历史维护的各版本更新记录
-- [系统架构参考文档（v0.8-beta）](docs/ARCHITECTURE.md) —— 模块拓扑、Loro CRDT + SQLite 双层存储、PDF 阅读批注/反查/Salt Atlas/空白回忆架构、工作流节点契约、BYOK 路由与模型发现、UniFFI 桥接、隐私边界、双引擎同步与排障速查
+- [系统架构参考文档（v1.0.0-rc.1）](docs/ARCHITECTURE.md) —— 模块拓扑、Loro CRDT + SQLite + `salt-backup` 存储、学习计划/Salt Exam/错题/回收站/版本历史架构、BYOK 路由、UniFFI 桥接、隐私边界、双引擎同步与排障速查
+- [v1.0.0-rc.1 发布说明](docs/RELEASE_NOTES_v1.0.0-rc.1.md) —— 首个候选版新特性、升级指引与验证说明
+- [v0.9 → v1.0-RC 实现方案与验收记录](docs/saltnote_v1.0-RC.md) —— 候选版数据保护、学习计划、Salt Exam、回收站、历史版本与发布门禁完整规格与验收结果
 - [v0.8-beta PDF 阅读与批注、Salt Atlas、资料反查与空白画布回忆发布说明](docs/saltnote_v0.8-beta.md)
 - [v0.7.1-beta 设置页交互改进与供应商模型发现](docs/saltnote_v0.7.1-beta.md)
 - [v0.7b PDF 资料工作流实现方案与发布说明](docs/saltnote_v0.7-beta.md)

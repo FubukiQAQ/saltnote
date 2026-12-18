@@ -8,7 +8,7 @@ use salt_types::{
 };
 use std::sync::atomic::Ordering;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = salt_types::INDEX_DB_SCHEMA_VERSION as i64;
 const DEFAULT_LIMIT: u32 = 30;
 const MAX_LIMIT: u32 = 100;
 
@@ -405,6 +405,20 @@ impl IntelEngine {
                 }
                 result.items.push(item);
                 last_key = Some(key);
+            }
+        }
+        drop(live);
+        drop(conn);
+        if cursor.is_none() && result.items.len() < limit {
+            let exam_items = self.list_exam_material_backlinks(vault, request);
+            for item in exam_items {
+                if result.items.len() >= limit {
+                    break;
+                }
+                if item.has_stale_ref {
+                    result.stale_count += 1;
+                }
+                result.items.push(item);
             }
         }
         Ok(result)

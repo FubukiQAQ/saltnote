@@ -455,6 +455,7 @@ impl VaultStore {
         card_id: &str,
         ref_ids: &[String],
     ) -> SaltResult<Vec<CardMaterialSourceSummary>> {
+        let _maintenance = self.maintenance_read()?;
         let mut pages = self.pages.write();
         let entry = pages
             .get(page_id)
@@ -536,6 +537,7 @@ impl VaultStore {
         geometry: Option<PageGeometry>,
         edit: PdfStudyEdit,
     ) -> SaltResult<StudyCommitReceipt> {
+        let _maintenance = self.maintenance_read()?;
         validate_study_id(operation_id)?;
         edit.validate(geometry)?;
         let material = &source.view.material;
@@ -1627,6 +1629,11 @@ pub(super) fn canonical_study_state(
         "card_updated_at",
         crate::recall::RECALL_RECORDS,
         crate::recall::RECALL_INK,
+        crate::exam::EXAM_RECORDS,
+        crate::exam::EXAM_INK,
+        crate::exam::MISTAKE_EVENTS,
+        crate::exam::EXAM_RECEIPTS,
+        "trash_events",
     ] {
         let LoroValue::Map(values) = doc.get_map(name).get_deep_value() else {
             continue;
@@ -1638,7 +1645,7 @@ pub(super) fn canonical_study_state(
     Ok(state)
 }
 
-fn canonical_study_value(value: &LoroValue) -> SaltResult<serde_json::Value> {
+pub(super) fn canonical_study_value(value: &LoroValue) -> SaltResult<serde_json::Value> {
     use serde_json::Value;
     Ok(match value {
         LoroValue::Map(entries) => {

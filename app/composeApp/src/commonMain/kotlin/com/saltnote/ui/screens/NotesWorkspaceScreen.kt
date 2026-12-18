@@ -51,6 +51,8 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Inbox
+import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LocalOffer
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
@@ -478,6 +480,30 @@ fun NotesWorkspaceScreen(
                                         onClick = {
                                             showHeaderOverflow = false
                                             showTagManagerDialog = true
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(strings.v10RcStrings.recovery.versionHistoryAction) },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.History, null, modifier = Modifier.size(18.dp))
+                                        },
+                                        onClick = {
+                                            showHeaderOverflow = false
+                                            state.openVersionHistoryForActivePage()
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(strings.v10RcStrings.plan.addToPlanAction) },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.Flag, null, modifier = Modifier.size(18.dp))
+                                        },
+                                        onClick = {
+                                            showHeaderOverflow = false
+                                            state.studyPlanState.addScopeToActiveOrNewGoal(
+                                                scopeItem = com.saltnote.bridge.StudyGoalScopeDto.Page(active.meta.pageId),
+                                                defaultGoalTitle = active.meta.title.ifBlank { strings.studyNote },
+                                                successToast = strings.v10RcStrings.plan.addedToPlanToast,
+                                            )
                                         },
                                     )
                                     SaltHairlineDivider()

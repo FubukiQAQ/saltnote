@@ -1,3 +1,6 @@
+pub mod exam_ai;
+pub use exam_ai::{ExamEvaluationInput, ExamEvaluationTarget, ExamGenerationInput};
+
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use futures_util::StreamExt;
 use image::ImageFormat;
@@ -2482,8 +2485,15 @@ fn redact_discovery_lookup_error(mut error: SaltError) -> SaltError {
         | SaltError::Sync(message)
         | SaltError::PdfExtraction { message, .. }
         | SaltError::InvalidStudyDraft(message)
-        | SaltError::WorkflowConflict(message) => *message = redact_sensitive_text(message),
-        SaltError::RateLimited { .. } | SaltError::Cancelled => {}
+        | SaltError::WorkflowConflict(message)
+        | SaltError::SourceChanged(message)
+        | SaltError::UnsupportedFormat(message)
+        | SaltError::VerificationFailed(message)
+        | SaltError::WriteFailed(message)
+        | SaltError::StaleRevision { detail: message, .. }
+        | SaltError::CommitUnknown { detail: message, .. }
+        | SaltError::SavedIndexPending { detail: message, .. } => *message = redact_sensitive_text(message),
+        SaltError::RateLimited { .. } | SaltError::InsufficientSpace { .. } | SaltError::Cancelled => {}
     }
     error
 }

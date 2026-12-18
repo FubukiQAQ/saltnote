@@ -1,4 +1,4 @@
-name: SaltNote Alpha CI
+name: SaltNote CI
 
 on:
   push:
@@ -12,9 +12,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - name: Run Rust workspace tests (CRDT 3-device, WebDAV 429 chaos, FSRS dedup, Privacy guard)
+      - name: Run Rust workspace tests (CRDT, Planner, Exam, Backup/Recovery, Sync & Privacy)
         working-directory: rust
-        run: cargo test --workspace --verbose
+        run: cargo test --workspace --locked --verbose
 
   desktop-build-and-ffi-e2e:
     name: Desktop UniFFI & Compose Build
@@ -55,14 +55,16 @@ jobs:
           targets: aarch64-linux-android
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
-      - name: Build Android ARM64 .so & APKs
+      - name: Build Android ARM64 .so, APKs & Smoke Test APK
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
-        run: ./gradlew :app:nativeBridge:buildRustAndroidArm64 :app:androidApp:assembleDebug :app:androidApp:assembleRelease --console=plain
-      - name: Enforce Release APK Size <= 35MB (MVP Section 6.1)
+        run: ./gradlew :app:nativeBridge:buildRustAndroidArm64 :app:androidApp:assembleDebug :app:androidApp:assembleRelease :app:androidApp:assembleSmokeAndroidTest --console=plain
+      - name: Enforce Release APK Size <= 35 MiB (36,700,160 bytes)
         run: |
           APK="app/androidApp/build/outputs/apk/release/androidApp-release-unsigned.apk"
+          if [[ -f "app/androidApp/build/outputs/apk/release/androidApp-release.apk" ]]; then
+            APK="app/androidApp/build/outputs/apk/release/androidApp-release.apk"
+          fi
           SIZE_BYTES=$(stat -c%s "$APK")
-          SIZE_MB=$(du -m "$APK" | cut -f1)
-          echo "Built Release APK size: ${SIZE_MB} MB (${SIZE_BYTES} bytes)"
-          test "$SIZE_MB" -le 35
+          echo "Built Release APK size: ${SIZE_BYTES} bytes (limit: 36700160 bytes)"
+          test "$SIZE_BYTES" -le 36700160

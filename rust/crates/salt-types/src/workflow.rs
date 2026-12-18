@@ -1,6 +1,7 @@
 use crate::{MaterialItemView, SaltError, SaltResult};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
+use serde_json::{json, Value};
 use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -423,4 +424,142 @@ mod tests {
         sanitize_material_links(&mut body);
         assert_eq!(body, once);
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkflowDefinition {
+    pub schema_version: u32,
+    pub template_id: String,
+    pub name: String,
+    pub description: String,
+    pub revision: u32,
+    pub is_builtin: bool,
+    pub nodes: Vec<WorkflowNode>,
+    pub edges: Vec<WorkflowEdge>,
+    #[serde(default)]
+    pub layout: Option<WorkflowEditorLayout>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkflowEditorLayout {
+    #[serde(default)]
+    pub nodes: BTreeMap<String, WorkflowNodeLayout>,
+    #[serde(default = "default_zoom")]
+    pub zoom: f64,
+}
+
+fn default_zoom() -> f64 {
+    1.0
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkflowNodeLayout {
+    pub x: f64,
+    pub y: f64,
+    #[serde(default)]
+    pub collapsed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkflowNode {
+    pub node_id: String,
+    pub node_type: String,
+    pub node_version: u32,
+    #[serde(default = "empty_params")]
+    pub params: Value,
+}
+
+fn empty_params() -> Value {
+    json!({})
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowEdge {
+    pub from_node_id: String,
+    pub from_port: String,
+    pub to_node_id: String,
+    pub to_port: String,
+}
+
+impl WorkflowDefinition {
+    #[doc(hidden)]
+    pub fn node(&self, node_type: &str) -> &WorkflowNode {
+        self.nodes
+            .iter()
+            .find(|node| node.node_type == node_type)
+            .expect("validated workflow has each required node")
+    }
+}
+
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ExtractionBudget {
+    pub max_pages: usize,
+    pub max_decompressed_bytes: usize,
+    pub max_text_bytes: usize,
+}
+
+impl Default for ExtractionBudget {
+    fn default() -> Self {
+        Self {
+            max_pages: 60,
+            max_decompressed_bytes: 24 * 1024 * 1024,
+            max_text_bytes: 2 * 1024 * 1024,
+        }
+    }
+}
+
+impl ExtractionBudget {
+    pub fn validate(self) -> SaltResult<()> {
+        let default = Self::default();
+        if !(1..=default.max_pages).contains(&self.max_pages)
+            || !(1..=default.max_decompressed_bytes).contains(&self.max_decompressed_bytes)
+            || !(1..=default.max_text_bytes).contains(&self.max_text_bytes)
+        {
+            return Err(SaltError::InvalidInput(
+                "PDF budgets must be positive and within the default safety limits".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunStatus {
+    Extracting,
+    AwaitingPartialConfirmation,
+    Generating,
+    ReadyForReview,
+    Committing,
+    Committed,
+    Failed,
+    Cancelled,
+    Interrupted,
+}
+
+impl RunStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Extracting => "extracting",
+            Self::AwaitingPartialConfirmation => "awaiting_partial_confirmation",
+            Self::Generating => "generating",
+            Self::ReadyForReview => "ready_for_review",
+            Self::Committing => "committing",
+            Self::Committed => "committed",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+            Self::Interrupted => "interrupted",
+        }
+    }
+}
+
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtractionWarning {
+    pub code: PdfErrorCode,
+    pub failed_page_indices: Vec<u32>,
+    pub available_page_indices: Vec<u32>,
 }

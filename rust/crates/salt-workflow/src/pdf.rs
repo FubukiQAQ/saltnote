@@ -6,7 +6,6 @@ use salt_crdt::MAX_VAULT_MATERIAL_BYTES;
 use salt_types::{
     PageGeometry, PdfErrorCode, PdfPageStatus, PdfPageText, PdfParagraph, SaltError, SaltResult,
 };
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
@@ -19,38 +18,7 @@ use tokio_util::sync::CancellationToken;
 pub const EXTRACTOR_VERSION: u32 = 1;
 pub const MAX_PDF_FILE_BYTES: u64 = MAX_VAULT_MATERIAL_BYTES;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ExtractionBudget {
-    pub max_pages: usize,
-    pub max_decompressed_bytes: usize,
-    pub max_text_bytes: usize,
-}
-
-impl Default for ExtractionBudget {
-    fn default() -> Self {
-        Self {
-            max_pages: 60,
-            max_decompressed_bytes: 24 * 1024 * 1024,
-            max_text_bytes: 2 * 1024 * 1024,
-        }
-    }
-}
-
-impl ExtractionBudget {
-    pub(crate) fn validate(self) -> SaltResult<()> {
-        let default = Self::default();
-        if !(1..=default.max_pages).contains(&self.max_pages)
-            || !(1..=default.max_decompressed_bytes).contains(&self.max_decompressed_bytes)
-            || !(1..=default.max_text_bytes).contains(&self.max_text_bytes)
-        {
-            return Err(SaltError::InvalidInput(
-                "PDF budgets must be positive and within the default safety limits".into(),
-            ));
-        }
-        Ok(())
-    }
-}
+pub use salt_types::ExtractionBudget;
 
 pub(crate) fn budget_exceeded(resource: &str) -> SaltError {
     PdfErrorCode::BudgetExceeded.error(format!(

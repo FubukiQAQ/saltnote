@@ -20,6 +20,7 @@ impl VaultStore {
         page_id: &str,
         request: MaterialWorkflowCommitRequest<'_>,
     ) -> SaltResult<WorkflowCommitReceipt> {
+        let _maintenance = self.maintenance_read()?;
         let mut pages = self.pages.write();
         let entry = pages
             .get_mut(page_id)

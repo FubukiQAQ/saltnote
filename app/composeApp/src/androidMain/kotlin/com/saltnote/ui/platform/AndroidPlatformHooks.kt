@@ -161,6 +161,8 @@ object AndroidPlatformContext {
     var micPermissionBridge: (((Boolean) -> Unit) -> Unit)? = null
     var folderTreePickerBridge: (((android.net.Uri?) -> Unit) -> Unit)? = null
     var materialFilePickerBridge: (((android.net.Uri?) -> Unit) -> Unit)? = null
+    var backupSaveDocumentBridge: ((String, (android.net.Uri?) -> Unit) -> Unit)? = null
+    var backupOpenDocumentBridge: (((android.net.Uri?) -> Unit) -> Unit)? = null
     private var multicastLock: WifiManager.MulticastLock? = null
 
     fun isInitialized(): Boolean = ::appContext.isInitialized
@@ -685,7 +687,6 @@ actual fun pickVaultDirectory(
         } else {
             safFallbackVaultDir(treeUri)
         }
-        saveLastVaultDirectory(chosenDir.absolutePath)
         onPicked(chosenDir.absolutePath)
     }
 }
@@ -2195,3 +2196,182 @@ internal actual fun decodeBase64ImageBitmap(base64: String): ImageBitmap? = runC
     val bytes = android.util.Base64.decode(base64.trim(), android.util.Base64.DEFAULT)
     android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
 }.getOrNull()
+
+actual fun currentTimeZoneId(): String = java.time.ZoneId.systemDefault().id
+
+actual fun currentDayWindow(
+    zoneIdOverride: String?,
+    dayOffset: Int,
+): com.saltnote.bridge.DayWindowDto {
+    val zone = runCatching {
+        if (zoneIdOverride.isNullOrBlank()) java.time.ZoneId.systemDefault()
+        else java.time.ZoneId.of(zoneIdOverride.trim())
+    }.getOrDefault(java.time.ZoneId.systemDefault())
+    val nowInstant = java.time.Instant.now()
+    val localDate = nowInstant.atZone(zone).toLocalDate().plusDays(dayOffset.toLong())
+    val startInstant = localDate.atStartOfDay(zone).toInstant()
+    val endInstant = localDate.plusDays(1).atStartOfDay(zone).toInstant()
+    return com.saltnote.bridge.DayWindowDto(
+        localDate = localDate.toString(),
+        weekday = localDate.dayOfWeek.value,
+        zoneId = zone.id,
+        dayStartUtc = startInstant.toEpochMilli(),
+        dayEndUtc = endInstant.toEpochMilli(),
+        nowUtc = nowInstant.toEpochMilli(),
+    )
+}
+
+actual fun weekDayWindows(
+    days: Int,
+    zoneIdOverride: String?,
+): List<com.saltnote.bridge.DayWindowDto> =
+    (0 until days.coerceIn(1, 31)).map { offset -> currentDayWindow(zoneIdOverride, offset) }
+
+actual fun monotonicMillis(): Long = android.os.SystemClock.elapsedRealtime()
+
+actual fun currentUtcMillis(): Long = System.currentTimeMillis()
+
+actual fun defaultStagingParentDir(vaultPath: String): String {
+    val base = if (AndroidPlatformContext.isInitialized()) {
+        File(AndroidPlatformContext.appContext.filesDir, "saltnote-staging")
+    } else {
+        File(File(vaultPath).absoluteFile.parentFile ?: File("/tmp"), "saltnote-staging")
+    }
+    return base.apply { mkdirs() }.absolutePath
+}
+
+actual fun writeTempFileBytes(prefix: String, suffix: String, bytes: ByteArray): String {
+    val dir = if (AndroidPlatformContext.isInitialized()) {
+        AndroidPlatformContext.appContext.cacheDir
+    } else {
+        File(System.getProperty("java.io.tmpdir") ?: "/tmp")
+    }
+    val file = File.createTempFile(prefix, suffix, dir)
+    file.writeBytes(bytes)
+    return file.absolutePath
+}
+
+actual fun deleteTempFileQuietly(path: String) {
+    runCatching { File(path).delete() }
+}
+
+actual fun pickBackupSavePath(
+    initialDir: String,
+    suggestedName: String,
+    strings: SaltStrings,
+    onPicked: (String) -> Unit,
+    onError: (String) -> Unit,
+) {
+    val bridge = AndroidPlatformContext.backupSaveDocumentBridge
+    if (bridge == null) {
+        val fallbackDir = if (AndroidPlatformContext.isInitialized()) {
+            File(AndroidPlatformContext.appContext.filesDir, "backups").apply { mkdirs() }
+        } else {
+            File(initialDir).absoluteFile.parentFile ?: File(initialDir)
+        }
+        onPicked(File(fallbackDir, suggestedName).absolutePath)
+        return
+    }
+    bridge.invoke(suggestedName) { uri ->
+        if (uri != null) {
+            onPicked(uri.toString())
+        }
+    }
+}
+
+actual fun pickBackupArchivePath(
+    initialDir: String,
+    strings: SaltStrings,
+    onPicked: (String) -> Unit,
+    onError: (String) -> Unit,
+) {
+    val bridge = AndroidPlatformContext.backupOpenDocumentBridge
+    if (bridge == null) {
+        onError(strings.backupFailedPrefix + "Picker unavailable")
+        return
+    }
+    bridge.invoke { uri ->
+        if (uri != null) {
+            onPicked(uri.toString())
+        }
+    }
+}
+
+actual fun pickRestoreTargetDir(
+    initialDir: String,
+    strings: SaltStrings,
+    onPicked: (String) -> Unit,
+    onError: (String) -> Unit,
+) {
+    val parent = if (AndroidPlatformContext.isInitialized()) {
+        File(AndroidPlatformContext.appContext.filesDir, "vaults").apply { mkdirs() }
+    } else {
+        (File(initialDir).absoluteFile.parentFile ?: File(initialDir)).apply { mkdirs() }
+    }
+    onPicked(File(parent, "restored_${System.currentTimeMillis()}").absolutePath)
+}
+
+actual fun finalizeBackupSaveTarget(
+    stagedPath: String,
+    targetUriOrPath: String,
+    expectedSha256: String,
+): com.saltnote.bridge.BackupVerificationStatusDto {
+    if (!targetUriOrPath.startsWith("content://")) {
+        return com.saltnote.bridge.BackupVerificationStatusDto.Verified
+    }
+    if (!AndroidPlatformContext.isInitialized()) {
+        return com.saltnote.bridge.BackupVerificationStatusDto.PendingVerification
+    }
+    val resolver = AndroidPlatformContext.appContext.contentResolver
+    val uri = android.net.Uri.parse(targetUriOrPath)
+    val stagedFile = File(stagedPath)
+    try {
+        resolver.openOutputStream(uri, "wt")?.use { out ->
+            stagedFile.inputStream().use { inp -> inp.copyTo(out) }
+        } ?: resolver.openOutputStream(uri, "w")?.use { out ->
+            stagedFile.inputStream().use { inp -> inp.copyTo(out) }
+        } ?: error("Failed to open SAF output stream")
+
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        val rereadOk = runCatching {
+            resolver.openInputStream(uri)?.use { inp ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = inp.read(buf)
+                    if (n <= 0) break
+                    digest.update(buf, 0, n)
+                }
+                true
+            } ?: false
+        }.getOrDefault(false)
+        if (!rereadOk) {
+            return com.saltnote.bridge.BackupVerificationStatusDto.PendingVerification
+        }
+        val actualHex = digest.digest().joinToString("") { "%02x".format(it) }
+        return if (actualHex.equals(expectedSha256, ignoreCase = true)) {
+            com.saltnote.bridge.BackupVerificationStatusDto.Verified
+        } else {
+            com.saltnote.bridge.BackupVerificationStatusDto.PendingVerification
+        }
+    } finally {
+        runCatching { stagedFile.delete() }
+    }
+}
+
+actual fun prepareBackupArchiveForRead(uriOrPath: String): Pair<String, Boolean>? {
+    if (!uriOrPath.startsWith("content://")) {
+        return File(uriOrPath).takeIf { it.isFile }?.let { it.absolutePath to false }
+    }
+    if (!AndroidPlatformContext.isInitialized()) return null
+    val resolver = AndroidPlatformContext.appContext.contentResolver
+    val uri = android.net.Uri.parse(uriOrPath)
+    val tempFile = File.createTempFile("saltnote_restore_", ".saltbackup", AndroidPlatformContext.appContext.cacheDir)
+    return runCatching {
+        resolver.openInputStream(uri)?.use { inp ->
+            tempFile.outputStream().use { out -> inp.copyTo(out) }
+        } ?: error("Cannot open backup archive URI")
+        tempFile.absolutePath to true
+    }.onFailure {
+        runCatching { tempFile.delete() }
+    }.getOrNull()
+}

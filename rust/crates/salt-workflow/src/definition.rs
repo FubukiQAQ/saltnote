@@ -1,67 +1,15 @@
 use salt_types::{SaltError, SaltResult, StudyDraftParams};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub const DEFAULT_TEMPLATE_ID: &str = "builtin.pdf_study_notes_and_cards";
 pub const SOURCE_NODE: &str = "pdf.source";
 pub const EXTRACT_NODE: &str = "pdf.extract";
 pub const DRAFT_NODE: &str = "study.draft";
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct WorkflowDefinition {
-    pub schema_version: u32,
-    pub template_id: String,
-    pub name: String,
-    pub description: String,
-    pub revision: u32,
-    pub is_builtin: bool,
-    pub nodes: Vec<WorkflowNode>,
-    pub edges: Vec<WorkflowEdge>,
-    #[serde(default)]
-    pub layout: Option<WorkflowEditorLayout>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct WorkflowEditorLayout {
-    #[serde(default)]
-    pub nodes: BTreeMap<String, WorkflowNodeLayout>,
-    #[serde(default = "default_zoom")]
-    pub zoom: f64,
-}
-
-fn default_zoom() -> f64 {
-    1.0
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct WorkflowNodeLayout {
-    pub x: f64,
-    pub y: f64,
-    #[serde(default)]
-    pub collapsed: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct WorkflowNode {
-    pub node_id: String,
-    pub node_type: String,
-    pub node_version: u32,
-    #[serde(default = "empty_params")]
-    pub params: Value,
-}
-
-fn empty_params() -> Value {
-    json!({})
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkflowEdge {
-    pub from_node_id: String,
-    pub from_port: String,
-    pub to_node_id: String,
-    pub to_port: String,
-}
+pub use salt_types::{WorkflowDefinition, WorkflowEdge, WorkflowEditorLayout, WorkflowNode, WorkflowNodeLayout};
+fn empty_params() -> Value { json!({}) }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum PortDataType {
@@ -199,15 +147,6 @@ pub(crate) fn params<T: serde::de::DeserializeOwned>(node: &WorkflowNode) -> Sal
     serde_json::from_value(node.params.clone()).map_err(|e| {
         SaltError::InvalidInput(format!("Invalid parameters for {}: {e}", node.node_id))
     })
-}
-
-impl WorkflowDefinition {
-    pub(crate) fn node(&self, node_type: &str) -> &WorkflowNode {
-        self.nodes
-            .iter()
-            .find(|node| node.node_type == node_type)
-            .expect("validated workflow has each required node")
-    }
 }
 
 pub fn validate_workflow(definition: &WorkflowDefinition) -> SaltResult<()> {

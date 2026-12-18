@@ -26,6 +26,8 @@ class MainActivity : ComponentActivity() {
     private var pendingMicPermissionCallback: ((Boolean) -> Unit)? = null
     private var pendingFolderTreeCallback: ((Uri?) -> Unit)? = null
     private var pendingMaterialPickerCallback: ((Uri?) -> Unit)? = null
+    private var pendingBackupSaveCallback: ((Uri?) -> Unit)? = null
+    private var pendingBackupOpenCallback: ((Uri?) -> Unit)? = null
 
     private val cameraPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -52,6 +54,20 @@ class MainActivity : ComponentActivity() {
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
             val callback = pendingMaterialPickerCallback
             pendingMaterialPickerCallback = null
+            callback?.invoke(uri)
+        }
+
+    private val backupSaveLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri: Uri? ->
+            val callback = pendingBackupSaveCallback
+            pendingBackupSaveCallback = null
+            callback?.invoke(uri)
+        }
+
+    private val backupOpenLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+            val callback = pendingBackupOpenCallback
+            pendingBackupOpenCallback = null
             callback?.invoke(uri)
         }
 
@@ -87,6 +103,14 @@ class MainActivity : ComponentActivity() {
         AndroidPlatformContext.folderTreePickerBridge = { onResult ->
             pendingFolderTreeCallback = onResult
             folderTreePickerLauncher.launch(null)
+        }
+        AndroidPlatformContext.backupSaveDocumentBridge = { suggestedName, onResult ->
+            pendingBackupSaveCallback = onResult
+            backupSaveLauncher.launch(suggestedName)
+        }
+        AndroidPlatformContext.backupOpenDocumentBridge = { onResult ->
+            pendingBackupOpenCallback = onResult
+            backupOpenLauncher.launch(arrayOf("application/octet-stream", "*/*"))
         }
         AndroidPlatformContext.materialFilePickerBridge = { onResult ->
             if (pendingMaterialPickerCallback == null) {
@@ -180,6 +204,8 @@ class MainActivity : ComponentActivity() {
             AndroidPlatformContext.micPermissionBridge = null
             AndroidPlatformContext.folderTreePickerBridge = null
             AndroidPlatformContext.materialFilePickerBridge = null
+            AndroidPlatformContext.backupSaveDocumentBridge = null
+            AndroidPlatformContext.backupOpenDocumentBridge = null
         }
         SaltClientRegistry.isMainActivityActive.set(false)
         appState?.dispose()

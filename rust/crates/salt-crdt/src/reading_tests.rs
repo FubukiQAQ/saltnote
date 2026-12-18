@@ -738,6 +738,7 @@ fn split_and_source_inheritance_share_one_wal_record_and_sync() {
         reviewed_at_utc: now_utc_ms(),
         duration_ms: 1,
         device_id: vault.device_state().device_id,
+        operation_id: None,
     };
     vault.append_review_log(&page_id, &log).unwrap();
     let drafts = [

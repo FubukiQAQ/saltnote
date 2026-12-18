@@ -4,8 +4,17 @@ use salt_crdt::VaultStore;
 use salt_router::SecretResolver;
 use salt_types::{
     new_ulid, redact_sensitive_text, sha256_hex, validate_router_config_no_plaintext_keys,
-    DeviceManifest, SaltError, SaltResult, SyncNetworkPolicy, SyncReport, WebDavConfig,
+    AssetRetentionScope, DeviceManifest, RemoteCompatibilityStatus, SaltError, SaltResult,
+    SyncNetworkPolicy, SyncReport, WebDavConfig, WebDavRemoteCheckResult, VAULT_FORMAT_VERSION,
 };
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RemoteVaultMeta {
+    vault_id: String,
+    format_version: u32,
+    min_compatible_version: u32,
+}
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -88,6 +97,93 @@ impl WebDavSyncClient {
             .await
     }
 
+    /// Preflights a WebDAV remote before writing: checks remote vault identity, format version,
+    /// legacy v0.8 isolation guard, and whether remote config exists (Section 9.1).
+    pub async fn check_remote_compatibility(
+        &self,
+        vault: &VaultStore,
+    ) -> SaltResult<WebDavRemoteCheckResult> {
+        let mut report = SyncReport::default();
+        let meta_path = ".saltnote/sync/vault_meta.json";
+        let config_exists = self
+            .retry_op(&mut report, || self.op.exists(".saltnote/config/router.json"))
+            .await
+            .unwrap_or(false);
+        let remote_meta: Option<RemoteVaultMeta> = match self
+            .retry_op_raw(&mut report, || self.op.read(meta_path))
+            .await
+        {
+            Ok(bytes) => serde_json::from_slice(&bytes.to_vec()).ok(),
+            Err(err) if err.kind() == ErrorKind::NotFound => None,
+            Err(err) if err.kind() == ErrorKind::PermissionDenied => {
+                return Err(SaltError::Sync(
+                    "WebDAV authentication failed (401/403): update WebDAV credentials in Sync Settings".into(),
+                ));
+            }
+            Err(_) => None,
+        };
+        let manifest_list = self
+            .retry_op_raw(&mut report, || self.op.list(".saltnote/sync/manifests/"))
+            .await
+            .unwrap_or_default();
+        let has_existing_data = !manifest_list.is_empty() || config_exists;
+        let local_vault_id = vault.vault_id();
+
+        if let Some(meta) = remote_meta {
+            if meta.format_version > VAULT_FORMAT_VERSION {
+                return Ok(WebDavRemoteCheckResult {
+                    status: RemoteCompatibilityStatus::UnsupportedFutureRemote,
+                    remote_vault_id: Some(meta.vault_id),
+                    remote_format_version: Some(meta.format_version),
+                    has_existing_data,
+                    config_exists,
+                    message: format!(
+                        "Remote uses newer vault format v{} (local supports v{})",
+                        meta.format_version, VAULT_FORMAT_VERSION
+                    ),
+                });
+            }
+            if meta.vault_id != local_vault_id && has_existing_data {
+                return Ok(WebDavRemoteCheckResult {
+                    status: RemoteCompatibilityStatus::RemoteMismatchNeedsConfirm,
+                    remote_vault_id: Some(meta.vault_id),
+                    remote_format_version: Some(meta.format_version),
+                    has_existing_data,
+                    config_exists,
+                    message: "Remote directory belongs to a different Vault ID; confirm merge or choose a fresh remote folder".into(),
+                });
+            }
+            return Ok(WebDavRemoteCheckResult {
+                status: RemoteCompatibilityStatus::Compatible,
+                remote_vault_id: Some(meta.vault_id),
+                remote_format_version: Some(meta.format_version),
+                has_existing_data,
+                config_exists,
+                message: "Remote vault format is compatible".into(),
+            });
+        }
+
+        if has_existing_data && vault.has_v1_rc_semantics() {
+            return Ok(WebDavRemoteCheckResult {
+                status: RemoteCompatibilityStatus::LegacyRemoteRequiresIsolation,
+                remote_vault_id: None,
+                remote_format_version: Some(1),
+                has_existing_data,
+                config_exists,
+                message: "Remote directory contains unversioned v0.8 sync data; migrate to a new isolated remote folder before writing v1.0-RC study/trash events".into(),
+            });
+        }
+
+        Ok(WebDavRemoteCheckResult {
+            status: RemoteCompatibilityStatus::Compatible,
+            remote_vault_id: None,
+            remote_format_version: None,
+            has_existing_data,
+            config_exists,
+            message: "Remote directory is ready".into(),
+        })
+    }
+
     /// Executes sync with a caller-supplied `SyncNetworkPolicy` (Metered-Network Guard).
     /// On cellular/metered links (`allow_large_assets == false`), `.delta` packets, 320px thumbnails,
     /// Opus voice memos, and Halo WebP slices sync immediately while >2MB assets wait for Wi-Fi.
@@ -102,6 +198,19 @@ impl WebDavSyncClient {
         }
 
         let mut report = SyncReport::default();
+
+        // Check remote compatibility BEFORE writing any new v1.0-RC deltas!
+        let compat = self.check_remote_compatibility(vault).await?;
+        match compat.status {
+            RemoteCompatibilityStatus::UnsupportedFutureRemote => {
+                return Err(SaltError::UnsupportedFormat(compat.message));
+            }
+            RemoteCompatibilityStatus::LegacyRemoteRequiresIsolation => {
+                return Err(SaltError::Sync(compat.message));
+            }
+            RemoteCompatibilityStatus::Compatible
+            | RemoteCompatibilityStatus::RemoteMismatchNeedsConfirm => {}
+        }
 
         // 1. Flush local dirty Loro changes to append-only single-writer `.delta` files
         let _ = vault.flush_all_dirty_deltas()?;
@@ -120,16 +229,40 @@ impl WebDavSyncClient {
             "assets/",
         ] {
             if let Err(err) = self.retry_op_raw(&mut report, || self.op.create_dir(dir)).await {
+                if err.kind() == ErrorKind::PermissionDenied {
+                    return Err(SaltError::Sync(
+                        "WebDAV authentication failed (401/403): update WebDAV credentials in Sync Settings".into(),
+                    ));
+                }
                 if !is_ignorable_mkdir_error(&err) {
                     return Err(SaltError::Sync(redact_sensitive_text(&err.to_string())));
                 }
             }
         }
 
-        let priority_map: HashMap<String, bool> = vault
+        // Publish remote vault metadata once if absent (marks directory as v1.0-RC compatible)
+        if compat.remote_format_version.is_none() {
+            let meta = RemoteVaultMeta {
+                vault_id: vault.vault_id(),
+                format_version: VAULT_FORMAT_VERSION,
+                min_compatible_version: 1,
+            };
+            if let Ok(meta_bytes) = serde_json::to_vec_pretty(&meta) {
+                let _ = self
+                    .atomic_put_move(".saltnote/sync/vault_meta.json", meta_bytes, &mut report)
+                    .await;
+            }
+        }
+
+        let retained_all =
+            vault.collect_referenced_assets_with_retention(AssetRetentionScope::FullRetention);
+        let mut priority_map: HashMap<String, bool> = vault
             .collect_referenced_assets()
             .into_iter()
             .collect();
+        for rel in retained_all {
+            priority_map.entry(rel).or_insert(false);
+        }
 
         // 2. Upload immutable assets with HEAD existence check & metered-network size guard
         let local_assets_dir = vault.paths().assets_dir();
@@ -193,13 +326,16 @@ impl WebDavSyncClient {
                 .await?;
         }
 
-        // 4. Upload safe config files (never contains API keys; never touches `.saltnote/local/`)
-        for cfg_name in ["router.json", "halo_presets.json"] {
-            let local_p = vault.paths().config_dir().join(cfg_name);
-            if local_p.exists() {
-                let bytes = fs::read(&local_p).map_err(|e| SaltError::Io(e.to_string()))?;
-                let remote_p = format!(".saltnote/config/{cfg_name}");
-                let _ = self.atomic_put_move(&remote_p, bytes, &mut report).await;
+        // 4. Upload safe config files ONLY when not blocked by unreviewed restored config guard
+        // (prevents a freshly restored vault with blank/stripped router config from overwriting remote!)
+        if !vault.has_unreviewed_restored_config() {
+            for cfg_name in ["router.json", "halo_presets.json"] {
+                let local_p = vault.paths().config_dir().join(cfg_name);
+                if local_p.exists() {
+                    let bytes = fs::read(&local_p).map_err(|e| SaltError::Io(e.to_string()))?;
+                    let remote_p = format!(".saltnote/config/{cfg_name}");
+                    let _ = self.atomic_put_move(&remote_p, bytes, &mut report).await;
+                }
             }
         }
 
@@ -283,8 +419,7 @@ impl WebDavSyncClient {
                     )));
                 }
 
-                vault.import_delta_packet_bytes(&data)?;
-                vault.update_peer_watermark(&peer_manifest.device_id, delta.seq)?;
+                vault.import_remote_delta(&data, &peer_manifest.device_id, delta.seq)?;
                 report.downloaded_deltas += 1;
             }
         }

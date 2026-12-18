@@ -1,6 +1,6 @@
-# SaltNote 系统架构参考文档（v0.8-beta）
+# SaltNote 系统架构参考文档（v1.0.0-rc.1）
 
-> 本文档面向开发者日常架构调阅与跨端联调维护，基于当前代码库 **v0.8-beta（Android `versionCode = 9`、`versionName = "0.8.0-beta"`）** 整理，涵盖跨端分层、Loro CRDT 与 SQLite 双层存储、UniFFI 桥接、核心子系统（双模画布、文档交互与严格选区 SaltHalo、双模式资料夹、PDF 应用内阅读与批注 / 资料反向引用 / Salt Atlas 学习地图 / 空白画布主动回忆 Salt Recall、PDF 工作流与节点契约、BYOK 路由与只读模型发现、AI 学习与同步）、隐私边界不变量、Compose 平台层与设置状态契约以及构建排障速查。
+> 本文档面向开发者日常架构调阅与跨端联调维护，基于当前代码库 **v1.0.0-rc.1（Android `versionCode = 10`、`versionName = "1.0.0-rc.1"`，`applicationId = "com.saltnote.alpha"`）** 整理，涵盖跨端分层、Loro CRDT 与 SQLite / `salt-backup` 存储体系、UniFFI `SaltEngine` + `VaultRecoveryService` 双门面、核心子系统（双模画布、文档严格选区、双模式资料夹、PDF 应用内阅读与批注 / 反查 / Salt Atlas / Salt Recall、学习目标与今日动态排程、Salt Exam 闭卷测验与错题复练、回收站与版本历史、加密完整备份与冷重启恢复、BYOK 路由与隐私边界、双引擎同步）以及构建验证速查。
 
 ---
 
@@ -17,7 +17,8 @@ SaltNote 是一款**本地优先（Local-First）、零中心后端依赖、支�
 
 | 层次 | 关键技术 / Crate / 依赖 | 版本 | 主要职责 |
 | :--- | :--- | :--- | :--- |
-| **SaltNote** | Android 应用版本 | `v0.8-beta` / `0.8.0-beta` | `versionCode = 9` |
+| **SaltNote** | Android / Desktop 应用版本 | `v1.0.0-rc.1` / `1.0.0-rc.1` | Android `versionCode = 10`（`com.saltnote.alpha`），Desktop 安装包数字版本 `1.0.0` |
+| **加密完整备份** | `salt-backup` (`age` + `zip`) | `0.13` / `9.10` (`deflate-flate2-zlib-rs`) | 纯 Rust 流式 scrypt + ChaCha20-Poly1305 加密 ZIP64 `.saltbackup` 归档与严格预检验签 |
 | **Android & Kotlin** | AGP / Kotlin / Compose Multiplatform | `9.1.0` / `2.3.20` / `1.10.2` | 跨平台 UI 框架与 Android 构建工具链（`minSdk 29` / `targetSdk 36` / `compileSdk 37`） |
 | **跨语言桥接** | `uniffi` + `uniffi-bindgen` / JNA | `0.28.3` / `5.16.0` | 生成 Kotlin 绑定、`async_runtime = "tokio"` 异步服务与回调接口 |
 | **CRDT 文档核心** | `loro` / `sha2` / `chrono` | `1.10` | Loro 多容器 CRDT 文档、本地 WAL 崩溃恢复、`.md` 投影、内容寻址资产哈希与工作流原子提交 |
@@ -37,12 +38,14 @@ flowchart TD
     AND[":app:androidApp\n(MainActivity / ShareIngestActivity / Widget / QuickTiles / FileProvider / PdfRenderer)"] --> UI
     UI[":app:composeApp\n(Compose Multiplatform UI + SaltAppState + MaterialStudyState + SettingsState + PlatformHooks)"] --> NB
     NB[":app:nativeBridge\n(SaltNoteClient / Reading & LearningMap & Recall & WorkflowModels / SecretVault / UniFFI)"] -->|"JNI / JNA"| FFI
-    FFI["salt-ffi (saltnote_ffi)\nGlobal Tokio Facade + Reader / Recall / Workflow & Discovery Exports + FfiError"] --> CRDT["salt-crdt\n(Loro CRDT + WAL + Reading / Recall / Workflow Atomic Commit)"]
+    FFI["salt-ffi (saltnote_ffi)\nSaltEngine + 独立 VaultRecoveryService + FfiError"] --> CRDT["salt-crdt\n(Loro CRDT + WAL/锁 + 计划/测验/回收站原子提交)"]
+    FFI --> BACKUP["salt-backup\n(Pure-Rust age + ZIP64 流式加密备份与安全解包)"]
     FFI --> CANVAS["salt-canvas\n(1Euro + rstar R-Tree + Bounded WebP Recall Slicing)"]
-    FFI --> WORKFLOW["salt-workflow\n(lopdf Reader & Extract + Node DAG + Recall Drafts + workflow.sqlite)"]
-    FFI --> INTEL["salt-intel\n(SQLite FTS5 + Chunks + Material Backlinks + Salt Atlas + FSRS 7)"]
-    FFI --> ROUTER["salt-router\n(BYOK Router + Model Discovery + Study Draft + Vision Recall Eval + Privacy Guard)"]
-    FFI --> SYNC["salt-sync\n(WebDAV + QUIC SLTV2 + SaltRelay)"]
+    FFI --> WORKFLOW["salt-workflow\n(lopdf Reader & Extract + DAG + Recall/Exam + history.sqlite)"]
+    FFI --> INTEL["salt-intel\n(SQLite FTS5 + Planner + Mistakes + Backlinks + Atlas + FSRS 7)"]
+    FFI --> ROUTER["salt-router\n(BYOK Router + Model Discovery + Recall & Exam AI + Privacy Guard)"]
+    FFI --> SYNC["salt-sync\n(WebDAV Remote Compat + QUIC SLTV2 + SaltRelay)"]
+    BACKUP --> TYPES
     WORKFLOW --> CRDT
     WORKFLOW --> ROUTER
     SYNC --> CRDT
@@ -63,14 +66,15 @@ flowchart TD
 
 | Crate / Binary | 核心源码 | 职责摘要 |
 | :--- | :--- | :--- |
-| `salt-types` | [lib.rs](../rust/crates/salt-types/src/lib.rs), [workflow.rs](../rust/crates/salt-types/src/workflow.rs), [reading.rs](../rust/crates/salt-types/src/reading.rs), [learning_map.rs](../rust/crates/salt-types/src/learning_map.rs), [recall.rs](../rust/crates/salt-types/src/recall.rs) | 全局错误 `SaltError`、笔刷与盐晕预设、资料模型、`LocalUiPrefs`、v0.7.1-beta 模型目录类型、v0.7b 工作流数据契约与 `salt-material://` 链接净化；v0.8-beta 新增三类锚点与页几何坐标变换（`PageGeometry`/`PageTransform`）、批注与 PDF 笔迹输入/DTO、反查与 Salt Atlas 统计/范围过滤类型（`ReviewScope::Material`）、主动回忆状态机/预览清单/回执 DTO 与校验规则 |
-| `salt-canvas` | [lib.rs](../rust/crates/salt-canvas/src/lib.rs) | `OneEuroFilter` 笔迹平滑、16B/点二进制压缩、LOD 三角网格细分、`CanvasSpatialIndex` (`rstar`) 视口/橡皮擦/套索查询、WebP 切片渲染、v0.8-beta 内存有界主动回忆作答切片 `render_recall_answer_slices`（长边 ≤ 1280 px、≤ 4 片、跳过空白区且绝不写入 `assets/`）、Markdown 游标上下文提取 |
-| `salt-crdt` | [lib.rs](../rust/crates/salt-crdt/src/lib.rs), [workflow.rs](../rust/crates/salt-crdt/src/workflow.rs), [reading.rs](../rust/crates/salt-crdt/src/reading.rs), [recall.rs](../rust/crates/salt-crdt/src/recall.rs) | `VaultPaths`、`VaultStore`、`DeltaPacket`、多画布/多子文档/每页 `materials` CRDT 存储、`wal.bin` 崩溃恢复、`MAX_VAULT_MATERIAL_BYTES` (100 MiB) 校验导入、`replace_leech_card_with_splits`（v0.8 同步继承 `card_source_refs`）、v0.7b `commit_material_workflow`、v0.8-beta 批注/独立 PDF 手写/摘录/回执（`reading.rs`）与空白回忆原子提交/回执/独立 `recall_ink` 及「复制到笔记画布」（`recall.rs`） |
-| `salt-workflow` | [lib.rs](../rust/crates/salt-workflow/src/lib.rs), [pdf.rs](../rust/crates/salt-workflow/src/pdf.rs), [definition.rs](../rust/crates/salt-workflow/src/definition.rs), [store.rs](../rust/crates/salt-workflow/src/store.rs), [reader.rs](../rust/crates/salt-workflow/src/reader.rs), [recall.rs](../rust/crates/salt-workflow/src/recall.rs) | `lopdf` 逐页正文提取与安全预算、工作流节点图契约与模板 CRUD；v0.8-beta 新增不可变 `ReaderManager` 阅读会话（OS 锁孤儿快照清理、版本哈希复核、分批可取消跨页查找、本机 `reader_prefs` 持久化）与本机空白回忆草稿状态机（`recall_attempts` / `recall_strokes` 表、乐观修订号、崩溃恢复） |
-| `salt-intel` | [lib.rs](../rust/crates/salt-intel/src/lib.rs), [material_links.rs](../rust/crates/salt-intel/src/material_links.rs), [atlas.rs](../rust/crates/salt-intel/src/atlas.rs) | `IntelEngine`、`pages_fts`、`page_chunks`/`chunks_fts` 与 `chunk_embeddings` 混合 RRF 检索、`fsrs_card_state` 调度、`compute_learning_insights`、`is_leech_card`；v0.8-beta 新增可重建资料反查索引（4 张 `material_*` 表、增量刷新与隐私过滤）、Salt Atlas 学习地图聚合与优先复习排序、`ReviewScope::Material` 定向微复习与回忆相似卡提示 |
-| `salt-router` | [lib.rs](../rust/crates/salt-router/src/lib.rs) | `SaltRouter`、`enforce_privacy_guard`、SSE 多轮对话 `stream_chat`、Active Recall 工具、PDF 学习草稿生成、跨协议只读模型发现 `discover_models`、Embeddings 与 Inbox 多模态富化；v0.8-beta 新增四协议多图回忆对照 `evaluate_material_recall`（PNG/WebP 自动识别、硬隐私前置拦截、严格不降级返回 `vision_unsupported`、结构/出处严格校验与 `salt-material://` 净化） |
-| `salt-sync` | [lib.rs](../rust/crates/salt-sync/src/lib.rs), [p2p.rs](../rust/crates/salt-sync/src/p2p.rs), [webdav.rs](../rust/crates/salt-sync/src/webdav.rs) | `WebDavSyncClient`（OpenDAL 单写者同步）与 `LanP2pNode`（mDNS + UDP Beacon + QUIC mTLS 1.3 `SLTV2`，单包 `MAX_PACKET_LORO_BYTES = 64 MiB` + `SaltRelay` 中继） |
-| `salt-ffi` | [lib.rs](../rust/crates/salt-ffi/src/lib.rs), [workflow.rs](../rust/crates/salt-ffi/src/workflow.rs), [reader.rs](../rust/crates/salt-ffi/src/reader.rs), [recall.rs](../rust/crates/salt-ffi/src/recall.rs) | `saltnote_ffi` 动态库总门面，导出 `SaltEngine`（含资料管理、PDF 工作流、只读模型发现、v0.8-beta 20 个阅读/批注/Atlas 接口与 `StudyProgressListener` 回调、15 个空白回忆与带客户端 `preview_token` 防漂移校验的 AI 回忆评估接口、反查与索引重建接口）、`InboxService` / `IntelService`（含 `build_material_review_session`）与跨平台回调接口 |
+| `salt-types` | [lib.rs](../rust/crates/salt-types/src/lib.rs), [plan.rs](../rust/crates/salt-types/src/plan.rs), [exam.rs](../rust/crates/salt-types/src/exam.rs), [recovery.rs](../rust/crates/salt-types/src/recovery.rs), [workflow.rs](../rust/crates/salt-types/src/workflow.rs), [reading.rs](../rust/crates/salt-types/src/reading.rs), [learning_map.rs](../rust/crates/salt-types/src/learning_map.rs), [recall.rs](../rust/crates/salt-types/src/recall.rs) | 全局错误 `SaltError` 与稳定错误码、格式版本常量、笔刷与盐晕预设、资料/阅读/反查/Atlas/回忆模型；v1.0-RC 新增学习目标与计划事件 DTO、Salt Exam 毫分制计分/客观自动判分/闭卷视图/错题 DTO、完整备份/恢复/体检/诊断/回收站/版本历史与远端兼容性契约 |
+| `salt-backup` | [lib.rs](../rust/crates/salt-backup/src/lib.rs) | v1.0-RC 新增纯 Rust 流式加密归档库（`age` scrypt + ChaCha20-Poly1305 + ZIP64），提供路径穿越/符号链接/大小写碰撞/未知必需组件/体积上限与 EOF 完整认证预检及临时目录清理 |
+| `salt-canvas` | [lib.rs](../rust/crates/salt-canvas/src/lib.rs) | `OneEuroFilter` 笔迹平滑、16B/点二进制压缩、LOD 三角网格细分、`CanvasSpatialIndex` (`rstar`) 视口/橡皮擦/套索查询、WebP 切片渲染、有界 WebP 回忆/测验手写作答切片与 Markdown 游标上下文提取 |
+| `salt-crdt` | [lib.rs](../rust/crates/salt-crdt/src/lib.rs), [recovery.rs](../rust/crates/salt-crdt/src/recovery.rs), [study_plan.rs](../rust/crates/salt-crdt/src/study_plan.rs), [exam.rs](../rust/crates/salt-crdt/src/exam.rs), [trash.rs](../rust/crates/salt-crdt/src/trash.rs), [workflow.rs](../rust/crates/salt-crdt/src/workflow.rs), [reading.rs](../rust/crates/salt-crdt/src/reading.rs), [recall.rs](../rust/crates/salt-crdt/src/recall.rs) | `VaultPaths`、`VaultStore`、独占 `writer.lock` 与维护锁、只读 `inspect_vault`、WAL `sync_data` + 截断前取证拷贝、升级检查点与冷重启逻辑哈希校验、脱敏便携配置、根文档学习目标/计划事件事务与多端冲突收敛、基于 `operation_id` 的幂等复习日志、`commit_exam_review` 单页原子提交、`trash_events` 统一墓碑与安全恢复 |
+| `salt-workflow` | [lib.rs](../rust/crates/salt-workflow/src/lib.rs), [exam.rs](../rust/crates/salt-workflow/src/exam.rs), [history.rs](../rust/crates/salt-workflow/src/history.rs), [portable.rs](../rust/crates/salt-workflow/src/portable.rs), [store.rs](../rust/crates/salt-workflow/src/store.rs), [pdf.rs](../rust/crates/salt-workflow/src/pdf.rs), [reader.rs](../rust/crates/salt-workflow/src/reader.rs), [recall.rs](../rust/crates/salt-workflow/src/recall.rs) | `lopdf` 逐页正文提取与安全预算、工作流节点图与模板、`ReaderManager` 只读阅读快照、本机回忆草稿；v1.0-RC 新增 `workflow.sqlite` 版本化迁移与 Salt Exam 6 张表（离线 SplitMix64 组卷、防时钟回拨计时、崩溃恢复）、独立本机版本历史库 `HistoryStore`（`history.sqlite` + `history_blobs/`、10 分钟节流、段落 LCS Diff 与副本/覆写恢复）以及便携草稿导入导出 |
+| `salt-intel` | [lib.rs](../rust/crates/salt-intel/src/lib.rs), [planner.rs](../rust/crates/salt-intel/src/planner.rs), [exam_index.rs](../rust/crates/salt-intel/src/exam_index.rs), [material_links.rs](../rust/crates/salt-intel/src/material_links.rs), [atlas.rs](../rust/crates/salt-intel/src/atlas.rs) | `IntelEngine`、`pages_fts`、分块向量混合 RRF、`fsrs_card_state`、资料反查（含 `ExamItem`/`Mistake`）、Salt Atlas（含 `exam_count`/`open_mistake_count`）；v1.0-RC 新增纯函数今日/7 天排程器与错题跨自然日晋级投影 |
+| `salt-router` | [lib.rs](../rust/crates/salt-router/src/lib.rs), [exam_ai.rs](../rust/crates/salt-router/src/exam_ai.rs) | `SaltRouter`、`enforce_privacy_guard`、SSE 多轮对话、只读四协议模型发现、PDF 工作流与视觉回忆对照；v1.0-RC 新增四协议 Salt Exam 出题与主观题批改（前置零秘钥隐私拦截与单题失败隔离） |
+| `salt-sync` | [lib.rs](../rust/crates/salt-sync/src/lib.rs), [p2p.rs](../rust/crates/salt-sync/src/p2p.rs), [webdav.rs](../rust/crates/salt-sync/src/webdav.rs) | `WebDavSyncClient`（新增 `.saltnote/sync/vault_meta.json` 远端兼容性预检、恢复配置防上传守卫与 `FullRetention` 资产同步）与 `LanP2pNode`（QUIC mTLS 1.3 `SLTV2` + `SaltRelay`） |
+| `salt-ffi` | [lib.rs](../rust/crates/salt-ffi/src/lib.rs), [maintenance.rs](../rust/crates/salt-ffi/src/maintenance.rs), [plan.rs](../rust/crates/salt-ffi/src/plan.rs), [exam.rs](../rust/crates/salt-ffi/src/exam.rs), [workflow.rs](../rust/crates/salt-ffi/src/workflow.rs), [reader.rs](../rust/crates/salt-ffi/src/reader.rs), [recall.rs](../rust/crates/salt-ffi/src/recall.rs) | `saltnote_ffi` 双门面：导出活跃 Vault `SaltEngine`（含计划、Salt Exam、错题、回收站、版本历史、体检、加密备份、诊断与远端兼容预检全套接口）以及打开前独立无状态 `VaultRecoveryService` |
 | `uniffi-bindgen` | `rust/uniffi-bindgen` | 构建期从 `saltnote_ffi` 产物生成 Kotlin UniFFI 绑定 |
 
 ### Gradle 模块（[settings.gradle.kts](../settings.gradle.kts)）
@@ -100,8 +104,12 @@ flowchart TD
     │   ├── manifests/{device_id}.json          # 各设备版本向量 (Version Vector) 与清单
     │   └── deltas/{device_id}/{ts}_{seq}.delta # 序列化 DeltaPacket 增量包
     └── local/                                  # [同步硬编码忽略] 严禁上传 WebDAV 或写入 CRDT delta
-        ├── index.sqlite                        # SQLite WAL 派生检索/FSRS/分块向量/资料反查与 Atlas 索引库
-        ├── workflow.sqlite                     # 本机 PDF 提取缓存、工作流模板/审核草稿、阅读偏好 (reader_prefs) 与回忆草稿 (recall_attempts / recall_strokes)
+        ├── index.sqlite                        # SQLite WAL 派生检索/FSRS/分块向量/资料反查/Atlas/错题索引库
+        ├── workflow.sqlite                     # 本机 PDF 缓存、工作流、阅读偏好、回忆草稿与 Salt Exam 6 张草稿表
+        ├── history.sqlite                      # v1.0-RC 本机版本历史索引库（自动节流/删前/固定快照元数据）
+        ├── history_blobs/                      # v1.0-RC 内容寻址版本历史快照正文与笔迹载荷
+        ├── writer.lock                         # v1.0-RC 独占写者文件锁，防止多进程并发写入损坏 Vault
+        ├── config_sync_guard.json              # v1.0-RC 恢复后配置未复核守卫（防止自动上传脱敏配置）
         ├── workflow_snapshots/                 # 工作流只读运行快照（运行结束或清理时回收）
         ├── reader_snapshots/                   # v0.8-beta 阅读会话只读快照（按 owner-<ulid> 进程锁目录隔离，关闭释放、重启清理孤儿）
         ├── wal.bin                             # 本地崩溃恢复预写日志 (Write-Ahead Log)
@@ -118,6 +126,7 @@ flowchart TD
 - **根文档 `VAULT_ROOT_DOC_ID` (`"__vault_root__"`)**
   - `inbox`（`LoroMap`）：v0.1 兼容采集容器（只读/迁移保留）。
   - `inbox_v2`（`LoroMap`）：v0.2+ 并发安全盐池，各字段独立键写入，支持多端并发 AI 富化与 `consume_into_page` 归档不互相覆盖。
+  - `study_goals` / `study_goal_revisions` / `plan_events`（`LoroMap` / `LoroList`）：v1.0-RC 新增，由 `commit_root_edit` 写入，存储多目标范围与预算、多端并发修订候选与冲突收敛记录，以及追加式计划任务事件日志。
 - **单页文档（每个 `page_id` 对应独立 `LoroDoc`）**
   - `meta` (`LoroMap`)：`page_id`、`title`、`mode` (`study` / `journal`)、`is_private`、`tags`、`created_at_utc`、`updated_at_utc`、`is_deleted`（墓碑删除防复活）。
   - `body` (`LoroText`)：主文档（`MAIN_DOC_ID = "main"`）Markdown 正文。
@@ -130,6 +139,7 @@ flowchart TD
   - `material_source_refs` / `card_source_refs` / `workflow_receipts` (`LoroMap`)：v0.7b 新增，分别存储资料段落出处（`ref_id -> MaterialSourceRef`）、闪卡与出处的关联映射（`card_id -> Vec<ref_id>`，独立于 `cards` 以兼容旧版编辑卡片时的 JSON 序列化），以及工作流提交幂等回执（`run_id -> WorkflowCommitReceipt`）；三者与新子文档、选中卡片在同一 `commit_page_edit` WAL 事务中原子落盘并随页面 `.delta` 同步。
   - `material_anchor_details` / `pdf_annotations` / `pdf_ink` / `study_receipts` (`LoroMap`)：v0.8-beta 新增，向后兼容扩展三类原文锚点详情（`paragraph` / `region` / `page` + `PageGeometry`）、PDF 批注（墓碑删除防复活）、独立按页量化压缩的 PDF 手写笔迹（绝不混入页面 `canvas`/`canvas_meta`），以及基于 `operation_id` 的幂等提交回执；全部纳入 `compute_page_state_hash` 规范化哈希校验。
   - `recall_records` / `recall_ink` / `recall_receipts` (`LoroMap`)：v0.8-beta 新增，以 `attempt_id` 为幂等键通过 `VaultStore::commit_recall_review` 在单次 WAL 事务中原子落盘已确认回忆记录、独立按需加载的回忆原笔迹（与普通笔记画布彻底分离，用户主动点击「复制到笔记画布」才创建独立可编辑副本）、选中补救卡、可选纠错子文档与回执。未确认的本机草稿与未采纳 AI 建议仅驻留 `workflow.sqlite`，绝不进入 CRDT 与同步。
+  - `exam_records` / `exam_ink` / `mistake_events` / `exam_receipts` / `trash_events` (`LoroMap` / `LoroList`)：v1.0-RC 新增，以 `commit_hash` 单页原子幂等写入确认后的 Salt Exam 测验记录、独立测验笔迹、错题事件流与回执（绝不伪造 `fsrs_logs`），以及覆盖页面/子文档/画布/资料/卡片/记录的统一墓碑与恢复事件流（全部纳入 `canonical_study_state` 逻辑哈希）。
 - **持久化、WAL 压缩与安全边界**：所有对 `LoroDoc` 的修改先受 `wal_lock` 保护写入 `.saltnote/local/wal.bin`；`VaultStore::open` 启动时先重放磁盘 `deltas/`，再重放未刷盘的 `wal.bin`；`flush_page_delta` 仅在落盘前后 `oplog_vv` 未继续变化时移除脏标记，防止并发写入漏刷盘；`flush_all_dirty_deltas()` 在全部干净落盘后通过 `try_compact_wal_if_clean()` 严格按锁序安全截断压缩 `wal.bin`；`import_delta_packet_bytes` 强制校验 `device_id`/`page_id` 合法路径段以防目录穿越；Markdown 导出使用 `page_id` 末尾 8 位随机段避免同名碰撞并禁止导出到当前 Vault 内部；Leech 卡拆分（`replace_leech_card_with_splits`）在单次 WAL 写入中同时归档原卡并生成 1–3 张新原子卡，保留复习日志完整性。
 
 ### 3.3 SQLite 派生索引 Schema（`IntelEngine` in [salt-intel](../rust/crates/salt-intel/src/lib.rs)）
@@ -359,13 +369,13 @@ flowchart LR
 
 | 验证目标 | 执行命令 | 备注 |
 | :--- | :--- | :--- |
-| **Rust 工作区单测与混沌测试** | `cd rust; cargo test --workspace --locked --no-fail-fast` | 涵盖 CRDT 收敛、WAL 压缩与回滚、FSRS、FTS5/向量混合、Router SSE / 模型发现 / 四协议视觉回忆对照与隐私守卫、QUIC/WebDAV 混沌、v0.7b 工作流与 v0.8-beta 阅读/批注/反查/Atlas/主动回忆/两设备真 P2P 同步收敛与同步体积验证（**151 passed, 0 failed**；另含 1 项 `--release --ignored` 300 页/1,000 卡/500 笔基准测试单独实测通过） |
+| **Rust 工作区单测与混沌测试** | `cd rust; cargo test --workspace --locked --no-fail-fast` | 涵盖 CRDT 收敛、WAL 压缩与截断取证、`salt-backup` 加密归档与安全解包、学习计划排程矩阵、Salt Exam 评分与私密零秘钥拦截、错题跨日晋级、回收站/版本历史、冷重启恢复、WebDAV 远端兼容与 QUIC P2P 同步（**179 passed, 0 failed**；另含 2 项 `--release --ignored` 重型基准实测通过） |
 | **桌面端原生库与 UniFFI 生成** | `./gradlew :app:nativeBridge:buildRustDesktop :app:nativeBridge:generateUniFFIBindings` | 修改 Rust FFI 签名后执行；可附加 `--rerun-tasks` 强制重编 |
-| **桌面端全套测试（Bridge + Compose）** | `./gradlew :app:nativeBridge:desktopTest :app:composeApp:desktopTest` | 使用临时 Vault 验证真实 E2E 与 Compose 全链路，新增 `PdfReadingBridgeE2ETest`、`PdfReaderUiTest`、`PdfAnnotationUiTest`、`MaterialLinksUiTest`、`SaltAtlasUiTest`、`SaltRecallUiTest` 与 `SaltV08VerificationTest`（**15** Bridge + **79** Compose passed） |
-| **桌面端运行应用** | `./gradlew :app:composeApp:run` | 直接启动 Desktop JVM 客户端 |
-| **Android ARM64 交叉编译与 APK 体积门禁** | `./gradlew :app:nativeBridge:buildRustAndroidArm64 :app:androidApp:assembleDebug :app:androidApp:assembleRelease :app:androidApp:assembleSmokeAndroidTest` | 需通过环境变量或 `local.properties` 提供 `ANDROID_HOME` 与 `ANDROID_NDK_HOME`（已验证 NDK `27.2.12479018`）；v0.8-beta Release 未签名 APK 实测 **23.02 MB**（23,019,599 字节，门禁 ≤ 35 MB） |
+| **桌面端全套测试（Bridge + Compose）** | `./gradlew :app:nativeBridge:desktopTest :app:composeApp:desktopTest` | 使用临时 Vault 验证真实 E2E 与 Compose 全链路，新增 `SaltV10RcBridgeE2ETest` 与 `SaltV10RcUiTest`（**18** Bridge + **84** Compose passed） |
+| **桌面端运行与打包** | `./gradlew :app:composeApp:run` / `./gradlew :app:composeApp:createDistributable` | 直接启动或生成桌面端自包含应用包 |
+| **Android ARM64 交叉编译与 APK 体积门禁** | `./gradlew :app:nativeBridge:buildRustAndroidArm64 :app:androidApp:assembleDebug :app:androidApp:assembleRelease :app:androidApp:assembleSmokeAndroidTest` | 需通过环境变量或 `local.properties` 提供 `ANDROID_HOME` 与 `ANDROID_NDK_HOME`（已验证 NDK `27.2.12479018`）；v1.0.0-rc.1 Release 未签名 APK 实测 **26,804,303 字节（25.56 MiB）**（门禁 `<= 36,700,160` 字节 / 35 MiB） |
 | **Android 分享烟测（需设备/模拟器）** | `./gradlew :app:nativeBridge:buildRustAndroidArm64 :app:androidApp:connectedSmokeAndroidTest` | 使用独立包名 `com.saltnote.alpha.smoke` |
-| **缺陷回归验证集** | `./gradlew :app:composeApp:desktopTest -PsaltnoteReviewRegressions` / `cd rust; cargo test --workspace --locked --no-fail-fast review_regression_` | 验证全部已修复的审查回归缺陷（Kotlin **4 passed**（含切库取消工作流与迟到回调隔离）+ Rust **2 passed**，并已纳入 GitHub Actions CI） |
+| **缺陷回归验证集** | `./gradlew :app:composeApp:desktopTest -PsaltnoteReviewRegressions` / `cd rust; cargo test --workspace --locked --no-fail-fast review_regression_` | 验证全部已修复的审查回归缺陷（Kotlin **4 passed** + Rust **2 passed**，并已纳入 GitHub Actions CI） |
 
 ### 高频排障注意事项
 
@@ -387,3 +397,4 @@ flowchart LR
 | **v0.7-beta (`0.7.0-beta`)** | **PDF 资料学习工作流**：`salt-workflow` (`lopdf` 逐页提取与预算、节点画布预留契约与可复用模板、`workflow.sqlite` 缓存与崩溃恢复)、结构化学习草稿校验与链接净化、单次 WAL 原子幂等入库（`material_source_refs` / `card_source_refs` / `workflow_receipts`）、桌面 PDFBox 与 Android `PdfRenderer` 应用内共享原文定位预览 | [v0.7b 实现方案与发布说明](saltnote_v0.7-beta.md) |
 | **v0.7.1-beta (`0.7.1-beta`)** | **设置页交互改进与供应商模型发现**：跨协议只读模型发现（OpenAI 兼容 / Anthropic / Gemini / Ollama）、按连接聚合模型且兼容旧 `router.json` ID、按 Vault 持有 `SettingsState` 与串行按分类合并保存、只读连接测试与已保存配置向量索引、窄屏两级分类导航、统一无障碍单选菜单 `SettingsSelectRow`、切库未保存确认与五语 `SaltV071BetaStrings` | [v0.7.1-beta 设置改进方案与发布说明](saltnote_v0.7.1-beta.md) |
 | **v0.8-beta (`0.8.0-beta`)** | **PDF 阅读与批注、资料反查、Salt Atlas 与空白画布主动回忆**：固定版本不可变阅读会话与跨端位图缓存、三类原文锚点与独立 PDF 手写层、可重建 `material_links` 反查索引与精确往返、Salt Atlas 学习地图与 `ReviewScope::Material` 按页定向复习、离线闭卷手写/键入主动回忆（独立 `recall_ink` 与单次 WAL 幂等提交）、可选四协议多图视觉 AI 对照（有界 WebP 切片 + 原始位图裁片 + `preview_token` 预览确认 + 私密零外发拦截）及五语本地化 | [v0.8-beta 实现与发布说明](saltnote_v0.8-beta.md) |
+| **v1.0.0-rc.1 (`1.0.0-rc.1`)** | **学习目标与今日动态排程、Salt Exam 闭卷模拟考与错题本、加密完整备份与冷重启恢复、回收站与版本历史**：新增纯 Rust `salt-backup`（`age` + ZIP64）、独立 `VaultRecoveryService`、独占 `writer.lock` 与 WAL 截断前取证、根文档 `study_goals`/`plan_events` 与离线纯函数排程器、Salt Exam 五题型/闭卷手写/毫分制复盘/错题跨日晋级、`trash_events` 与本机 `history.sqlite` 段落 Diff、WebDAV 远端兼容预检、离线 Demo 体验库、五语 `SaltV10RcStrings` 及精确字节 APK 门禁与 RC 发布流水线 | [v1.0.0-rc.1 发布说明](RELEASE_NOTES_v1.0.0-rc.1.md) / [实现方案](saltnote_v1.0-RC.md) |

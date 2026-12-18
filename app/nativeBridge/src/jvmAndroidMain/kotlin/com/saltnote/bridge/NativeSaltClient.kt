@@ -16,6 +16,7 @@ import uniffi.saltnote_ffi.MicroSessionPlan
 import uniffi.saltnote_ffi.PlatformSecretStore
 import uniffi.saltnote_ffi.ReviewCardView
 import uniffi.saltnote_ffi.SaltEngine
+import uniffi.saltnote_ffi.VaultRecoveryService
 import uniffi.saltnote_ffi.StudyProgressListener as NativeStudyProgressListener
 import uniffi.saltnote_ffi.WorkflowProgressListener as NativeWorkflowProgressListener
 
@@ -29,6 +30,47 @@ actual fun openSaltNoteClient(
     deviceName: String,
     secretVault: SecretVault,
 ): SaltNoteClient = NativeSaltNoteClient(vaultPath, deviceName, secretVault)
+
+actual fun openVaultRecoveryClient(): VaultRecoveryClient = NativeVaultRecoveryClient()
+
+private class NativeVaultRecoveryClient : VaultRecoveryClient {
+    private val service = VaultRecoveryService()
+
+    override fun close() {
+        service.close()
+    }
+
+    override fun inspectVault(vaultPath: String): VaultInspectionReportDto =
+        saltJson.decodeFromString(service.inspectVaultJson(vaultPath))
+
+    override fun createUpgradeCheckpoint(
+        vaultPath: String,
+        checkpointDir: String,
+    ): UpgradeCheckpointInfoDto =
+        saltJson.decodeFromString(service.createUpgradeCheckpointJson(vaultPath, checkpointDir))
+
+    override fun rollbackUpgradeCheckpoint(
+        vaultPath: String,
+        checkpointDir: String,
+    ): UpgradeCheckpointInfoDto =
+        saltJson.decodeFromString(service.rollbackUpgradeCheckpointJson(vaultPath, checkpointDir))
+
+    override fun verifyBackup(archivePath: String, passphrase: String?): BackupVerifyResultDto =
+        saltJson.decodeFromString(service.verifyBackupJson(archivePath, passphrase))
+
+    override fun stageRestore(
+        archivePath: String,
+        passphrase: String?,
+        stagingParentDir: String,
+        deviceName: String,
+    ): RestoreStageResultDto =
+        saltJson.decodeFromString(
+            service.stageRestoreJson(archivePath, passphrase, stagingParentDir, deviceName),
+        )
+
+    override fun activateRestore(restoreId: String, finalDir: String): RestoreActivationResultDto =
+        saltJson.decodeFromString(service.activateRestoreJson(restoreId, finalDir))
+}
 
 private class NativeSaltNoteClient(
     override val vaultPath: String,
@@ -56,10 +98,10 @@ private class NativeSaltNoteClient(
         try {
             engine.shutdownPdfReaders()
         } finally {
+            runCatching { inboxService.close() }
+            runCatching { intelService.close() }
             engine.close()
         }
-        inboxService.close()
-        intelService.close()
     }
 
     private fun workflowListener(listener: WorkflowProgressListener): NativeWorkflowProgressListener {
@@ -1097,6 +1139,384 @@ private class NativeSaltNoteClient(
                 listener.onError(code, message)
             }
         }
+
+    // ========================================================================
+    // v1.0-RC: Study Goals, Planner & Idempotent Review
+    // ========================================================================
+
+    override fun listStudyGoals(): List<StudyGoalDto> = workflow {
+        saltJson.decodeFromString(engine.listStudyGoalsJson())
+    }
+
+    override fun saveStudyGoal(goal: StudyGoalDto, expectedRevision: Long?): StudyGoalDto = workflow {
+        saltJson.decodeFromString(
+            engine.saveStudyGoalJson(saltJson.encodeToString(goal), expectedRevision?.toULong()),
+        )
+    }
+
+    override fun resolveGoalConflict(
+        goalId: String,
+        expectedParentRevisions: List<Long>,
+        choice: GoalConflictChoiceDto,
+    ): StudyGoalDto = workflow {
+        saltJson.decodeFromString(
+            engine.resolveGoalConflictJson(
+                goalId,
+                saltJson.encodeToString(expectedParentRevisions),
+                saltJson.encodeToString(choice),
+            ),
+        )
+    }
+
+    override fun previewDayPlan(
+        goalIds: List<String>,
+        dayWindow: DayWindowDto,
+        budgetSeconds: Int?,
+    ): DayPlanPreviewDto = workflow {
+        saltJson.decodeFromString(
+            engine.previewDayPlanJson(
+                saltJson.encodeToString(goalIds),
+                saltJson.encodeToString(dayWindow),
+                budgetSeconds?.toUInt(),
+            ),
+        )
+    }
+
+    override fun previewWeekPlan(
+        goalIds: List<String>,
+        dayWindows: List<DayWindowDto>,
+        budgetSeconds: Int?,
+    ): WeekPlanPreviewDto = workflow {
+        saltJson.decodeFromString(
+            engine.previewWeekPlanJson(
+                saltJson.encodeToString(goalIds),
+                saltJson.encodeToString(dayWindows),
+                budgetSeconds?.toUInt(),
+            ),
+        )
+    }
+
+    override fun beginPlanTask(request: BeginTaskRequestDto): TaskInstanceDto = workflow {
+        saltJson.decodeFromString(engine.beginPlanTaskJson(saltJson.encodeToString(request)))
+    }
+
+    override fun recordPlanEvent(event: PlanEventDto): PlanEventDto = workflow {
+        saltJson.decodeFromString(engine.recordPlanEventJson(saltJson.encodeToString(event)))
+    }
+
+    override fun listPlanEvents(localDate: String?): List<PlanEventDto> = workflow {
+        saltJson.decodeFromString(engine.listPlanEventsJson(localDate))
+    }
+
+    override fun buildPlannerReviewSession(
+        cardIds: List<String>,
+        asOfUtcMs: Long?,
+    ): MicroSessionPlanDto = workflow {
+        saltJson.decodeFromString(
+            engine.buildPlannerReviewSessionJson(saltJson.encodeToString(cardIds), asOfUtcMs),
+        )
+    }
+
+    override fun submitCardReviewWithOp(
+        pageId: String,
+        cardId: String,
+        rating: Int,
+        durationMs: Int,
+        reviewOperationId: String,
+    ): FsrsCardStateDto = workflow {
+        saltJson.decodeFromString(
+            engine.submitCardReviewWithOp(
+                pageId,
+                cardId,
+                rating.toUByte(),
+                durationMs.coerceAtLeast(0).toUInt(),
+                reviewOperationId,
+            ),
+        )
+    }
+
+    // ========================================================================
+    // v1.0-RC: Salt Exam & Mistake Book
+    // ========================================================================
+
+    override fun buildExamPaper(recipe: ExamPaperBuildRecipeDto, seed: Long): ExamPaperBuildResultDto = workflow {
+        saltJson.decodeFromString(
+            engine.buildExamPaperJson(saltJson.encodeToString(recipe), seed.toULong()),
+        )
+    }
+
+    override fun saveExamPaper(paper: ExamPaperDto, expectedRevision: Long?): ExamPaperDto = workflow {
+        saltJson.decodeFromString(
+            engine.saveExamPaperJson(saltJson.encodeToString(paper), expectedRevision?.toULong()),
+        )
+    }
+
+    override fun listExamPapers(reusableOnly: Boolean): List<ExamPaperDto> = workflow {
+        saltJson.decodeFromString(engine.listExamPapersJson(reusableOnly))
+    }
+
+    override fun startExam(
+        paperId: String,
+        paperVersion: Long,
+        destinationPageId: String,
+        mode: ExamModeDto,
+        goalIds: List<String>,
+        taskInstanceId: String?,
+        operationId: String,
+    ): ExamAnsweringViewDto = workflow {
+        saltJson.decodeFromString(
+            engine.startExamJson(
+                paperId,
+                paperVersion.toULong(),
+                destinationPageId,
+                saltJson.encodeToString(mode),
+                saltJson.encodeToString(goalIds),
+                taskInstanceId,
+                operationId,
+            ),
+        )
+    }
+
+    override fun listExamAttempts(): List<ExamAttemptDto> = workflow {
+        saltJson.decodeFromString(engine.listExamAttemptsJson())
+    }
+
+    override fun loadExamAnswering(attemptId: String, itemId: String?): ExamAnsweringViewDto = workflow {
+        saltJson.decodeFromString(engine.loadExamAnsweringJson(attemptId, itemId))
+    }
+
+    override fun saveExamAnswerPatch(
+        attemptId: String,
+        itemId: String,
+        editId: String,
+        baseRevision: Long,
+        patch: ExamAnswerPatchDto,
+    ): ExamAnsweringViewDto = workflow {
+        saltJson.decodeFromString(
+            engine.saveExamAnswerPatchJson(
+                attemptId,
+                itemId,
+                editId,
+                baseRevision.toULong(),
+                saltJson.encodeToString(patch),
+            ),
+        )
+    }
+
+    override fun pauseExam(attemptId: String, pause: Boolean): ExamAttemptDto = workflow {
+        saltJson.decodeFromString(engine.pauseExamJson(attemptId, pause))
+    }
+
+    override fun submitExam(attemptId: String, expectedRevision: Long): ExamReviewViewDto = workflow {
+        saltJson.decodeFromString(engine.submitExamJson(attemptId, expectedRevision.toULong()))
+    }
+
+    override fun loadExamReview(attemptId: String): ExamReviewViewDto = workflow {
+        saltJson.decodeFromString(engine.loadExamReviewJson(attemptId))
+    }
+
+    override fun updateExamReview(
+        attemptId: String,
+        patch: ExamReviewPatchDto,
+        expectedRevision: Long,
+    ): ExamReviewViewDto = workflow {
+        saltJson.decodeFromString(
+            engine.updateExamReviewJson(
+                attemptId,
+                saltJson.encodeToString(patch),
+                expectedRevision.toULong(),
+            ),
+        )
+    }
+
+    override fun abandonExamDraft(attemptId: String) = workflow {
+        engine.abandonExamDraft(attemptId)
+    }
+
+    override fun getExamReceipt(pageId: String, attemptId: String): ExamReceiptDto? = workflow {
+        saltJson.decodeFromString(engine.getExamReceiptJson(pageId, attemptId))
+    }
+
+    override fun listExamRecords(pageId: String?): List<ExamRecordDto> = workflow {
+        saltJson.decodeFromString(engine.listExamRecordsJson(pageId))
+    }
+
+    override fun commitExamReview(request: ExamCommitRequestDto, localDate: String): ExamCommitResultDto = workflow {
+        saltJson.decodeFromString(
+            engine.commitExamReviewJson(saltJson.encodeToString(request), localDate),
+        )
+    }
+
+    override fun prepareExamAi(action: ExamAiActionDto, selection: ExamAiSelectionDto): ExamAiPreviewDto = workflow {
+        saltJson.decodeFromString(
+            engine.prepareExamAiJson(
+                saltJson.encodeToString(action),
+                saltJson.encodeToString(selection),
+            ),
+        )
+    }
+
+    override fun executeExamAiGenerate(previewToken: String, requestId: String): ExamAiGenerateOutputDto = workflow {
+        saltJson.decodeFromString(engine.executeExamAiJson(previewToken, requestId))
+    }
+
+    override fun executeExamAiEvaluate(previewToken: String, requestId: String): ExamAiEvaluateOutputDto = workflow {
+        saltJson.decodeFromString(engine.executeExamAiJson(previewToken, requestId))
+    }
+
+    override fun cancelExamAi(requestId: String) = workflow {
+        engine.cancelExamAi(requestId)
+    }
+
+    override fun listMistakes(filter: MistakeFilterDto): List<MistakeSummaryDto> = workflow {
+        saltJson.decodeFromString(engine.listMistakesJson(saltJson.encodeToString(filter)))
+    }
+
+    override fun startMistakeRetry(
+        mistakeIds: List<String>,
+        destinationPageId: String,
+        seed: Long,
+        operationId: String,
+    ): ExamAnsweringViewDto = workflow {
+        saltJson.decodeFromString(
+            engine.startMistakeRetryJson(
+                saltJson.encodeToString(mistakeIds),
+                destinationPageId,
+                seed.toULong(),
+                operationId,
+            ),
+        )
+    }
+
+    override fun recordMistakeAction(action: MistakeActionRequestDto) = workflow {
+        engine.recordMistakeActionJson(saltJson.encodeToString(action))
+        Unit
+    }
+
+    // ========================================================================
+    // v1.0-RC: Trash, Version History, Backup & Vault Diagnostics
+    // ========================================================================
+
+    override fun listTrash(): List<TrashItemSummaryDto> = workflow {
+        saltJson.decodeFromString(engine.listTrashJson())
+    }
+
+    override fun restoreDeleted(
+        targetKind: TrashTargetKindDto,
+        pageId: String,
+        objectId: String,
+        observedDeletionIds: List<String>,
+    ): RestoreDeletedResultDto = workflow {
+        saltJson.decodeFromString(
+            engine.restoreDeletedJson(
+                saltJson.encodeToString(targetKind),
+                pageId,
+                objectId,
+                saltJson.encodeToString(observedDeletionIds),
+            ),
+        )
+    }
+
+    override fun deleteFlashcardWithReason(
+        pageId: String,
+        cardId: String,
+        reason: TrashDeletionReasonDto,
+    ) = workflow {
+        engine.deleteFlashcardWithReason(pageId, cardId, saltJson.encodeToString(reason))
+    }
+
+    override fun recordVersionSnapshot(
+        pageId: String,
+        objectKind: VersionObjectKindDto,
+        objectId: String,
+        reason: VersionSnapshotReasonDto,
+        label: String?,
+        pin: Boolean,
+    ): VersionHistoryEntryDto? = workflow {
+        saltJson.decodeFromString(
+            engine.recordVersionSnapshotJson(
+                pageId,
+                saltJson.encodeToString(objectKind),
+                objectId,
+                saltJson.encodeToString(reason),
+                label,
+                pin,
+            ),
+        )
+    }
+
+    override fun listVersions(
+        pageId: String,
+        objectKind: VersionObjectKindDto?,
+        objectId: String?,
+    ): List<VersionHistoryEntryDto> = workflow {
+        saltJson.decodeFromString(
+            engine.listVersionsJson(
+                pageId,
+                objectKind?.let { saltJson.encodeToString(it) },
+                objectId,
+            ),
+        )
+    }
+
+    override fun previewVersionDiff(versionId: String): VersionDiffPreviewDto = workflow {
+        saltJson.decodeFromString(engine.previewVersionDiffJson(versionId))
+    }
+
+    override fun restoreVersion(
+        versionId: String,
+        mode: VersionRestoreModeDto,
+        expectedCurrentHash: String?,
+    ): VersionRestoreResultDto = workflow {
+        saltJson.decodeFromString(
+            engine.restoreVersionJson(
+                versionId,
+                saltJson.encodeToString(mode),
+                expectedCurrentHash,
+            ),
+        )
+    }
+
+    override fun pinVersion(versionId: String, pinned: Boolean, label: String?) = workflow {
+        engine.pinVersionJson(versionId, pinned, label)
+        Unit
+    }
+
+    override fun purgeLocalHistory(): Int = workflow {
+        val raw = engine.purgeLocalHistoryJson()
+        val map = saltJson.decodeFromString<Map<String, Int>>(raw)
+        map["purged"] ?: 0
+    }
+
+    override fun checkVault(scope: VaultCheckScopeDto): VaultCheckReportDto = workflow {
+        saltJson.decodeFromString(engine.checkVaultJson(saltJson.encodeToString(scope)))
+    }
+
+    override fun rebuildDerivedIndexes(): VaultCheckReportDto = workflow {
+        saltJson.decodeFromString(engine.rebuildDerivedIndexesJson())
+    }
+
+    override fun createBackup(
+        destinationPath: String,
+        options: BackupOptionsDto,
+        passphrase: String?,
+    ): BackupResultDto = workflow {
+        saltJson.decodeFromString(
+            engine.createBackupJson(
+                destinationPath,
+                saltJson.encodeToString(options),
+                passphrase,
+            ),
+        )
+    }
+
+    override fun exportDiagnostics(): DiagnosticReportDto = workflow {
+        saltJson.decodeFromString(engine.exportDiagnosticsJson())
+    }
+
+    override fun checkWebDavRemote(): WebDavRemoteCheckResultDto = workflow {
+        saltJson.decodeFromString(engine.checkWebdavRemoteJson())
+    }
 }
 
 private class NativeCancelHandle(private val handle: HaloCancelHandle) : CancelHandle {

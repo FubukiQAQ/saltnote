@@ -12,6 +12,7 @@ crate-type = ["cdylib", "rlib"]
 once_cell = "1.20"
 parking_lot = "0.12"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+salt-backup = { path = "../salt-backup" }
 salt-canvas = { path = "../salt-canvas" }
 salt-crdt = { path = "../salt-crdt" }
 salt-intel = { path = "../salt-intel" }

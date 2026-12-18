@@ -1,8 +1,14 @@
+mod exam;
+mod maintenance;
+pub use maintenance::VaultRecoveryService;
+mod plan;
 mod reader;
 mod recall;
 mod workflow;
 #[cfg(test)]
 mod bench_v08_tests;
+#[cfg(test)]
+mod bench_v10_rc_tests;
 
 pub use reader::StudyProgressListener;
 pub use workflow::WorkflowProgressListener;
@@ -92,7 +98,7 @@ impl From<SaltError> for FfiError {
             },
             SaltError::InvalidStudyDraft(detail) => FfiError::InvalidStudyDraft { detail },
             other => FfiError::Internal {
-                detail: redact_sensitive_text(&other.to_string()),
+                detail: format!("{}: {}", other.stable_error_code(), redact_sensitive_text(&other.to_string())),
             },
         }
     }
@@ -599,15 +605,19 @@ pub struct SaltEngine {
     p2p_node: Arc<Mutex<Option<Arc<LanP2pNode>>>>,
     webdav_sync_lock: Mutex<()>,
     workflows: Arc<salt_workflow::WorkflowStore>,
+    history: Arc<salt_workflow::HistoryStore>,
     workflow_tasks: workflow::WorkflowTasks,
     readers: salt_workflow::ReaderManager,
     study_tasks: reader::StudyTasks,
     recall_previews: recall::RecallPreviewStore,
+    vault_session_id: String,
+    exam_ai: exam::ExamAiRuntime,
 }
 
 impl Drop for SaltEngine {
     fn drop(&mut self) {
         self.recall_previews.clear();
+        self.exam_ai.clear();
         self.workflow_tasks.cancel_all();
         self.shutdown_pdf_readers();
         self.stop_lan_p2p();
@@ -622,8 +632,16 @@ impl SaltEngine {
         device_name: String,
         secret_store: Box<dyn PlatformSecretStore>,
     ) -> Result<Arc<Self>, FfiError> {
+        let inspection = salt_crdt::inspect_vault(std::path::Path::new(&vault_path))?;
+        if inspection.blocking_errors.iter().any(|code| code.starts_with("unsupported")) {
+            return Err(SaltError::UnsupportedFormat("Vault or database format requires a newer version".into()).into());
+        }
+        if !inspection.blocking_errors.is_empty() {
+            return Err(SaltError::VerificationFailed("Vault preflight failed".into()).into());
+        }
         let vault = Arc::new(VaultStore::open(&vault_path, Some(device_name))?);
         let workflows = Arc::new(salt_workflow::WorkflowStore::open(&vault)?);
+        let history = Arc::new(salt_workflow::HistoryStore::open(&vault)?);
         let intel = Arc::new(IntelEngine::open(vault.paths().sqlite_path())?);
         intel.rebuild_from_vault(&vault)?;
 
@@ -646,7 +664,10 @@ impl SaltEngine {
             readers: salt_workflow::ReaderManager::new(Arc::clone(&workflows)),
             study_tasks: reader::StudyTasks::default(),
             recall_previews: recall::RecallPreviewStore::default(),
+            vault_session_id: format!("vsess_{}", new_ulid()),
+            exam_ai: exam::ExamAiRuntime::default(),
             workflows,
+            history,
             workflow_tasks: workflow::WorkflowTasks::default(),
         }))
     }
@@ -949,6 +970,16 @@ impl SaltEngine {
     }
 
     pub fn delete_page(&self, page_id: String) -> Result<(), FfiError> {
+        // Section 8.1 / 8.2: capture mandatory PreDelete snapshot before committing tombstone!
+        let _ = self.history.record_snapshot(
+            &self.vault,
+            &page_id,
+            salt_types::VersionObjectKind::Page,
+            &page_id,
+            salt_types::VersionSnapshotReason::PreDelete,
+            Some("Pre-delete snapshot".into()),
+            false,
+        );
         self.vault.delete_page(&page_id)?;
         self.reindex_page_in_intel(&page_id);
         self.spatial_cache
@@ -1933,6 +1964,7 @@ impl SaltEngine {
             reviewed_at_utc: now_utc_ms(),
             duration_ms,
             device_id: dev.device_id,
+            operation_id: None,
         };
         self.vault.append_review_log(&page_id, &log)?;
         let states = self.intel.refresh_card_outputs(&self.vault, &page_id)?;

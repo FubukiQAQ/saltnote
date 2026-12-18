@@ -54,6 +54,7 @@ import com.saltnote.ui.platform.LOCAL_MATERIAL_STORAGE
 import com.saltnote.ui.platform.VAULT_MATERIAL_STORAGE
 import com.saltnote.ui.platform.copyTextToClipboard
 import com.saltnote.ui.platform.exportMarkdownBackupWithPicker
+import com.saltnote.ui.platform.formatUtcTimestamp
 import com.saltnote.ui.platform.isDesktopPlatform
 import com.saltnote.ui.platform.pickVaultDirectory
 import com.saltnote.ui.state.SaltAppState
@@ -62,8 +63,8 @@ import com.saltnote.ui.theme.SaltContours
 import com.saltnote.ui.theme.SaltEnergyPair
 import com.saltnote.ui.theme.saltTabularNums
 
-const val SALTNOTE_VERSION_LABEL = "v0.8-beta"
-const val SALTNOTE_VERSION_NAME = "0.8.0-beta"
+const val SALTNOTE_VERSION_LABEL = "v1.0.0-rc.1"
+const val SALTNOTE_VERSION_NAME = "1.0.0-rc.1"
 
 @Composable
 internal fun GeneralSettingsSection(state: SaltAppState, energy: SaltEnergyPair) {
@@ -295,6 +296,41 @@ internal fun StorageAndEditorSettingsSection(state: SaltAppState, energy: SaltEn
             ) { Text(strings.exportMarkdownBackup) }
         }
         SettingsSubtitle(strings.v08BetaStrings.markdownExportStudyNotice)
+        SaltHairlineDivider()
+        val rec = strings.v10RcStrings.recovery
+        val lastVerifiedText = state.maintenanceState.lastVerifiedBackupUtc?.let(::formatUtcTimestamp)
+            ?: rec.neverBackedUpLabel
+        val lastSyncText = state.autoSyncStatus.lastSyncedUtcMs.takeIf { it > 0L }?.let(::formatUtcTimestamp) ?: "-"
+        Text(rec.fullBackupSectionTitle, style = MaterialTheme.typography.labelLarge)
+        SettingsSubtitle("${rec.lastVerifiedBackupLabel}: $lastVerifiedText  ·  ${rec.lastSyncTimeLabel}: $lastSyncText")
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FilledTonalButton(
+                onClick = { state.showFullBackupDialog = true },
+                modifier = Modifier.heightIn(min = 48.dp),
+                shape = SaltContours.Pill,
+            ) { Text(rec.createFullBackupAction) }
+            FilledTonalButton(
+                onClick = { state.showRecoveryWizardDialog = true },
+                modifier = Modifier.heightIn(min = 48.dp),
+                shape = SaltContours.Pill,
+            ) { Text(rec.restoreFromBackupAction) }
+            FilledTonalButton(
+                onClick = {
+                    state.maintenanceState.runVaultCheck(com.saltnote.bridge.VaultCheckScopeDto.Quick)
+                    state.showVaultCheckDialog = true
+                },
+                modifier = Modifier.heightIn(min = 48.dp),
+                shape = SaltContours.Pill,
+            ) { Text(rec.vaultCheckAction) }
+            FilledTonalButton(
+                onClick = state::openTrashViewer,
+                modifier = Modifier.heightIn(min = 48.dp),
+                shape = SaltContours.Pill,
+            ) { Text("${rec.trashAction} (${state.maintenanceState.trashItems.size})") }
+        }
     }
 
     SaltTonalSection {

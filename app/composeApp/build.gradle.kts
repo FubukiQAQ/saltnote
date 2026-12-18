@@ -81,8 +81,10 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Exe, TargetFormat.Msi, TargetFormat.Dmg, TargetFormat.Deb)
             packageName = "SaltNote"
+            // Installer platforms (MSI/DMG/DEB) require strict numeric MAJOR.MINOR.PATCH;
+            // pre-release display version (1.0.0-rc.1) is exposed via SALTNOTE_VERSION_NAME.
             packageVersion = "1.0.0"
-            description = "Local-First Dual-Mode Journal & Study Notes with Salt Halo AI and FSRS"
+            description = "Local-First Study System & Dual-Mode Notebook with Study Plan, Salt Exam, FSRS, and Encrypted Backups"
             vendor = "SaltNote Contributors"
 
             windows {

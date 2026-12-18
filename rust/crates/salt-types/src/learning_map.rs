@@ -1,7 +1,7 @@
 use crate::{AnchorKind, NamedPageRange, PageRange, PdfAnnotationKind};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BacklinkObjectKind {
     Note,
@@ -9,6 +9,8 @@ pub enum BacklinkObjectKind {
     Annotation,
     InkPage,
     Recall,
+    ExamItem,
+    Mistake,
 }
 
 impl BacklinkObjectKind {
@@ -19,6 +21,8 @@ impl BacklinkObjectKind {
             Self::Annotation => "annotation",
             Self::InkPage => "ink_page",
             Self::Recall => "recall",
+            Self::ExamItem => "exam_item",
+            Self::Mistake => "mistake",
         }
     }
 }
@@ -132,6 +136,10 @@ pub struct AtlasPageSummary {
     pub adopted_missing_count: u32,
     #[serde(default)]
     pub recall_created_card_count: u32,
+    #[serde(default)]
+    pub exam_count: u32,
+    #[serde(default)]
+    pub open_mistake_count: u32,
     pub state_refresh_needed: bool,
 }
 
@@ -159,6 +167,10 @@ pub struct AtlasAggregateMetrics {
     pub adopted_missing_count: u32,
     #[serde(default)]
     pub recall_created_card_count: u32,
+    #[serde(default)]
+    pub exam_count: u32,
+    #[serde(default)]
+    pub open_mistake_count: u32,
     pub state_refresh_needed: bool,
 }
 

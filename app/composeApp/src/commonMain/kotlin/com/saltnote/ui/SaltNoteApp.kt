@@ -97,7 +97,10 @@ import com.saltnote.ui.components.StandaloneMaterialBacklinksDialog
 import com.saltnote.ui.components.LocalSaltCompactBottomBarInset
 import com.saltnote.ui.components.LocalSyncVersion
 import com.saltnote.ui.components.LocalVaultPath
+import com.saltnote.ui.components.GoalConflictResolutionDialog
 import com.saltnote.ui.components.SaltCommandPaletteDialog
+import com.saltnote.ui.components.StudyGoalEditorDialog
+import com.saltnote.ui.components.WeekPlanPreviewDialog
 import com.saltnote.ui.components.SaltCompactSurface
 import com.saltnote.ui.components.SaltCrystalLogo
 import com.saltnote.ui.components.SaltEnergySurface
@@ -124,9 +127,16 @@ import com.saltnote.ui.screens.SettingsScreen
 import com.saltnote.ui.screens.SyncScreen
 import com.saltnote.ui.screens.VaultSwitchUnsavedDialog
 import com.saltnote.ui.screens.WelcomeHomeScreen
+import com.saltnote.ui.screens.ExamWorkspace
+import com.saltnote.ui.screens.FullBackupDialog
+import com.saltnote.ui.screens.MistakesDialog
 import com.saltnote.ui.screens.PdfReaderScreen
 import com.saltnote.ui.screens.RecallWorkspace
 import com.saltnote.ui.screens.SaltAtlasScreen
+import com.saltnote.ui.screens.StandaloneRecoveryDialog
+import com.saltnote.ui.screens.TrashDialog
+import com.saltnote.ui.screens.VaultCheckAndDiagnosticsDialog
+import com.saltnote.ui.screens.VersionHistoryDialog
 import com.saltnote.ui.state.MaterialStudyWorkspace
 import com.saltnote.ui.state.AutoSyncStateKind
 import com.saltnote.ui.state.EditorViewMode
@@ -170,7 +180,22 @@ fun SaltNoteApp(state: SaltAppState) {
                 modifier = Modifier
                     .fillMaxSize()
                     .onPreviewKeyEvent { keyEvent ->
-                        if (keyEvent.type != KeyEventType.KeyDown || state.materialStudyState.workspace != null) {
+                        if (keyEvent.type != KeyEventType.KeyDown) {
+                            return@onPreviewKeyEvent false
+                        }
+                        if (state.isClosedBookExamActive) {
+                            val primaryMod = keyEvent.isCtrlPressed || keyEvent.isMetaPressed
+                            if (primaryMod && keyEvent.key in setOf(
+                                    Key.K, Key.F, Key.N, Key.E, Key.B, Key.I,
+                                    Key.One, Key.Two, Key.Three, Key.Four, Key.Slash,
+                                )
+                            ) {
+                                state.notifyMessage(strings.v10RcStrings.exam.closedBookBlockedToast)
+                                return@onPreviewKeyEvent true
+                            }
+                            return@onPreviewKeyEvent false
+                        }
+                        if (state.materialStudyState.workspace != null) {
                             return@onPreviewKeyEvent false
                         }
                         val primaryMod = keyEvent.isCtrlPressed || keyEvent.isMetaPressed
@@ -807,6 +832,7 @@ fun SaltNoteApp(state: SaltAppState) {
                     ZeroConfigOnboardingDialog(
                         vaultPath = state.client.vaultPath,
                         onStart = { state.showOnboarding = false },
+                        onTryDemo = { state.loadDemoVaultExperience() },
                         onChangeVault = {
                             pickVaultDirectory(
                                 initialPath = state.client.vaultPath,
@@ -817,6 +843,69 @@ fun SaltNoteApp(state: SaltAppState) {
                                 },
                                 onMessage = { msg -> state.notifyMessage(msg) },
                             )
+                        },
+                    )
+                }
+
+                if (state.showGoalEditorDialog) {
+                    StudyGoalEditorDialog(
+                        state = state,
+                        existing = state.editingGoalDraft,
+                        onDismiss = {
+                            state.showGoalEditorDialog = false
+                            state.editingGoalDraft = null
+                        },
+                    )
+                }
+                state.studyPlanState.conflictGoal?.let { conflicted ->
+                    GoalConflictResolutionDialog(
+                        state = state,
+                        goal = conflicted,
+                        onDismiss = { state.studyPlanState.conflictGoal = null },
+                    )
+                }
+                if (state.showWeekPlanDialog) {
+                    WeekPlanPreviewDialog(
+                        state = state,
+                        onDismiss = { state.showWeekPlanDialog = false },
+                    )
+                }
+                if (state.showMistakesDialog) {
+                    MistakesDialog(
+                        state = state,
+                        onDismiss = { state.showMistakesDialog = false },
+                    )
+                }
+                if (state.showTrashDialog) {
+                    TrashDialog(
+                        state = state,
+                        onDismiss = { state.showTrashDialog = false },
+                    )
+                }
+                if (state.showVersionHistoryDialog) {
+                    VersionHistoryDialog(
+                        state = state,
+                        onDismiss = { state.showVersionHistoryDialog = false },
+                    )
+                }
+                if (state.showFullBackupDialog) {
+                    FullBackupDialog(
+                        state = state,
+                        onDismiss = { state.showFullBackupDialog = false },
+                    )
+                }
+                if (state.showRecoveryWizardDialog) {
+                    StandaloneRecoveryDialog(
+                        state = state,
+                        onDismiss = { state.showRecoveryWizardDialog = false },
+                    )
+                }
+                if (state.showVaultCheckDialog || state.showDiagnosticsDialog) {
+                    VaultCheckAndDiagnosticsDialog(
+                        state = state,
+                        onDismiss = {
+                            state.showVaultCheckDialog = false
+                            state.showDiagnosticsDialog = false
                         },
                     )
                 }
@@ -875,6 +964,18 @@ internal fun MaterialStudyHost(state: SaltAppState, compact: Boolean) {
                         state.pdfWorkflowState.open(atlas.material, initialPageRange = rangeText, readerSourceHash = atlas.sourceHash)
                     },
                     onOpenCardDetail = state::openAtlasCardDetail,
+                    onAddToPlan = { ranges ->
+                        state.studyPlanState.addScopeToActiveOrNewGoal(
+                            scopeItem = com.saltnote.bridge.StudyGoalScopeDto.Material(
+                                materialId = atlas.material.material.materialId,
+                                sourceHash = atlas.sourceHash,
+                                ranges = ranges,
+                            ),
+                            defaultGoalTitle = atlas.material.material.title.ifBlank { atlas.material.material.fileName },
+                            successToast = state.strings.v10RcStrings.plan.addedToPlanToast,
+                        )
+                    },
+                    onOpenMistakes = { state.openMistakesViewer(atlas.material.material.materialId) },
                 )
             }
         }
@@ -886,6 +987,17 @@ internal fun MaterialStudyHost(state: SaltAppState, compact: Boolean) {
                     stylusOnlyMode = state.stylusOnlyMode,
                     onClose = state::closeRecall,
                     outputLanguageHint = state.activeAppLanguage.code,
+                )
+            }
+        }
+        is MaterialStudyWorkspace.Exam -> {
+            val exam = workspace.state
+            key(exam) {
+                ExamWorkspace(
+                    state = exam,
+                    stylusOnlyMode = state.stylusOnlyMode,
+                    outputLanguageHint = state.activeAppLanguage.code,
+                    onClose = state::closeExamWorkspace,
                 )
             }
         }
@@ -1116,9 +1228,11 @@ private fun FloatingCompactNavPillItem(
 private fun ZeroConfigOnboardingDialog(
     vaultPath: String,
     onStart: () -> Unit,
+    onTryDemo: () -> Unit,
     onChangeVault: () -> Unit,
 ) {
     val strings = LocalSaltStrings.current
+    val p = strings.v10RcStrings.plan
     AlertDialog(
         onDismissRequest = onStart,
         shape = SaltContours.Dialog,
@@ -1149,6 +1263,9 @@ private fun ZeroConfigOnboardingDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                     )
+                }
+                TextButton(onClick = onTryDemo, shape = SaltContours.Pill) {
+                    Text(p.tryDemoVaultAction)
                 }
             }
         },

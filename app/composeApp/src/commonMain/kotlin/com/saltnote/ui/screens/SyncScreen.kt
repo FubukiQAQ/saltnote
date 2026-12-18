@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -735,7 +736,53 @@ fun SyncScreen(state: SaltAppState) {
                 }
             }
 
-            // Section 3: Markdown Backup Export
+            // Section 3: Full Encrypted Backup, Remote Compatibility & Markdown Export
+            SaltTonalSection {
+                val rec = strings.v10RcStrings.recovery
+                SaltSectionHeader(
+                    icon = Icons.Rounded.Archive,
+                    title = rec.fullBackupSectionTitle,
+                    energy = extColors.energyCobalt,
+                )
+                val lastBackupLabel = state.maintenanceState.lastVerifiedBackupUtc?.let(::formatUtcTimestamp)
+                    ?: rec.neverBackedUpLabel
+                val lastSyncLabel = state.autoSyncStatus.lastSyncedUtcMs.takeIf { it > 0L }?.let(::formatUtcTimestamp) ?: "-"
+                Text(
+                    text = "${rec.lastVerifiedBackupLabel}: $lastBackupLabel · ${rec.lastSyncTimeLabel}: $lastSyncLabel",
+                    style = MaterialTheme.typography.bodySmall.saltTabularNums(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilledTonalButton(
+                        shape = SaltContours.Pill,
+                        onClick = { state.showFullBackupDialog = true },
+                    ) { Text(rec.createFullBackupAction) }
+                    FilledTonalButton(
+                        shape = SaltContours.Pill,
+                        onClick = { state.showRecoveryWizardDialog = true },
+                    ) { Text(rec.restoreFromBackupAction) }
+                    OutlinedButton(
+                        shape = SaltContours.Pill,
+                        onClick = {
+                            state.maintenanceState.checkWebDavRemoteCompatibility(
+                                okToast = rec.remoteCompatOkToast,
+                                legacyToast = rec.remoteLegacyWarning,
+                            )
+                        },
+                    ) { Text(rec.checkRemoteCompatAction) }
+                }
+                state.maintenanceState.remoteCompatReport?.let { remote ->
+                    Text(
+                        text = "${remote.status.name}: ${remote.message}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
             SaltTonalSection {
                 SaltSectionHeader(
                     icon = Icons.Rounded.Archive,

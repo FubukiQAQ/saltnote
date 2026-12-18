@@ -99,6 +99,8 @@ internal fun SaltAtlasScreen(
     onStartRecall: (ranges: List<PageRangeDto>) -> Unit,
     onGenerateMaterials: (rangeText: String) -> Unit,
     onOpenCardDetail: (AtlasPageCardItemDto) -> Unit,
+    onAddToPlan: (ranges: List<PageRangeDto>) -> Unit = {},
+    onOpenMistakes: () -> Unit = {},
 ) {
     val labels = LocalSaltStrings.current.v08BetaStrings
     var showAddRange by remember(state) { mutableStateOf(false) }
@@ -201,6 +203,8 @@ internal fun SaltAtlasScreen(
                                     onInspectLeeches = {
                                         summary.pages.firstOrNull { it.leechCardCount > 0 }?.let { state.selectPage(it.pageIndex) }
                                     },
+                                    onAddToPlan = onAddToPlan,
+                                    onOpenMistakes = onOpenMistakes,
                                 )
                                 AtlasSectionsAndPriority(state, summary, labels)
                                 AtlasPageGrid(
@@ -250,6 +254,8 @@ internal fun SaltAtlasScreen(
                                     onInspectLeeches = {
                                         summary.pages.firstOrNull { it.leechCardCount > 0 }?.let { state.selectPage(it.pageIndex) }
                                     },
+                                    onAddToPlan = onAddToPlan,
+                                    onOpenMistakes = onOpenMistakes,
                                 )
                             }
                             item { AtlasSectionsAndPriority(state, summary, labels) }
@@ -332,7 +338,10 @@ private fun AtlasOverviewCard(
     onStartRecall: (List<PageRangeDto>) -> Unit,
     onGenerateMaterials: () -> Unit,
     onInspectLeeches: () -> Unit,
+    onAddToPlan: (List<PageRangeDto>) -> Unit = {},
+    onOpenMistakes: () -> Unit = {},
 ) {
+    val v10 = LocalSaltStrings.current.v10RcStrings
     val style = statusVisual(metrics.status, labels)
     Surface(
         modifier = Modifier.fillMaxWidth().testTag("atlas-overview-card"),
@@ -402,6 +411,13 @@ private fun AtlasOverviewCard(
                         modifier = Modifier.testTag("atlas-whole-recall-stats"),
                     )
                 }
+                if (metrics.examCount > 0 || metrics.openMistakeCount > 0) {
+                    Text(
+                        "${v10.exam.examWorkspaceTitle}: ${metrics.examCount} · ${v10.exam.mistakesBookTitle}: ${metrics.openMistakeCount}",
+                        style = MaterialTheme.typography.bodySmall.saltTabularNums(),
+                        color = SaltTheme.colors.energyCobalt.core,
+                    )
+                }
             }
 
             if (metrics.distinctCardCount == 0) {
@@ -414,6 +430,20 @@ private fun AtlasOverviewCard(
             }
 
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(
+                    onClick = { onAddToPlan(scopeRanges) },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(v10.plan.addToPlanAction)
+                }
+                if (metrics.openMistakeCount > 0) {
+                    OutlinedButton(
+                        onClick = onOpenMistakes,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text("${v10.exam.mistakesBookTitle} (${metrics.openMistakeCount})")
+                    }
+                }
                 if (metrics.dueCardCount > 0) {
                     Button(
                         onClick = { onReviewScope(scopeRanges, scopeLabel) },

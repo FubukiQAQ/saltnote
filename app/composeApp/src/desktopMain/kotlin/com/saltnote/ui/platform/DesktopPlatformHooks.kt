@@ -384,7 +384,6 @@ actual fun pickVaultDirectory(
     }
     if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
         val selected = chooser.selectedFile.absolutePath
-        saveLastVaultDirectory(selected)
         onPicked(selected)
     }
 }
@@ -1131,3 +1130,124 @@ internal actual fun decodeBase64ImageBitmap(base64: String): ImageBitmap? = runC
     val bytes = java.util.Base64.getDecoder().decode(base64.trim())
     SkiaImage.makeFromEncoded(bytes).toComposeImageBitmap()
 }.getOrNull()
+
+actual fun currentTimeZoneId(): String = ZoneId.systemDefault().id
+
+actual fun currentDayWindow(
+    zoneIdOverride: String?,
+    dayOffset: Int,
+): com.saltnote.bridge.DayWindowDto {
+    val zone = runCatching {
+        if (zoneIdOverride.isNullOrBlank()) ZoneId.systemDefault() else ZoneId.of(zoneIdOverride.trim())
+    }.getOrDefault(ZoneId.systemDefault())
+    val nowInstant = Instant.now()
+    val localDate = nowInstant.atZone(zone).toLocalDate().plusDays(dayOffset.toLong())
+    val startInstant = localDate.atStartOfDay(zone).toInstant()
+    val endInstant = localDate.plusDays(1).atStartOfDay(zone).toInstant()
+    return com.saltnote.bridge.DayWindowDto(
+        localDate = localDate.toString(),
+        weekday = localDate.dayOfWeek.value,
+        zoneId = zone.id,
+        dayStartUtc = startInstant.toEpochMilli(),
+        dayEndUtc = endInstant.toEpochMilli(),
+        nowUtc = nowInstant.toEpochMilli(),
+    )
+}
+
+actual fun weekDayWindows(
+    days: Int,
+    zoneIdOverride: String?,
+): List<com.saltnote.bridge.DayWindowDto> =
+    (0 until days.coerceIn(1, 31)).map { offset -> currentDayWindow(zoneIdOverride, offset) }
+
+actual fun monotonicMillis(): Long = System.nanoTime() / 1_000_000L
+
+actual fun currentUtcMillis(): Long = System.currentTimeMillis()
+
+actual fun defaultStagingParentDir(vaultPath: String): String {
+    val parent = File(vaultPath).absoluteFile.parentFile ?: File(System.getProperty("java.io.tmpdir"))
+    return File(parent, ".saltnote-staging").apply { mkdirs() }.absolutePath
+}
+
+actual fun writeTempFileBytes(prefix: String, suffix: String, bytes: ByteArray): String {
+    val file = File.createTempFile(prefix, suffix)
+    file.writeBytes(bytes)
+    return file.absolutePath
+}
+
+actual fun deleteTempFileQuietly(path: String) {
+    runCatching { File(path).delete() }
+}
+
+actual fun pickBackupSavePath(
+    initialDir: String,
+    suggestedName: String,
+    strings: SaltStrings,
+    onPicked: (String) -> Unit,
+    onError: (String) -> Unit,
+) {
+    val baseDir = File(initialDir).absoluteFile.parentFile?.takeIf { it.exists() }
+        ?: File(System.getProperty("user.home"))
+    val chooser = JFileChooser(baseDir).apply {
+        dialogTitle = strings.v10RcStrings.recovery.createFullBackupAction
+        selectedFile = File(baseDir, suggestedName)
+    }
+    if (chooser.showSaveDialog(null) == JFileChooser.APPROVE_OPTION) {
+        var target = chooser.selectedFile.absolutePath
+        if (!target.endsWith(".saltbackup", ignoreCase = true)) {
+            target += ".saltbackup"
+        }
+        onPicked(target)
+    }
+}
+
+actual fun pickBackupArchivePath(
+    initialDir: String,
+    strings: SaltStrings,
+    onPicked: (String) -> Unit,
+    onError: (String) -> Unit,
+) {
+    val baseDir = File(initialDir).absoluteFile.parentFile?.takeIf { it.exists() }
+        ?: File(System.getProperty("user.home"))
+    val chooser = JFileChooser(baseDir).apply {
+        dialogTitle = strings.v10RcStrings.recovery.selectArchiveAction
+        fileSelectionMode = JFileChooser.FILES_ONLY
+    }
+    if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
+        onPicked(chooser.selectedFile.absolutePath)
+    }
+}
+
+actual fun pickRestoreTargetDir(
+    initialDir: String,
+    strings: SaltStrings,
+    onPicked: (String) -> Unit,
+    onError: (String) -> Unit,
+) {
+    val baseDir = File(initialDir).absoluteFile.parentFile?.takeIf { it.exists() }
+        ?: File(System.getProperty("user.home"))
+    val chooser = JFileChooser(baseDir).apply {
+        dialogTitle = strings.v10RcStrings.recovery.selectRestoreDirAction
+        fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
+        isAcceptAllFileFilterUsed = false
+    }
+    if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
+        val chosen = chooser.selectedFile
+        val resolved = if (chosen.exists() && chosen.isDirectory && !chosen.list().isNullOrEmpty()) {
+            File(chosen, "SaltNote-Restored-${System.currentTimeMillis()}")
+        } else {
+            chosen
+        }
+        onPicked(resolved.absolutePath)
+    }
+}
+
+actual fun finalizeBackupSaveTarget(
+    stagedPath: String,
+    targetUriOrPath: String,
+    expectedSha256: String,
+): com.saltnote.bridge.BackupVerificationStatusDto =
+    com.saltnote.bridge.BackupVerificationStatusDto.Verified
+
+actual fun prepareBackupArchiveForRead(uriOrPath: String): Pair<String, Boolean>? =
+    File(uriOrPath).takeIf { it.isFile }?.let { it.absolutePath to false }

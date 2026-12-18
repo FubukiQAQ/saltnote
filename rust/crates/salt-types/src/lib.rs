@@ -1,3 +1,9 @@
+pub mod exam;
+pub use exam::*;
+pub mod plan;
+pub use plan::*;
+pub mod recovery;
+pub use recovery::*;
 mod learning_map;
 mod reading;
 mod recall;
@@ -64,6 +70,52 @@ pub enum SaltError {
 
     #[error("Operation cancelled")]
     Cancelled,
+    #[error("Stale revision (expected {expected}, actual {actual}): {detail}")]
+    StaleRevision { expected: u64, actual: u64, detail: String },
+    #[error("Source changed: {0}")]
+    SourceChanged(String),
+    #[error("Insufficient space (required {required_bytes}, available {available_bytes})")]
+    InsufficientSpace { required_bytes: u64, available_bytes: u64 },
+    #[error("Unsupported format: {0}")]
+    UnsupportedFormat(String),
+    #[error("Verification failed: {0}")]
+    VerificationFailed(String),
+    #[error("Write failed: {0}")]
+    WriteFailed(String),
+    #[error("Commit unknown ({operation_id}): {detail}")]
+    CommitUnknown { operation_id: String, detail: String },
+    #[error("Saved, index pending ({operation_id}): {detail}")]
+    SavedIndexPending { operation_id: String, detail: String },
+}
+
+impl SaltError {
+    pub fn stable_error_code(&self) -> &'static str {
+        match self {
+            Self::PrivacyBlocked { .. } => "privacy_blocked",
+            Self::VaultNotInitialized(_) => "vault_not_initialized",
+            Self::PageNotFound(_) => "page_not_found",
+            Self::InvalidInput(_) => "invalid_input",
+            Self::SecretNotFound(_) => "secret_not_found",
+            Self::Crdt(_) => "crdt_error",
+            Self::Io(_) => "io_error",
+            Self::Database(_) => "database_error",
+            Self::Network(_) => "network_error",
+            Self::Sync(_) => "sync_error",
+            Self::RateLimited { .. } => "rate_limited",
+            Self::PdfExtraction { code, .. } => code.as_str(),
+            Self::InvalidStudyDraft(_) => "invalid_study_draft",
+            Self::WorkflowConflict(_) => "workflow_conflict",
+            Self::Cancelled => "cancelled",
+            Self::StaleRevision { .. } => "stale_revision",
+            Self::SourceChanged(_) => "source_changed",
+            Self::InsufficientSpace { .. } => "insufficient_space",
+            Self::UnsupportedFormat(_) => "unsupported_format",
+            Self::VerificationFailed(_) => "verification_failed",
+            Self::WriteFailed(_) => "write_failed",
+            Self::CommitUnknown { .. } => "commit_unknown",
+            Self::SavedIndexPending { .. } => "saved_index_pending",
+        }
+    }
 }
 
 pub type SaltResult<T> = Result<T, SaltError>;
@@ -1402,6 +1454,8 @@ pub struct ReviewLog {
     pub reviewed_at_utc: i64,
     pub duration_ms: u32,
     pub device_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

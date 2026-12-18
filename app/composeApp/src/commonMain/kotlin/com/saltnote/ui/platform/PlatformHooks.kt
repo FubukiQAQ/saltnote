@@ -365,3 +365,46 @@ internal expect fun cropPdfBitmapToPngBase64(
 
 /** Decodes a base64 PNG/WebP preview slice returned by Rust into an ImageBitmap. */
 internal expect fun decodeBase64ImageBitmap(base64: String): ImageBitmap?
+
+// ============================================================================
+// v1.0-RC: Timezone DayWindow, Monotonic Clock, Backup/Restore Pickers & Temps
+// ============================================================================
+expect fun currentTimeZoneId(): String
+expect fun currentDayWindow(
+    zoneIdOverride: String? = null,
+    dayOffset: Int = 0,
+): com.saltnote.bridge.DayWindowDto
+expect fun weekDayWindows(
+    days: Int = 7,
+    zoneIdOverride: String? = null,
+): List<com.saltnote.bridge.DayWindowDto>
+expect fun monotonicMillis(): Long
+expect fun currentUtcMillis(): Long
+expect fun defaultStagingParentDir(vaultPath: String): String
+expect fun writeTempFileBytes(prefix: String, suffix: String, bytes: ByteArray): String
+expect fun deleteTempFileQuietly(path: String)
+expect fun pickBackupSavePath(
+    initialDir: String,
+    suggestedName: String,
+    strings: SaltStrings,
+    onPicked: (String) -> Unit,
+    onError: (String) -> Unit,
+)
+expect fun pickBackupArchivePath(
+    initialDir: String,
+    strings: SaltStrings,
+    onPicked: (String) -> Unit,
+    onError: (String) -> Unit,
+)
+expect fun pickRestoreTargetDir(
+    initialDir: String,
+    strings: SaltStrings,
+    onPicked: (String) -> Unit,
+    onError: (String) -> Unit,
+)
+expect fun finalizeBackupSaveTarget(
+    stagedPath: String,
+    targetUriOrPath: String,
+    expectedSha256: String,
+): com.saltnote.bridge.BackupVerificationStatusDto
+expect fun prepareBackupArchiveForRead(uriOrPath: String): Pair<String, Boolean>?

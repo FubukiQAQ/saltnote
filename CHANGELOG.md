@@ -6,6 +6,49 @@
 
 ## [Unreleased]
 
+## [v1.0.0-rc.1] (1.0.0-rc.1) - 2026-12-18
+
+> Android `versionCode = 10`、`versionName = "1.0.0-rc.1"`（保持 `applicationId = "com.saltnote.alpha"` 延续性）；以 v0.8-beta 为基线交付 v0.9 完整学习闭环（学习目标与今日动态计划、Salt Exam 闭卷模拟考与错题重做）以及 v1.0-RC 数据保护与发布基础设施（纯 Rust 加密完整备份 `.saltbackup`、独立冷重启恢复向导、回收站与版本历史、刷盘删页与安全切库防护、示例体验库、完整五语本地化与 RC CI/Release 流水线）。
+
+### 新增
+- **数据保护底座、`salt-backup` 加密备份、只读体检与独立恢复服务（`salt-backup` / `salt-types` / `salt-crdt` / `salt-workflow` / `salt-ffi` / `:app:nativeBridge`）**：
+  - 新增纯 Rust 工作区成员 `rust/crates/salt-backup`（`age 0.13` scrypt + ChaCha20-Poly1305 流式加密 + `zip 9.10` `deflate-flate2-zlib-rs` ZIP64）：支持带严格预检（路径穿越、符号链接、大小写碰撞、未知必需组件、单条目与总大小上限、EOF 完整认证校验）的 `.saltbackup` 流式打包、验签与解包，以及可取消临时目录清理。
+  - 在 `salt-types/src/recovery.rs` 与 `salt-crdt/src/recovery.rs` 确立格式版本契约（`VAULT_FORMAT_VERSION = 2`、`BACKUP_FORMAT_VERSION = 1`、`WORKFLOW_DB_SCHEMA_VERSION = 2`、`HISTORY_DB_SCHEMA_VERSION = 1`、`INDEX_DB_SCHEMA_VERSION = 2`）与稳定错误码（`stale_revision`、`source_changed`、`insufficient_space`、`unsupported_format`、`verification_failed`、`write_failed`、`commit_unknown`、`saved_index_pending`）。
+  - 实现打开前只读 `inspect_vault`、`VaultMaintenanceLock` 与独占 `writer.lock`（拒绝并发写者损坏 Vault）、WAL `sync_data()` 与尾帧截断前取证拷贝及中段损坏识别、升级检查点（`create/verify/rollback_upgrade_checkpoint`）、脱敏便携配置导出/恢复（剥离密钥引用、默认关闭自动同步并写入 `.saltnote/local/config_sync_guard.json`），以及 `salt-ffi` 独立 `VaultRecoveryService`（`inspect_vault_json`、`create/rollback_upgrade_checkpoint_json`、`verify_backup_json`、`stage_restore_json` 冷重启哈希与抽样复核、`activate_restore_json`）与 `SaltEngine` 在线体检/重建索引/脱敏诊断接口。
+- **学习目标、事务化根编辑与纯函数今日排程器（`salt-types` / `salt-crdt` / `salt-intel` / `salt-ffi` / `:app:composeApp`）**：
+  - 在根文档 `__vault_root__` 新增 `study_goals`、`study_goal_revisions`、`plan_events` 容器与 `commit_root_edit`；支持多端修订冲突检测、暂停优先收敛与 `resolve_goal_conflict`；新增基于 `operation_id` 的幂等复习提交 `append_review_log_idempotent` / `submit_card_review_with_op`。
+  - 在 `salt-intel/src/planner.rs` 实现离线纯函数 `compute_day_plan`、`preview_day_plan`、`preview_week_plan` 与 `build_planner_review_card_order`（支持规划复习 `< 5` 张卡且保持既有微复习 5–30 张卡兼容）：支持区间并集已学时长统计、50/30/20 桶分配与余量溢出、30 卡/30 分钟分段、多目标共享预算轮询、私密目标折叠与顺延积压提醒。
+  - 在 `WelcomeHomeScreen` 集成可折叠 `TodayStudyPlanCard`（目标切换、距考试天数、进度条、优先续做未完成测验、下一步推荐任务、预算 ±15m 调整、7 天预览、冲突解决弹窗）与 `StudyGoalEditorDialog` / `WeekPlanPreviewDialog`，并在笔记菜单与 Salt Atlas 提供「加入学习计划」入口。
+- **Salt Exam 闭卷模拟考、错题本与可选 AI 辅助出题/批改（`salt-types` / `salt-crdt` / `salt-workflow` / `salt-intel` / `salt-router` / `salt-ffi` / `:app:composeApp`）**：
+  - 支持 5 种题型（单选、多选、填空含大小写/空白/数值误差规范化、简答、综合）与确定性 SplitMix64 离线组卷（快速小测、限时模拟考、错题重做、自定义组卷）；答卷草稿、手写笔迹与评分保存在 `workflow.sqlite`（`exam_papers` / `exam_attempts` / `exam_answers` / `exam_strokes` / `exam_grades` / `exam_review_drafts`），支持防时钟回拨计时器与启动崩溃恢复。
+  - 闭卷作答视图 `ExamAnsweringView` 在数据结构层物理隔离 `ExamKey`，全屏 `ExamWorkspace` 复用 `StudyInkSurface` 提供每题独立撤销/重做、非纯色双编码题号导航、单调前景倒计时与里程碑无障碍播报，并在闭卷期间锁定命令面板与跨页快捷跳转。
+  - 复盘阶段支持整数毫分制精确汇总（如 52/80 = 65%）、作废题重算、采分点自评、可选四协议 AI 辅助出题与主观题批改（前置 `#private` 零秘钥读取拦截 + 一次性 `preview_token` 预览确认 + 单题失败隔离 + 逐项采纳/忽略），并通过 `VaultStore::commit_exam_review` 以 `commit_hash` 单页原子幂等写入 `exam_records` / `exam_ink` / `mistake_events` / `exam_receipts`、新闪卡与订正子文档，**严格绝不写入 FSRS `ReviewLog`**。
+  - 在 `salt-intel/src/exam_index.rs` 实现错题本（`PendingRetry -> Consolidating -> Mastered` 需跨自然日 2 次独立全对通过，同日多端去重、辅助/部分通过不晋级、失败重置），并与学习计划、资料反查（`ExamItem` / `Mistake`）及 Salt Atlas（`exam_count` / `open_mistake_count`）联动；新增 `MistakesDialog` 与复习页/首页快捷入口。
+- **回收站事件、本机版本历史、WebDAV 远端兼容性与首次体验示例库（`salt-crdt` / `salt-workflow` / `salt-sync` / `:app:composeApp`）**：
+  - 在 `salt-crdt/src/trash.rs` 新增 `trash_events` 与统一 `evaluate_effective_deletion`，支持删除记录列举与安全恢复（仅确认已观察删除 ID、自动先恢复父笔记、同名自动重命名、本机链接重绑提示）。
+  - 在 `salt-workflow/src/history.rs` 新增 `.saltnote/local/history.sqlite` + 内容寻址 `history_blobs/`：10 分钟自动节流、强制记录 `PreDelete` / `PreRestore` / `ManualPin`、30 天与 512 MiB 软上限保护固定与删前快照、段落 LCS Diff 对比、默认「恢复为副本」（新 ID 且不复制 `ReviewLog`/`ExamRecord`）与可选「覆写当前」，且纳入 `.saltbackup` 便携导出/恢复。
+  - 在 `salt-sync/src/webdav.rs` 新增 `check_remote_compatibility`（检测 `.saltnote/sync/vault_meta.json` 与旧版 v0.8 远端隔离提示）、恢复后配置防误上传守卫及 `FullRetention` 资产同步。
+  - 新增纯离线 `DemoVaultBuilder`（生成标准 2 页 PDF 讲义、3 张闪卡、1 个学习目标与 1 套可复用小测，统一标记 `#saltnote-demo`，支持跳过与一键清除）。
+  - 新增模块化五语资源 `SaltV10RcStrings.kt`（拆分为 `PlanStrings`、`ExamStrings`、`RecoveryStrings`、`ReleaseStrings`，完整覆盖简体中文、繁体中文、English、日本語、한국어，避开 JVM 255 构造参数上限）。
+- **发布版本规范、签名配置与 CI/Release 流水线加固（`build.gradle.kts` / `.github/workflows/`）**：
+  - 更新 `app/androidApp/build.gradle.kts` 为 `versionCode = 10`、`versionName = "1.0.0-rc.1"`，新增环境变量驱动的可选 Release 签名配置（`SALTNOTE_KEYSTORE_PATH` 等）；桌面端保持严格数字 `packageVersion = "1.0.0"` 与显示版本 `1.0.0-rc.1` 分离。
+  - 升级 `.github/workflows/ci.yml` 与 `release.yml`：Rust CI 使用 `--locked`，Android 门禁精确按字节校验 `<= 36,700,160` 字节（35 MiB）并增编 `assembleSmokeAndroidTest`；Release 支持 `v1.0.0-rc.1` 标签、手动 `target_sha` 绑定与 `dry_run` 演练、可选签名与 `apksigner verify` 验签、签后生成 `SHA256SUMS.txt`、禁止静默覆写不同校验和的已发布版本，并优先载入 `docs/RELEASE_NOTES_<TAG>.md`。
+
+### 修复
+- **修复删页前丢最后一次编辑（`SaltAppState.deletePage`）**：删除当前笔记前先执行 `flushPendingDocumentEdits()`，刷盘失败时保留当前编辑内容并提示重试；刷盘成功后由 Rust 自动保存 `PreDelete` 快照再写入墓碑删除。
+- **修复切库前过早持久化路径与并发写者冲突（`DesktopPlatformHooks` / `AndroidPlatformHooks` / `SaltAppState` / `NativeSaltClient`）**：移除目录选择器中的过早 `saveLastVaultDirectory` 调用，改在 `switchVaultAfterReaderWrites` 先只读 `inspectVault` 预检、打开新 Vault 成功后再持久化默认目录并释放旧引擎句柄；`NativeSaltNoteClient.close()` 确保 `inboxService` / `intelService` / `engine` 全部释放以可靠解锁 `writer.lock`。
+- **修复 `write_meta_to_doc` 覆盖墓碑标记与派生索引部分失败恢复**：普通元信息编辑绝不重置 `is_deleted`；索引局部损坏时保留卡片状态更新并明确标记 `index_needs_rebuild`。
+
+### 测试、基准与构建验证
+- **Rust 工作区** `cargo test --workspace --locked --no-fail-fast` 全部通过（**179 passed, 0 failed, 2 ignored** 独立 `--release` 基准）：覆盖 `salt-backup` 流式加密/篡改/路径穿越/固定 v1 样本、WAL 截断取证与中段损坏拦截、冷重启恢复、多端目标冲突与 45 分钟排程矩阵、Salt Exam 52/80 评分与私密零秘钥拦截、错题跨日晋级、回收站/版本历史与完整备份恢复闭环。
+- **桌面端测试套件**：`:app:nativeBridge:desktopTest`（**18 passed**，含 `SaltV10RcBridgeE2ETest`）、`:app:composeApp:desktopTest`（**84 passed**，含 `SaltV10RcUiTest` 覆盖五语反射完整性校验、360/720/1280 dp 响应式首页、Demo Vault 闭环、删页刷盘保护、加密备份→校验→暂存→冷重启激活切库闭环与闭卷 Exam/Recovery UI）以及 `-PsaltnoteReviewRegressions`（**4 passed**）全部通过。
+- **桌面端实测性能与体积基准（Apple Silicon / macOS `--release`）**：
+  - **v1.0-RC 基准（`v10_rc_bench_10g_10kc_1km_50q_2ks_full`）**：10 目标 / 10,000 闪卡 / 1,000 错题 `preview_day_plan` P95 **52.38 ms**（目标 < 200 ms），`list_mistakes` P95 **15.01 ms**（目标 < 150 ms）；50 题 / 2,000 笔迹 Exam 切题 P95 **1.44 ms**（目标 < 80 ms），50 题客观自动批改与交卷 **3.98 ms**（目标 < 150 ms）；加密完整备份（0.49 MiB）**3.95 s**，冷重启暂存恢复 **4.94 s**。
+  - **v0.8 回归基准（`v08_bench_300p_30mib_1000c_500s_full`）**：300 页 30.14 MiB PDF 冷开 P95 **159.5 ms**，1,000 卡单页反查 P95 **9.95 ms**，全书 Salt Atlas P95 **14.48 ms**，完整初始同步 Loro 包 **0.65 MiB**（占 64 MiB 上限 1.01%）。
+- **Android ARM64 & Desktop 打包构建**：
+  - `buildRustAndroidArm64`、`assembleDebug`、`assembleRelease`、`assembleSmokeAndroidTest` 与 `lintVitalRelease` 全部通过；Release 未签名 APK 体积 **26,804,303 字节（25.56 MiB）**，显著低于 **36,700,160 字节（35.00 MiB）** 门禁上限；ARM64 `libsaltnote_ffi.so` 体积 **17,459,376 字节（16.65 MiB）**；Debug APK 通过 `apksigner verify --verbose --print-certs`（v2 签名校验通过）。（注：本地无连接的 ARM64 真机/模拟器，`connectedSmokeAndroidTest` 与 Android 真机运行态性能基准需在连接设备后补跑。）
+  - Desktop `:app:composeApp:createDistributable` 构建验证通过。
+
 ## [v0.8-beta] (0.8.0-beta) - 2026-12-16
 
 > Android `versionCode = 9`、`versionName = "0.8.0-beta"`；围绕教材 PDF 交付应用内阅读与批注、资料反向引用与精确返回、Salt Atlas 学习地图与按页定向复习、空白画布主动回忆（Salt Recall，离线全流程 + 可选多模态 AI 对照）以及完整五语本地化与同步/性能基准验证。

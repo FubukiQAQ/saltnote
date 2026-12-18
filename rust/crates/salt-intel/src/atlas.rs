@@ -41,6 +41,8 @@ pub(crate) struct PageActivity {
     pub last_recall_assisted: Option<bool>,
     pub adopted_missing_count: u32,
     pub recall_created_card_count: u32,
+    pub exam_count: u32,
+    pub open_mistake_count: u32,
     pub recalls: Vec<RecallPageActivity>,
 }
 
@@ -632,6 +634,8 @@ fn build_page_summary(
         last_recall_assisted,
         adopted_missing_count,
         recall_created_card_count,
+        exam_count: activity.map(|a| a.exam_count).unwrap_or(0),
+        open_mistake_count: activity.map(|a| a.open_mistake_count).unwrap_or(0),
         state_refresh_needed,
     }
 }
@@ -794,6 +798,16 @@ fn build_aggregate_metrics(
         last_recall_assisted,
         adopted_missing_count,
         recall_created_card_count,
+        exam_count: activity
+            .iter()
+            .filter(|(p, _)| scope_ranges.map(|r| page_in_ranges(**p, r)).unwrap_or(true))
+            .map(|(_, a)| a.exam_count)
+            .sum(),
+        open_mistake_count: activity
+            .iter()
+            .filter(|(p, _)| scope_ranges.map(|r| page_in_ranges(**p, r)).unwrap_or(true))
+            .map(|(_, a)| a.open_mistake_count)
+            .sum(),
         state_refresh_needed,
     }
 }
@@ -817,7 +831,7 @@ impl IntelEngine {
         let as_of = request.as_of_utc_ms.unwrap_or_else(now_utc_ms);
         let index_pending = self.index_needs_rebuild.load(Ordering::Acquire);
         let conn = self.conn.lock();
-        let (cards, activity, pending_sync) = load_material_scoped_cards(
+        let (cards, mut activity, pending_sync) = load_material_scoped_cards(
             &conn,
             vault,
             &request.material_id,
@@ -825,6 +839,22 @@ impl IntelEngine {
             &[],
             request.include_private,
         )?;
+        let owner_is_private = vault
+            .find_material_view(&request.material_id)
+            .ok()
+            .flatten()
+            .is_some_and(|v| v.page_is_private);
+        let exam_metrics = self.material_page_exam_metrics(
+            vault,
+            &request.material_id,
+            &request.source_hash,
+            request.include_private || owner_is_private,
+        );
+        for (pidx, (ex_cnt, mst_cnt)) in exam_metrics {
+            let entry = activity.entry(pidx).or_default();
+            entry.exam_count = entry.exam_count.saturating_add(ex_cnt);
+            entry.open_mistake_count = entry.open_mistake_count.saturating_add(mst_cnt);
+        }
         Ok(aggregate_atlas(
             &request.material_id,
             &request.source_hash,
@@ -1316,6 +1346,7 @@ mod tests {
                     rating: ReviewRating::Again,
                     reviewed_at_utc: base_ts + 10_000,
                     duration_ms: 4_000,
+                    operation_id: None,
                 },
             )
             .unwrap();
@@ -1329,6 +1360,7 @@ mod tests {
                     rating: ReviewRating::Easy,
                     reviewed_at_utc: base_ts + 10_000,
                     duration_ms: 3_000,
+                    operation_id: None,
                 },
             )
             .unwrap();

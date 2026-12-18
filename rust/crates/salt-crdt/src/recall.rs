@@ -149,6 +149,7 @@ impl VaultStore {
         &self,
         request: RecallVaultCommitRequest<'_>,
     ) -> SaltResult<(RecallCommitReceipt, RecallRecord)> {
+        let _maintenance = self.maintenance_read()?;
         validate_study_id(request.attempt_id)?;
         let mut review = request.review.clone();
         review.sanitize_links();
@@ -696,6 +697,7 @@ impl VaultStore {
     }
 
     pub fn delete_recall_record(&self, page_id: &str, attempt_id: &str) -> SaltResult<()> {
+        let _maintenance = self.maintenance_read()?;
         let mut pages = self.pages.write();
         let entry = pages
             .get_mut(page_id)
@@ -732,6 +734,7 @@ impl VaultStore {
         attempt_id: &str,
         title: Option<String>,
     ) -> SaltResult<CanvasSnapshot> {
+        let _maintenance = self.maintenance_read()?;
         let strokes = self.load_recall_ink(page_id, attempt_id)?;
         let record = self
             .get_recall_record(page_id, attempt_id)

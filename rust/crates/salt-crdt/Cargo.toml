@@ -9,9 +9,13 @@ bincode = "1.3"
 chrono = "0.4"
 loro = "1.10"
 parking_lot = "0.12"
+rusqlite = { version = "0.32", features = ["bundled"] }
 salt-canvas = { path = "../salt-canvas" }
 salt-types = { path = "../salt-types" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
 tokio = { version = "1", features = ["sync", "time"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

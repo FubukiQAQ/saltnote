@@ -1,3 +1,8 @@
+pub mod exam;
+pub mod recovery;
+pub use recovery::{inspect_vault, create_upgrade_checkpoint, verify_upgrade_checkpoint, rollback_upgrade_checkpoint, VaultMaintenanceLock};
+pub mod study_plan;
+pub mod trash;
 mod reading;
 pub use reading::{
     MaterialSourceAnchor, PageStudyProjection, PdfStudyEdit, PdfStudySource,
@@ -182,6 +187,7 @@ pub enum DocChangeEvent {
         review_logs: Vec<ReviewLog>,
     },
     InboxUpdated,
+    StudyPlanUpdated,
     MaterialStudyUpdated {
         page_id: String,
         material_id: Option<String>,
@@ -218,29 +224,62 @@ pub struct VaultStore {
     paired_peers_lock: Mutex<()>,
     ui_prefs_lock: Mutex<()>,
     material_links_lock: Mutex<()>,
+    maintenance_gate: RwLock<()>,
+    readonly: bool,
+    _writer_lock: Option<File>,
+    wal_integrity: RwLock<salt_types::WalIntegrityReport>,
 }
 
 impl VaultStore {
     pub fn open(root: impl Into<PathBuf>, device_name: Option<String>) -> SaltResult<Self> {
         let paths = VaultPaths::new(root);
+        let format = recovery::detect_format(&paths)?;
+        if let salt_types::VaultFormatState::UnknownFuture { version } = format {
+            return Err(SaltError::UnsupportedFormat(format!("Vault version {version}")));
+        }
+        fs::create_dir_all(paths.local_dir()).map_err(|e| SaltError::Io(e.to_string()))?;
+        let writer_lock = recovery::lock_writer(&paths)?;
+        let _maintenance = recovery::lock_maintenance_file(&paths, true)?;
+        if !matches!(format, salt_types::VaultFormatState::Empty) {
+            let preflight = Self::open_readonly(&paths.root)?;
+            let report = preflight.wal_integrity_report();
+            if report.blocks_sync {
+                if report.mid_file_corrupt_offset.is_some() {
+                    recovery::preserve_wal_forensics(&paths)?;
+                }
+                return Err(SaltError::VerificationFailed("Vault integrity failure; open read-only for recovery".into()));
+            }
+        }
         paths.ensure_structure()?;
+        let store = Self::open_impl(paths, device_name, false, Some(writer_lock))?;
+        if matches!(format, salt_types::VaultFormatState::Empty) {
+            store.write_format_version()?;
+        }
+        Ok(store)
+    }
+
+    pub fn open_readonly(root: impl Into<PathBuf>) -> SaltResult<Self> {
+        Self::open_impl(VaultPaths::new(root), None, true, None)
+    }
+
+    fn open_impl(paths: VaultPaths, device_name: Option<String>, readonly: bool, writer_lock: Option<File>) -> SaltResult<Self> {
 
         // Initialize default config files if absent
-        if !paths.router_config_path().exists() {
+        if !readonly && !paths.router_config_path().exists() {
             let cfg = RouterConfig::default();
             let json = serde_json::to_string_pretty(&cfg)
                 .map_err(|e| SaltError::Io(e.to_string()))?;
             fs::write(paths.router_config_path(), json)
                 .map_err(|e| SaltError::Io(e.to_string()))?;
         }
-        if !paths.halo_presets_path().exists() {
+        if !readonly && !paths.halo_presets_path().exists() {
             let presets = default_halo_presets();
             let json = serde_json::to_string_pretty(&presets)
                 .map_err(|e| SaltError::Io(e.to_string()))?;
             fs::write(paths.halo_presets_path(), json)
                 .map_err(|e| SaltError::Io(e.to_string()))?;
         }
-        if !paths.webdav_config_path().exists() {
+        if !readonly && !paths.webdav_config_path().exists() {
             let cfg = WebDavConfig::default();
             let json = serde_json::to_string_pretty(&cfg)
                 .map_err(|e| SaltError::Io(e.to_string()))?;
@@ -262,13 +301,16 @@ impl VaultStore {
             };
             let json = serde_json::to_string_pretty(&state)
                 .map_err(|e| SaltError::Io(e.to_string()))?;
-            fs::write(paths.device_state_path(), json)
-                .map_err(|e| SaltError::Io(e.to_string()))?;
+            if !readonly {
+                fs::write(paths.device_state_path(), json).map_err(|e| SaltError::Io(e.to_string()))?;
+            }
             state
         };
 
-        fs::create_dir_all(paths.device_deltas_dir(&device_state.device_id))
-            .map_err(|e| SaltError::Io(e.to_string()))?;
+        validate_safe_path_segment(&device_state.device_id, "device_id")?;
+        if !readonly {
+            fs::create_dir_all(paths.device_deltas_dir(&device_state.device_id)).map_err(|e| SaltError::Io(e.to_string()))?;
+        }
 
         let peer_id = derive_peer_id(&device_state.device_id);
         let (events_tx, _) = broadcast::channel(256);
@@ -296,10 +338,24 @@ impl VaultStore {
             paired_peers_lock: Mutex::new(()),
             ui_prefs_lock: Mutex::new(()),
             material_links_lock: Mutex::new(()),
+            maintenance_gate: RwLock::new(()),
+            readonly,
+            _writer_lock: writer_lock,
+            wal_integrity: RwLock::new(salt_types::WalIntegrityReport::default()),
         };
 
+        if !readonly {
+            if let Some(manifest) = store.load_manifest(&store.device_state().device_id)? {
+                let mut state = store.device_state.write();
+                state.last_seq = state.last_seq.max(manifest.latest_seq);
+            }
+        }
         store.replay_all_deltas_from_disk()?;
         store.replay_wal_from_disk()?;
+        store.check_pending_dependencies()?;
+        if !readonly && store.wal_integrity.read().blocks_sync {
+            return Err(SaltError::VerificationFailed("Vault integrity failure; open read-only for recovery".into()));
+        }
         Ok(store)
     }
 
@@ -336,13 +392,14 @@ impl VaultStore {
     // ------------------------------------------------------------------------
 
     pub fn load_router_config(&self) -> SaltResult<RouterConfig> {
+        let _maintenance = if self.readonly { None } else { Some(self.maintenance_read()?) };
         let raw = fs::read_to_string(self.paths.router_config_path())
             .map_err(|e| SaltError::Io(e.to_string()))?;
         let parsed: RouterConfig =
             serde_json::from_str(&raw).map_err(|e| SaltError::Io(e.to_string()))?;
         let sanitized = sanitize_router_config(&parsed);
         if let Ok(clean_json) = serde_json::to_string_pretty(&sanitized) {
-            if clean_json.trim() != raw.trim() {
+            if !self.readonly && clean_json.trim() != raw.trim() {
                 let _ = atomic_write_with_fallback(
                     &self.paths.router_config_path(),
                     clean_json.as_bytes(),
@@ -353,14 +410,18 @@ impl VaultStore {
     }
 
     pub fn save_router_config(&self, cfg: &RouterConfig) -> SaltResult<()> {
+        let _maintenance = self.maintenance_read()?;
         let sanitized = sanitize_router_config(cfg);
         validate_router_config_no_plaintext_keys(&sanitized)?;
         let json =
             serde_json::to_string_pretty(&sanitized).map_err(|e| SaltError::Io(e.to_string()))?;
-        atomic_write_with_fallback(&self.paths.router_config_path(), json.as_bytes())
+        atomic_write_with_fallback(&self.paths.router_config_path(), json.as_bytes())?;
+        let _ = fs::remove_file(self.paths.config_sync_guard_path());
+        Ok(())
     }
 
     pub fn load_halo_presets(&self) -> SaltResult<Vec<HaloPreset>> {
+        let _maintenance = if self.readonly { None } else { Some(self.maintenance_read()?) };
         let raw = fs::read_to_string(self.paths.halo_presets_path())
             .map_err(|e| SaltError::Io(e.to_string()))?;
         let mut presets: Vec<HaloPreset> =
@@ -386,7 +447,7 @@ impl VaultStore {
                 migrated = true;
             }
         }
-        if migrated {
+        if migrated && !self.readonly {
             let json =
                 serde_json::to_vec_pretty(&presets).map_err(|e| SaltError::Io(e.to_string()))?;
             atomic_write_with_fallback(&self.paths.halo_presets_path(), &json)?;
@@ -401,6 +462,7 @@ impl VaultStore {
     }
 
     pub fn save_webdav_config(&self, cfg: &WebDavConfig) -> SaltResult<()> {
+        let _maintenance = self.maintenance_read()?;
         if !cfg.password_key_ref.is_empty() && !cfg.password_key_ref.starts_with("vault://") {
             return Err(SaltError::InvalidInput(
                 "WebDAV password_key_ref must be a 'vault://' handle".into(),
@@ -447,6 +509,7 @@ impl VaultStore {
     }
 
     pub fn upsert_paired_peer(&self, mut peer: PairedPeer) -> SaltResult<()> {
+        let _maintenance = self.maintenance_read()?;
         peer.cert_fingerprint = peer.cert_fingerprint.trim().to_ascii_lowercase();
         let _guard = self.paired_peers_lock.lock();
         let mut peers = self.load_paired_peers_unlocked();
@@ -475,6 +538,7 @@ impl VaultStore {
     }
 
     pub fn remove_paired_peer(&self, device_id: &str) -> SaltResult<()> {
+        let _maintenance = self.maintenance_read()?;
         let _guard = self.paired_peers_lock.lock();
         let mut peers = self.load_paired_peers_unlocked();
         peers.retain(|p| p.device_id != device_id);
@@ -482,6 +546,7 @@ impl VaultStore {
     }
 
     pub fn set_paired_peer_auto_sync(&self, device_id: &str, enabled: bool) -> SaltResult<()> {
+        let _maintenance = self.maintenance_read()?;
         let _guard = self.paired_peers_lock.lock();
         let mut peers = self.load_paired_peers_unlocked();
         if let Some(p) = peers.iter_mut().find(|p| p.device_id == device_id) {
@@ -498,6 +563,7 @@ impl VaultStore {
         port: u16,
         device_name: Option<&str>,
     ) -> SaltResult<()> {
+        let _maintenance = self.maintenance_read()?;
         let _guard = self.paired_peers_lock.lock();
         let mut peers = self.load_paired_peers_unlocked();
         if let Some(p) = peers.iter_mut().find(|p| p.device_id == device_id) {
@@ -527,6 +593,7 @@ impl VaultStore {
         sync_utc_ms: i64,
         remote_host: Option<&str>,
     ) -> SaltResult<()> {
+        let _maintenance = self.maintenance_read()?;
         let fp = cert_fingerprint.trim().to_ascii_lowercase();
         if fp.is_empty() {
             return Ok(());
@@ -565,6 +632,7 @@ impl VaultStore {
     }
 
     pub fn save_sync_prefs(&self, prefs: &LocalSyncPrefs) -> SaltResult<()> {
+        let _maintenance = self.maintenance_read()?;
         let json = serde_json::to_string_pretty(prefs).map_err(|e| SaltError::Io(e.to_string()))?;
         atomic_write_with_fallback(&self.paths.sync_prefs_path(), json.as_bytes())
     }
@@ -588,6 +656,7 @@ impl VaultStore {
     }
 
     pub fn save_ui_prefs(&self, prefs: &LocalUiPrefs) -> SaltResult<()> {
+        let _maintenance = self.maintenance_read()?;
         let _guard = self.ui_prefs_lock.lock();
         let clean = normalize_ui_prefs(prefs.clone());
         let json =
@@ -602,6 +671,7 @@ impl VaultStore {
         canvas_id: Option<&str>,
         doc_id: Option<&str>,
     ) -> SaltResult<LocalUiPrefs> {
+        let _maintenance = self.maintenance_read()?;
         let pid = page_id.trim();
         if pid.is_empty() {
             return Ok(self.load_ui_prefs());
@@ -637,6 +707,7 @@ impl VaultStore {
     }
 
     pub fn record_card_visit(&self, card_id: &str, page_id: &str) -> SaltResult<LocalUiPrefs> {
+        let _maintenance = self.maintenance_read()?;
         let cid = card_id.trim();
         let pid = page_id.trim();
         if cid.is_empty() || pid.is_empty() {
@@ -672,6 +743,7 @@ impl VaultStore {
         tags: Vec<String>,
         initial_markdown: impl Into<String>,
     ) -> SaltResult<PageMeta> {
+        let _maintenance = self.maintenance_read()?;
         let page_id = new_ulid();
         let now = now_utc_ms();
         let meta = PageMeta {
@@ -725,6 +797,7 @@ impl VaultStore {
 
     /// Ensures a welcoming offline starter page exists for first-launch zero-config UX.
     pub fn ensure_welcome_page(&self) -> SaltResult<PageMeta> {
+        let _maintenance = self.maintenance_read()?;
         let existing = self.list_pages();
         if let Some(first) = existing.first() {
             return Ok(first.meta.clone());
@@ -763,35 +836,45 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         is_private: Option<bool>,
         tags: Option<Vec<String>>,
     ) -> SaltResult<PageMeta> {
+        let _maintenance = self.maintenance_read()?;
         let (meta, projected_body, search_body, old_file) = {
             let mut pages = self.pages.write();
             let entry = pages
                 .get_mut(page_id)
                 .ok_or_else(|| SaltError::PageNotFound(page_id.to_string()))?;
-            let mut meta = read_meta_from_doc(&entry.doc, page_id)?;
-            if let Some(t) = title {
-                meta.title = t;
-            }
-            if let Some(m) = mode {
-                meta.mode = m;
-            }
-            if let Some(p) = is_private {
-                meta.is_private = p;
-            }
-            if let Some(tg) = tags {
-                meta.tags = tg;
-            }
-            meta.updated_at_utc = now_utc_ms();
-
-            let pre_vv = entry.doc.oplog_vv();
-            write_meta_to_doc(&entry.doc, &meta)?;
-            entry.doc.commit();
-            let bytes = entry
-                .doc
-                .export(ExportMode::updates(&pre_vv))
-                .map_err(|e| SaltError::Crdt(e.to_string()))?;
-            self.append_wal(page_id, &bytes)?;
-            entry.dirty_since_export = true;
+            let now = now_utc_ms();
+            let title_clone = title.clone();
+            let mode_copy = mode;
+            let is_private_copy = is_private;
+            let tags_clone = tags.clone();
+            let meta = self.commit_page_edit(page_id, entry, |doc| {
+                let map = doc.get_map("meta");
+                if let Some(t) = title_clone {
+                    map.insert("title", t.as_str())
+                        .map_err(|e| SaltError::Crdt(e.to_string()))?;
+                }
+                if let Some(m) = mode_copy {
+                    let mode_str = match m {
+                        PageMode::Journal => "journal",
+                        PageMode::Study => "study",
+                    };
+                    map.insert("mode", mode_str)
+                        .map_err(|e| SaltError::Crdt(e.to_string()))?;
+                }
+                if let Some(p) = is_private_copy {
+                    map.insert("is_private", p)
+                        .map_err(|e| SaltError::Crdt(e.to_string()))?;
+                }
+                if let Some(tg) = tags_clone {
+                    let tags_json = serde_json::to_string(&tg)
+                        .map_err(|e| SaltError::Crdt(e.to_string()))?;
+                    map.insert("tags", tags_json)
+                        .map_err(|e| SaltError::Crdt(e.to_string()))?;
+                }
+                map.insert("updated_at_utc", now)
+                    .map_err(|e| SaltError::Crdt(e.to_string()))?;
+                read_meta_from_doc(doc, page_id)
+            })?;
             let docs = read_documents_from_doc(&entry.doc, &meta, false);
             let projected = render_page_documents_markdown(&docs);
             let combined = combine_documents_for_search(&docs);
@@ -819,6 +902,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         page_id: &str,
         title: Option<String>,
     ) -> SaltResult<CanvasSnapshot> {
+        let _maintenance = self.maintenance_read()?;
         let mut pages = self.pages.write();
         let entry = pages
             .get_mut(page_id)
@@ -894,6 +978,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         canvas_id: &str,
         title: String,
     ) -> SaltResult<()> {
+        let _maintenance = self.maintenance_read()?;
         let clean_title = title.trim().to_string();
         if clean_title.is_empty() {
             return Err(SaltError::InvalidInput("Canvas title cannot be empty".into()));
@@ -955,6 +1040,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
     }
 
     pub fn delete_page_canvas(&self, page_id: &str, canvas_id: &str) -> SaltResult<()> {
+        let _maintenance = self.maintenance_read()?;
         if canvas_id.starts_with("inline-") {
             return Err(SaltError::InvalidInput(
                 "Inline canvas blocks cannot be deleted via standalone canvas API".into(),
@@ -1015,6 +1101,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         title: Option<String>,
         initial_markdown: &str,
     ) -> SaltResult<PageDocumentSnapshot> {
+        let _maintenance = self.maintenance_read()?;
         let (created_doc, meta, projected_body, search_body, existing_file) = {
             let mut pages = self.pages.write();
             let entry = pages
@@ -1060,7 +1147,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
             }
 
             meta.updated_at_utc = now;
-            write_meta_to_doc(&entry.doc, &meta)?;
+            set_meta_updated_at(&entry.doc, now)?;
             entry.doc.commit();
 
             let bytes = entry
@@ -1110,6 +1197,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         doc_id: &str,
         new_markdown: &str,
     ) -> SaltResult<()> {
+        let _maintenance = self.maintenance_read()?;
         let target_doc_id = if doc_id.trim().is_empty() {
             MAIN_DOC_ID
         } else {
@@ -1163,7 +1251,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
                 .map_err(|e| SaltError::Crdt(e.to_string()))?;
 
             meta.updated_at_utc = now;
-            write_meta_to_doc(&entry.doc, &meta)?;
+            set_meta_updated_at(&entry.doc, now)?;
             entry.doc.commit();
 
             let bytes = entry
@@ -1198,6 +1286,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         doc_id: &str,
         title: String,
     ) -> SaltResult<()> {
+        let _maintenance = self.maintenance_read()?;
         let clean_title = title.trim().to_string();
         if clean_title.is_empty() {
             return Err(SaltError::InvalidInput("Document title cannot be empty".into()));
@@ -1248,7 +1337,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
                 .map_err(|e| SaltError::Crdt(e.to_string()))?;
 
             meta.updated_at_utc = now;
-            write_meta_to_doc(&entry.doc, &meta)?;
+            set_meta_updated_at(&entry.doc, now)?;
             entry.doc.commit();
 
             let bytes = entry
@@ -1278,6 +1367,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
     }
 
     pub fn delete_page_document(&self, page_id: &str, doc_id: &str) -> SaltResult<()> {
+        let _maintenance = self.maintenance_read()?;
         let (meta, projected_body, search_body, existing_file) = {
             let mut pages = self.pages.write();
             let entry = pages
@@ -1319,7 +1409,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
                 .map_err(|e| SaltError::Crdt(e.to_string()))?;
 
             meta.updated_at_utc = now;
-            write_meta_to_doc(&entry.doc, &meta)?;
+            set_meta_updated_at(&entry.doc, now)?;
             entry.doc.commit();
 
             let bytes = entry
@@ -1351,25 +1441,39 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
     /// Tombstone-deletes a page inside Loro CRDT so the deletion propagates cleanly across
     /// WebDAV and LAN P2P peers without resurrecting deleted notes.
     pub fn delete_page(&self, page_id: &str) -> SaltResult<()> {
+        let _maintenance = self.maintenance_read()?;
         let (meta, old_file) = {
             let mut pages = self.pages.write();
             let entry = pages
                 .get_mut(page_id)
                 .ok_or_else(|| SaltError::PageNotFound(page_id.to_string()))?;
-            let mut meta = read_meta_from_doc(&entry.doc, page_id)?;
-            meta.is_deleted = true;
-            meta.updated_at_utc = now_utc_ms();
-
-            let pre_vv = entry.doc.oplog_vv();
-            write_meta_to_doc(&entry.doc, &meta)?;
-            entry.doc.commit();
-
-            let bytes = entry
-                .doc
-                .export(ExportMode::updates(&pre_vv))
-                .map_err(|e| SaltError::Crdt(e.to_string()))?;
-            self.append_wal(page_id, &bytes)?;
-            entry.dirty_since_export = true;
+            let now = now_utc_ms();
+            let device_id = self.device_state().device_id;
+            let meta = self.commit_page_edit(page_id, entry, |doc| {
+                let prev_title = read_meta_from_doc(doc, page_id)
+                    .map(|m| m.title)
+                    .unwrap_or_default();
+                let map = doc.get_map("meta");
+                map.insert("is_deleted", true)
+                    .map_err(|e| SaltError::Crdt(e.to_string()))?;
+                map.insert("updated_at_utc", now)
+                    .map_err(|e| SaltError::Crdt(e.to_string()))?;
+                let ev = salt_types::TrashEvent {
+                    event_id: format!("tevt_{}", new_ulid()),
+                    deletion_id: format!("del_{}", new_ulid()),
+                    target_kind: salt_types::TrashTargetKind::Page,
+                    page_id: page_id.to_string(),
+                    object_id: page_id.to_string(),
+                    kind: salt_types::TrashEventKind::Deleted,
+                    reason: salt_types::TrashDeletionReason::UserDeleted,
+                    observed_deletion_ids: Vec::new(),
+                    device_id,
+                    at_utc: now,
+                    title_hint: prev_title,
+                };
+                trash::write_trash_event(doc, &ev)?;
+                read_meta_from_doc(doc, page_id)
+            })?;
             let prev = entry.markdown_file.take();
             (meta, prev)
         };
@@ -1395,6 +1499,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         canvas_id: &str,
         stroke: &DeltaStroke,
     ) -> SaltResult<()> {
+        let _maintenance = self.maintenance_read()?;
         let mut pages = self.pages.write();
         let entry = pages
             .get_mut(page_id)
@@ -1433,6 +1538,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         canvas_id: &str,
         transform: &StrokeTransform,
     ) -> SaltResult<()> {
+        let _maintenance = self.maintenance_read()?;
         let mut pages = self.pages.write();
         let entry = pages
             .get_mut(page_id)
@@ -1470,6 +1576,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         canvas_id: &str,
         node: &CanvasImageNode,
     ) -> SaltResult<()> {
+        let _maintenance = self.maintenance_read()?;
         let mut pages = self.pages.write();
         let entry = pages
             .get_mut(page_id)
@@ -1512,6 +1619,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         height: f32,
         deleted: bool,
     ) -> SaltResult<CanvasImageNode> {
+        let _maintenance = self.maintenance_read()?;
         let snap = self.get_page_snapshot(page_id)?;
         let mut node = snap
             .canvases
@@ -1539,6 +1647,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
 
     /// Writes immutable WebP/Opus asset into `assets/{sha[:2]}/{sha[:16]}.ext` if not present.
     pub fn store_asset_bytes(&self, rel_path: &str, bytes: &[u8]) -> SaltResult<PathBuf> {
+        let _maintenance = self.maintenance_read()?;
         let abs = self.asset_abs_path_checked(rel_path)?;
         if let Some(parent) = abs.parent() {
             fs::create_dir_all(parent).map_err(|e| SaltError::Io(e.to_string()))?;
@@ -1551,6 +1660,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
 
     /// Atomically commits a streamed temporary file into a validated `assets/...` path.
     pub fn commit_temp_asset_file(&self, tmp_path: &Path, rel_path: &str) -> SaltResult<PathBuf> {
+        let _maintenance = self.maintenance_read()?;
         let abs = self.asset_abs_path_checked(rel_path)?;
         if abs.exists() {
             let _ = fs::remove_file(tmp_path);
@@ -1569,6 +1679,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
     }
 
     pub fn upsert_halo(&self, halo: &HaloAnnotation) -> SaltResult<()> {
+        let _maintenance = self.maintenance_read()?;
         let mut pages = self.pages.write();
         let entry = pages
             .get_mut(&halo.page_id)
@@ -1598,6 +1709,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         user_turn: Option<HaloTurn>,
         assistant_turn: HaloTurn,
     ) -> SaltResult<HaloAnnotation> {
+        let _maintenance = self.maintenance_read()?;
         let mut pages = self.pages.write();
         let entry = pages
             .get_mut(page_id)
@@ -1652,6 +1764,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         pin_x: f32,
         pin_y: f32,
     ) -> SaltResult<HaloAnnotation> {
+        let _maintenance = self.maintenance_read()?;
         let mut pages = self.pages.write();
         let entry = pages
             .get_mut(page_id)
@@ -1665,6 +1778,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
 
     /// Removes a Salt Halo annotation from the page's CRDT `halos` map so the deletion persists and syncs across devices.
     pub fn delete_halo(&self, page_id: &str, halo_id: &str) -> SaltResult<()> {
+        let _maintenance = self.maintenance_read()?;
         let mut pages = self.pages.write();
         let entry = pages
             .get_mut(page_id)
@@ -1700,6 +1814,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         halo_id: &str,
         target_doc_id: Option<&str>,
     ) -> SaltResult<String> {
+        let _maintenance = self.maintenance_read()?;
         let snap = self.get_page_snapshot(page_id)?;
         let halo = snap
             .halos
@@ -1802,6 +1917,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
     }
 
     pub fn upsert_card(&self, card: &FlashCard) -> SaltResult<()> {
+        let _maintenance = self.maintenance_read()?;
         let mut pages = self.pages.write();
         let entry = pages
             .get_mut(&card.page_id)
@@ -1817,6 +1933,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         front: impl Into<String>,
         back: impl Into<String>,
     ) -> SaltResult<FlashCard> {
+        let _maintenance = self.maintenance_read()?;
         let snap = self.get_page_snapshot(page_id)?;
         let mut card = snap
             .cards
@@ -1831,6 +1948,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
 
     /// Tombstone-deletes (archives) a flashcard inside CRDT so the deletion syncs across devices.
     pub fn delete_card(&self, page_id: &str, card_id: &str) -> SaltResult<()> {
+        let _maintenance = self.maintenance_read()?;
         let snap = self.get_page_snapshot(page_id)?;
         let mut card = snap
             .cards
@@ -1848,6 +1966,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         card_id: &str,
         hint_text: String,
     ) -> SaltResult<FlashCard> {
+        let _maintenance = self.maintenance_read()?;
         let mut pages = self.pages.write();
         let entry = pages
             .get_mut(page_id)
@@ -1868,6 +1987,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         drafts: &[FlashcardDraft],
         misconception_note: Option<String>,
     ) -> SaltResult<Vec<FlashCard>> {
+        let _maintenance = self.maintenance_read()?;
         if !(1..=3).contains(&drafts.len())
             || drafts
                 .iter()
@@ -1976,39 +2096,75 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         Ok(result)
     }
 
+    pub(crate) fn commit_root_edit<T>(
+        &self,
+        root: &mut PageEntry,
+        edit: impl FnOnce(&LoroDoc) -> SaltResult<T>,
+    ) -> SaltResult<T> {
+        let _guard = self.wal_lock.lock();
+        let staged = root.doc.fork();
+        staged
+            .set_peer_id(root.doc.peer_id())
+            .map_err(|e| SaltError::Crdt(e.to_string()))?;
+        let result = edit(&staged)?;
+        staged.commit();
+        let bytes = staged
+            .export(ExportMode::updates(&root.doc.oplog_vv()))
+            .map_err(|e| SaltError::Crdt(e.to_string()))?;
+        self.append_wal_unlocked(VAULT_ROOT_DOC_ID, &bytes)?;
+        root.doc = staged;
+        root.dirty_since_export = true;
+        Ok(result)
+    }
+
     pub fn append_review_log(&self, page_id: &str, log: &ReviewLog) -> SaltResult<()> {
-        let (cards, logs) = {
+        let _ = self.append_review_log_idempotent(page_id, log)?;
+        Ok(())
+    }
+
+    /// Appends a review log using staged WAL commit; deduplicates when `log.operation_id` is
+    /// `Some(...)` and has already been recorded on this page (returns `Ok(false)` on duplicate).
+    pub fn append_review_log_idempotent(
+        &self,
+        page_id: &str,
+        log: &ReviewLog,
+    ) -> SaltResult<bool> {
+        let _maintenance = self.maintenance_read()?;
+        let encoded = serde_json::to_string(log).map_err(|e| SaltError::Crdt(e.to_string()))?;
+        let (appended, cards, logs) = {
             let mut pages = self.pages.write();
             let entry = pages
                 .get_mut(page_id)
                 .ok_or_else(|| SaltError::PageNotFound(page_id.to_string()))?;
-            let pre_vv = entry.doc.oplog_vv();
-
-            let list: LoroList = entry.doc.get_list("fsrs_logs");
-            let encoded =
-                serde_json::to_string(log).map_err(|e| SaltError::Crdt(e.to_string()))?;
-            list.push(encoded)
-                .map_err(|e| SaltError::Crdt(e.to_string()))?;
-            touch_updated_at(&entry.doc)?;
-            entry.doc.commit();
-
-            let bytes = entry
-                .doc
-                .export(ExportMode::updates(&pre_vv))
-                .map_err(|e| SaltError::Crdt(e.to_string()))?;
-            self.append_wal(page_id, &bytes)?;
-            entry.dirty_since_export = true;
+            let existing_logs = read_review_logs_from_doc(&entry.doc);
+            if let Some(op_id) = log.operation_id.as_deref().filter(|s| !s.is_empty()) {
+                if existing_logs
+                    .iter()
+                    .any(|item| item.operation_id.as_deref() == Some(op_id))
+                {
+                    return Ok(false);
+                }
+            }
+            self.commit_page_edit(page_id, entry, |doc| {
+                let list: LoroList = doc.get_list("fsrs_logs");
+                list.push(encoded)
+                    .map_err(|e| SaltError::Crdt(e.to_string()))?;
+                Ok(())
+            })?;
             (
+                true,
                 read_cards_from_doc(&entry.doc),
                 read_review_logs_from_doc(&entry.doc),
             )
         };
-        let _ = self.events_tx.send(DocChangeEvent::CardsUpdated {
-            page_id: page_id.to_string(),
-            cards,
-            review_logs: logs,
-        });
-        Ok(())
+        if appended {
+            let _ = self.events_tx.send(DocChangeEvent::CardsUpdated {
+                page_id: page_id.to_string(),
+                cards,
+                review_logs: logs,
+            });
+        }
+        Ok(appended)
     }
 
     // ------------------------------------------------------------------------
@@ -2026,6 +2182,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         audio_duration_ms: u32,
         is_private: bool,
     ) -> SaltResult<InboxItem> {
+        let _maintenance = self.maintenance_read()?;
         let mut payload = InboxPayload {
             text_note: text_note.and_then(|s| {
                 let t = s.trim().to_string();
@@ -2107,6 +2264,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
     }
 
     pub fn upsert_inbox_item(&self, item: &InboxItem) -> SaltResult<()> {
+        let _maintenance = self.maintenance_read()?;
         {
             let mut root = self.root_doc.write();
             let pre_vv = root.doc.oplog_vv();
@@ -2193,6 +2351,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
     where
         F: FnOnce(&LoroMap) -> SaltResult<()>,
     {
+        let _maintenance = self.maintenance_read()?;
         {
             let mut root = self.root_doc.write();
             let item_map = ensure_inbox_v2_item_map(&root.doc, inbox_id)?;
@@ -2315,6 +2474,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         target_page_id: &str,
         target_block_id: &str,
     ) -> SaltResult<InboxItem> {
+        let _maintenance = self.maintenance_read()?;
         {
             let pages = self.pages.read();
             let entry = pages
@@ -2355,6 +2515,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         local_uri_or_path: &str,
         note: &str,
     ) -> SaltResult<PageMaterial> {
+        let _maintenance = self.maintenance_read()?;
         validate_material_location(local_uri_or_path)?;
         i64::try_from(file_size_bytes)
             .map_err(|_| SaltError::InvalidInput("Material file size is out of range".into()))?;
@@ -2373,6 +2534,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         mime_type: Option<String>,
         note: &str,
     ) -> SaltResult<PageMaterial> {
+        let _maintenance = self.maintenance_read()?;
         let source = Path::new(source_file_path);
         let file_name = file_name
             .as_deref()
@@ -2395,6 +2557,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         material_id: &str,
         source_file_path: &str,
     ) -> SaltResult<PageMaterial> {
+        let _maintenance = self.maintenance_read()?;
         let bytes = read_material_file(Path::new(source_file_path))?;
         self.mutate_page_material(page_id, material_id, false, |map, material| {
             self.store_material_asset(material, &bytes)?;
@@ -2407,6 +2570,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         material_id: &str,
         local_uri_or_path: &str,
     ) -> SaltResult<()> {
+        let _maintenance = self.maintenance_read()?;
         validate_material_location(local_uri_or_path)?;
         let pages = self.pages.read();
         if !pages.iter().any(|(page_id, entry)| {
@@ -2425,6 +2589,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         title: Option<String>,
         note: Option<String>,
     ) -> SaltResult<PageMaterial> {
+        let _maintenance = self.maintenance_read()?;
         self.mutate_page_material(page_id, material_id, false, |map, material| {
             if let Some(title) = title {
                 material.title = material_title(Some(title), &material.file_name);
@@ -2441,6 +2606,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
     }
 
     pub fn delete_page_material(&self, page_id: &str, material_id: &str) -> SaltResult<()> {
+        let _maintenance = self.maintenance_read()?;
         self.mutate_page_material(page_id, material_id, true, |map, material| {
             material.deleted = true;
             map.insert("deleted", true)
@@ -2682,6 +2848,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         page_id: &str,
         edit: impl FnOnce(&LoroDoc) -> SaltResult<T>,
     ) -> SaltResult<T> {
+        let _maintenance = self.maintenance_read()?;
         let mut pages = self.pages.write();
         let entry = pages
             .get_mut(page_id)
@@ -2704,6 +2871,10 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
     /// Collects all asset relative paths referenced by active pages, materials, Markdown docs, Halo slices,
     /// and Inbox items, returning `(rel_path, is_lightweight_mobile_priority)`.
     pub fn collect_referenced_assets(&self) -> Vec<(String, bool)> {
+        self.collect_assets_impl(false)
+    }
+
+    fn collect_assets_impl(&self, full_retention: bool) -> Vec<(String, bool)> {
         let mut map: BTreeMap<String, bool> = BTreeMap::new();
         {
             let pages = self.pages.read();
@@ -2711,22 +2882,22 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
                 let Ok(meta) = read_meta_from_doc(&entry.doc, page_id) else {
                     continue;
                 };
-                if meta.is_deleted {
+                if meta.is_deleted && !full_retention {
                     continue;
                 }
-                for c in read_canvases_from_doc_all(&entry.doc, false) {
+                for c in read_canvases_from_doc_all(&entry.doc, full_retention) {
                     for img in c.images {
-                        if !img.deleted && !img.asset_rel_path.is_empty() {
+                        if (full_retention || !img.deleted) && !img.asset_rel_path.is_empty() {
                             map.entry(img.asset_rel_path).or_insert(false);
                         }
                     }
                 }
-                for doc in read_documents_from_doc(&entry.doc, &meta, false) {
+                for doc in read_documents_from_doc(&entry.doc, &meta, full_retention) {
                     for rel in extract_markdown_asset_paths(&doc.body_markdown) {
                         map.entry(rel).or_insert(false);
                     }
                 }
-                for material in read_materials_from_doc(&entry.doc, page_id, false) {
+                for material in read_materials_from_doc(&entry.doc, page_id, full_retention) {
                     if material.storage_mode == MaterialStorageMode::VaultAsset {
                         if let Some(rel) = material.asset_rel_path.filter(|rel| !rel.is_empty()) {
                             map.entry(rel).or_insert(false);
@@ -2745,7 +2916,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         {
             let root = self.root_doc.read();
             for item in read_inbox_from_doc(&root.doc) {
-                if item.state == InboxState::Deleted {
+                if item.state == InboxState::Deleted && !full_retention {
                     continue;
                 }
                 if let Some(rel) = item.payload.thumb_asset_rel_path {
@@ -2885,7 +3056,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
             .map(|d| d.body_markdown.clone())
             .unwrap_or_default();
         let canvases = read_canvases_from_doc_all(&entry.doc, false);
-        let halos = read_halos_from_doc(&entry.doc);
+        let halos = self.read_local_halos(&entry.doc);
         let cards = read_cards_from_doc(&entry.doc);
         Ok(PageSnapshot {
             meta,
@@ -2984,6 +3155,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
     /// Flushes all dirty pages (and Vault root `inbox` doc) into append-only `{ts}_{seq}.delta` files under
     /// `.saltnote/sync/deltas/{my_device_id}/` and updates `{my_device_id}.json` manifest.
     pub fn flush_all_dirty_deltas(&self) -> SaltResult<Vec<DeltaEntry>> {
+        let _maintenance = self.maintenance_read()?;
         let mut dirty_ids: Vec<String> = {
             let pages = self.pages.read();
             pages
@@ -3025,6 +3197,11 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
     }
 
     pub fn flush_page_delta(&self, page_id: &str) -> SaltResult<Option<DeltaEntry>> {
+        let _maintenance = self.maintenance_read()?;
+        self.flush_page_delta_unlocked(page_id)
+    }
+
+    fn flush_page_delta_unlocked(&self, page_id: &str) -> SaltResult<Option<DeltaEntry>> {
         let _flush_guard = self.flush_lock.lock();
         let is_root = page_id == VAULT_ROOT_DOC_ID;
         let (loro_bytes, new_vv) = if is_root {
@@ -3146,6 +3323,9 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
 
     /// Exports full snapshots for all pages & Vault root doc (used for P2P QUIC sync handshake).
     pub fn export_all_page_packets(&self) -> SaltResult<Vec<DeltaPacket>> {
+        if self.wal_integrity_report().blocks_sync {
+            return Err(SaltError::VerificationFailed("Vault integrity blocks sync".into()));
+        }
         let dev = self.device_state();
         let pages = self.pages.read();
         let mut packets = Vec::with_capacity(pages.len() + 1);
@@ -3201,6 +3381,9 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         &self,
         remote_vvs: &BTreeMap<String, Vec<u8>>,
     ) -> SaltResult<Vec<DeltaPacket>> {
+        if self.wal_integrity_report().blocks_sync {
+            return Err(SaltError::VerificationFailed("Vault integrity blocks sync".into()));
+        }
         let dev = self.device_state();
         let mut packets = Vec::new();
         let mut idx = 0u64;
@@ -3308,6 +3491,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
     /// Imports a remote `.delta` payload, merges into Loro CRDT, persists into local peer delta dir,
     /// refreshes `.md` view, and broadcasts `DocChangeEvent` to `salt-intel`.
     pub fn import_delta_packet_bytes(&self, payload: &[u8]) -> SaltResult<String> {
+        let _maintenance = self.maintenance_read()?;
         let packet: DeltaPacket = serde_json::from_slice(payload)
             .map_err(|e| SaltError::Sync(format!("Corrupt delta packet: {e}")))?;
         validate_safe_path_segment(&packet.device_id, "device_id")?;
@@ -3316,58 +3500,41 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         }
 
         if packet.page_id == VAULT_ROOT_DOC_ID {
-            {
-                let root = self.root_doc.write();
-                root.doc
-                    .import(&packet.loro_bytes)
-                    .map_err(|e| SaltError::Crdt(format!("Loro root import failed: {e}")))?;
-            }
-            let peer_dir = self.paths.device_deltas_dir(&packet.device_id);
-            fs::create_dir_all(&peer_dir).map_err(|e| SaltError::Io(e.to_string()))?;
-            let short_hash = &sha256_hex(payload)[..10];
-            let fname = format!("{}_{:08}_{}.delta", packet.created_at_utc, packet.seq, short_hash);
-            let p = peer_dir.join(fname);
-            if !p.exists() {
-                atomic_write_with_fallback(&p, payload)?;
-            }
+            let mut root = self.root_doc.write();
+            let staged = self.stage_remote_doc(&root.doc, &packet.loro_bytes)?;
+            self.persist_remote_packet(&packet, payload)?;
+            root.doc = staged;
+            drop(root);
             self.bump_inbox_sync_revision();
             self.bump_sync_revision();
             let _ = self.events_tx.send(DocChangeEvent::InboxUpdated);
+            let _ = self.events_tx.send(DocChangeEvent::StudyPlanUpdated);
             return Ok(VAULT_ROOT_DOC_ID.to_string());
         }
 
         let (meta, projected_body, search_body, cards, logs, old_file) = {
             let mut pages = self.pages.write();
-            let entry = pages
-                .entry(packet.page_id.clone())
-                .or_insert_with(|| PageEntry {
-                    doc: self.new_loro_doc(),
-                    exported_vv: VersionVector::new(),
-                    dirty_since_export: false,
-                    markdown_file: None,
-                });
-            entry
-                .doc
-                .import(&packet.loro_bytes)
-                .map_err(|e| SaltError::Crdt(format!("Loro import failed: {e}")))?;
-            let meta = read_meta_from_doc(&entry.doc, &packet.page_id)?;
-            let docs = read_documents_from_doc(&entry.doc, &meta, false);
+            let staged = if let Some(entry) = pages.get(&packet.page_id) {
+                self.stage_remote_doc(&entry.doc, &packet.loro_bytes)?
+            } else {
+                self.stage_remote_doc(&self.new_loro_doc(), &packet.loro_bytes)?
+            };
+            let meta = read_meta_from_doc(&staged, &packet.page_id)?;
+            let docs = read_documents_from_doc(&staged, &meta, false);
             let projected = render_page_documents_markdown(&docs);
             let combined = combine_documents_for_search(&docs);
-            let cards = read_cards_from_doc(&entry.doc);
-            let logs = read_review_logs_from_doc(&entry.doc);
+            let cards = read_cards_from_doc(&staged);
+            let logs = read_review_logs_from_doc(&staged);
+            self.persist_remote_packet(&packet, payload)?;
+            let entry = pages.entry(packet.page_id.clone()).or_insert_with(|| PageEntry {
+                doc: self.new_loro_doc(),
+                exported_vv: VersionVector::new(),
+                dirty_since_export: false,
+                markdown_file: None,
+            });
+            entry.doc = staged;
             (meta, projected, combined, cards, logs, entry.markdown_file.clone())
         };
-
-        // Record remote delta locally with collision-free hash suffix so cold restarts reproduce full state
-        let peer_dir = self.paths.device_deltas_dir(&packet.device_id);
-        fs::create_dir_all(&peer_dir).map_err(|e| SaltError::Io(e.to_string()))?;
-        let short_hash = &sha256_hex(payload)[..10];
-        let fname = format!("{}_{:08}_{}.delta", packet.created_at_utc, packet.seq, short_hash);
-        let p = peer_dir.join(fname);
-        if !p.exists() {
-            atomic_write_with_fallback(&p, payload)?;
-        }
 
         if meta.is_deleted {
             if let Some(prev) = old_file.as_deref() {
@@ -3411,19 +3578,29 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         Ok(packet.page_id)
     }
 
+    /// Import a manifest-backed remote delta. P2P snapshot packets use synthetic
+    /// sequence numbers and must continue to use import_delta_packet_bytes.
+    pub fn import_remote_delta(&self, payload: &[u8], device_id: &str, seq: u64) -> SaltResult<String> {
+        let _maintenance = self.maintenance_read()?;
+        let packet: DeltaPacket = serde_json::from_slice(payload).map_err(|e| SaltError::Sync(e.to_string()))?;
+        if packet.device_id != device_id || packet.seq != seq {
+            return Err(SaltError::VerificationFailed("Remote manifest packet identity mismatch".into()));
+        }
+        let page_id = self.import_delta_packet_bytes(payload)?;
+        self.update_peer_watermark(device_id, seq)?;
+        Ok(page_id)
+    }
+
     pub fn update_peer_watermark(&self, peer_device_id: &str, seq: u64) -> SaltResult<()> {
-        let json = {
-            let mut st = self.device_state.write();
-            let cur = st
-                .peer_watermarks
-                .entry(peer_device_id.to_string())
-                .or_insert(0);
-            if seq > *cur {
-                *cur = seq;
-            }
-            serde_json::to_string_pretty(&*st).map_err(|e| SaltError::Io(e.to_string()))?
-        };
-        atomic_write_with_fallback(&self.paths.device_state_path(), json.as_bytes())
+        let _maintenance = self.maintenance_read()?;
+        let mut st = self.device_state.write();
+        let mut next = st.clone();
+        let cur = next.peer_watermarks.entry(peer_device_id.to_string()).or_insert(0);
+        *cur = (*cur).max(seq);
+        let json = serde_json::to_vec_pretty(&next).map_err(|e| SaltError::Io(e.to_string()))?;
+        atomic_write_with_fallback(&self.paths.device_state_path(), &json)?;
+        *st = next;
+        Ok(())
     }
 
     /// Exports all `.md` files and `assets/` into a standalone standard Markdown backup folder.
@@ -3494,6 +3671,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
 
     fn append_wal_unlocked(&self, page_id: &str, loro_update: &[u8]) -> SaltResult<()> {
         let path = self.paths.wal_path();
+        let new_file = !path.exists();
         let mut file = OpenOptions::new()
             .create(true)
             .append(true)
@@ -3501,8 +3679,8 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
             .map_err(|e| SaltError::Io(format!("WAL open failed: {e}")))?;
 
         let pid_bytes = page_id.as_bytes();
-        let pid_len = pid_bytes.len() as u16;
-        let data_len = loro_update.len() as u32;
+        let pid_len = u16::try_from(pid_bytes.len()).map_err(|_| SaltError::InvalidInput("WAL page ID too long".into()))?;
+        let data_len = u32::try_from(loro_update.len()).map_err(|_| SaltError::InvalidInput("WAL update too large".into()))?;
         let original_len = file
             .metadata()
             .map_err(|e| SaltError::Io(e.to_string()))?
@@ -3513,145 +3691,27 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
             .and_then(|_| file.write_all(&data_len.to_le_bytes()))
             .and_then(|_| file.write_all(loro_update))
             .and_then(|_| file.flush())
+            .and_then(|_| file.sync_data())
         {
             drop(file);
             OpenOptions::new()
                 .write(true)
                 .open(path)
-                .and_then(|file| file.set_len(original_len))
-                .map_err(|rollback| {
-                    SaltError::Io(format!(
-                        "WAL write failed: {error}; truncation failed: {rollback}"
-                    ))
+                .and_then(|file| file.set_len(original_len).and_then(|_| file.sync_data()))
+                .map_err(|rollback| SaltError::CommitUnknown {
+                    operation_id: page_id.into(),
+                    detail: format!("WAL write failed: {error}; recovery failed: {rollback}"),
                 })?;
             return Err(SaltError::Io(format!("WAL write failed: {error}")));
         }
-        Ok(())
-    }
-
-    fn replay_all_deltas_from_disk(&self) -> SaltResult<()> {
-        let deltas_root = self.paths.deltas_dir();
-        if !deltas_root.exists() {
-            return Ok(());
+        #[cfg(unix)]
+        if new_file {
+            File::open(self.paths.local_dir()).and_then(|f| f.sync_all()).map_err(|e| SaltError::CommitUnknown {
+                operation_id: page_id.into(), detail: format!("WAL directory sync failed: {e}"),
+            })?;
         }
-        let mut delta_files = Vec::new();
-        for dev_entry in fs::read_dir(&deltas_root).map_err(|e| SaltError::Io(e.to_string()))? {
-            let dev_entry = dev_entry.map_err(|e| SaltError::Io(e.to_string()))?;
-            if dev_entry.path().is_dir() {
-                for f in
-                    fs::read_dir(dev_entry.path()).map_err(|e| SaltError::Io(e.to_string()))?
-                {
-                    let f = f.map_err(|e| SaltError::Io(e.to_string()))?;
-                    let path = f.path();
-                    if path.extension().and_then(|s| s.to_str()) == Some("delta") {
-                        delta_files.push(path);
-                    }
-                }
-            }
-        }
-        delta_files.sort();
-
-        let mut pages = self.pages.write();
-        let mut root = self.root_doc.write();
-        for path in delta_files {
-            if let Ok(raw) = fs::read(&path) {
-                if let Ok(packet) = serde_json::from_slice::<DeltaPacket>(&raw) {
-                    if packet.page_id == VAULT_ROOT_DOC_ID {
-                        let _ = root.doc.import(&packet.loro_bytes);
-                        root.exported_vv = root.doc.oplog_vv();
-                    } else {
-                        let entry = pages
-                            .entry(packet.page_id.clone())
-                            .or_insert_with(|| PageEntry {
-                                doc: self.new_loro_doc(),
-                                exported_vv: VersionVector::new(),
-                                dirty_since_export: false,
-                                markdown_file: None,
-                            });
-                        let _ = entry.doc.import(&packet.loro_bytes);
-                        entry.exported_vv = entry.doc.oplog_vv();
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn replay_wal_from_disk(&self) -> SaltResult<()> {
-        let wal_path = self.paths.wal_path();
-        if !wal_path.exists() {
-            return Ok(());
-        }
-        let bytes = fs::read(&wal_path).map_err(|e| SaltError::Io(e.to_string()))?;
-        let mut pos = 0usize;
-        let mut complete_len = 0usize;
-        let mut pages = self.pages.write();
-        let mut root = self.root_doc.write();
-        while pos + 2 <= bytes.len() {
-            let pid_len = u16::from_le_bytes([bytes[pos], bytes[pos + 1]]) as usize;
-            pos += 2;
-            if pos + pid_len + 4 > bytes.len() {
-                break;
-            }
-            let Ok(page_id) = std::str::from_utf8(&bytes[pos..pos + pid_len]) else {
-                break;
-            };
-            pos += pid_len;
-            let data_len = u32::from_le_bytes([
-                bytes[pos],
-                bytes[pos + 1],
-                bytes[pos + 2],
-                bytes[pos + 3],
-            ]) as usize;
-            pos += 4;
-            if pos + data_len > bytes.len() {
-                break;
-            }
-            let chunk = &bytes[pos..pos + data_len];
-            pos += data_len;
-            complete_len = pos;
-
-            if page_id == VAULT_ROOT_DOC_ID {
-                let _ = root.doc.import(chunk);
-                if root.doc.oplog_vv() != root.exported_vv {
-                    root.dirty_since_export = true;
-                }
-            } else {
-                let entry = pages
-                    .entry(page_id.to_string())
-                    .or_insert_with(|| PageEntry {
-                        doc: self.new_loro_doc(),
-                        exported_vv: VersionVector::new(),
-                        dirty_since_export: true,
-                        markdown_file: None,
-                    });
-                let _ = entry.doc.import(chunk);
-                if entry.doc.oplog_vv() != entry.exported_vv {
-                    entry.dirty_since_export = true;
-                }
-            }
-        }
-
-        // Discard an interrupted final frame so subsequent appends remain recoverable.
-        if complete_len < bytes.len() {
-            OpenOptions::new()
-                .write(true)
-                .open(&wal_path)
-                .and_then(|file| file.set_len(complete_len as u64))
-                .map_err(|e| SaltError::Io(format!("WAL recovery failed: {e}")))?;
-        }
-
-        // Refresh projected markdown filenames for recovered docs (skip deleted tombstones)
-        for (pid, entry) in pages.iter_mut() {
-            if let Ok(meta) = read_meta_from_doc(&entry.doc, pid) {
-                if meta.is_deleted {
-                    entry.markdown_file = None;
-                } else {
-                    let fname = format_markdown_filename(&meta);
-                    entry.markdown_file = Some(fname);
-                }
-            }
-        }
+        #[cfg(not(unix))]
+        let _ = new_file;
         Ok(())
     }
 
@@ -3704,10 +3764,14 @@ fn write_meta_to_doc(doc: &LoroDoc, meta: &PageMeta) -> SaltResult<()> {
     Ok(())
 }
 
-fn touch_updated_at(doc: &LoroDoc) -> SaltResult<()> {
+fn set_meta_updated_at(doc: &LoroDoc, updated_at_utc: i64) -> SaltResult<()> {
     let map = doc.get_map("meta");
-    map.insert("updated_at_utc", now_utc_ms())
+    map.insert("updated_at_utc", updated_at_utc)
         .map_err(|e| SaltError::Crdt(e.to_string()))
+}
+
+fn touch_updated_at(doc: &LoroDoc) -> SaltResult<()> {
+    set_meta_updated_at(doc, now_utc_ms())
 }
 
 fn read_meta_from_doc(doc: &LoroDoc, fallback_id: &str) -> SaltResult<PageMeta> {
@@ -3741,15 +3805,24 @@ fn read_meta_from_doc(doc: &LoroDoc, fallback_id: &str) -> SaltResult<PageMeta> 
         .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
         .unwrap_or_default();
 
+    let resolved_page_id = get_str("page_id").unwrap_or_else(|| fallback_id.to_string());
+    let legacy_deleted = get_bool("is_deleted");
+    let (effective_deleted, _, _) = trash::evaluate_effective_deletion(
+        doc,
+        salt_types::TrashTargetKind::Page,
+        &resolved_page_id,
+        legacy_deleted,
+    );
+
     Ok(PageMeta {
-        page_id: get_str("page_id").unwrap_or_else(|| fallback_id.to_string()),
+        page_id: resolved_page_id,
         title: get_str("title").unwrap_or_else(|| "未命名笔记".into()),
         mode,
         is_private: get_bool("is_private"),
         tags,
         created_at_utc: get_i64("created_at_utc"),
         updated_at_utc: get_i64("updated_at_utc"),
-        is_deleted: get_bool("is_deleted"),
+        is_deleted: effective_deleted,
     })
 }
 
@@ -4790,16 +4863,25 @@ fn write_atomic_temp(path: &Path, bytes: &[u8]) -> SaltResult<PathBuf> {
         path.file_name().and_then(|s| s.to_str()).unwrap_or("file"),
         new_ulid()
     ));
-    fs::write(&unique_tmp, bytes).map_err(|e| SaltError::Io(e.to_string()))?;
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&unique_tmp)
+        .map_err(|e| SaltError::Io(e.to_string()))?;
+    if let Err(error) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&unique_tmp);
+        return Err(SaltError::WriteFailed(error.to_string()));
+    }
     Ok(unique_tmp)
 }
 
 fn atomic_write_with_fallback(path: &Path, bytes: &[u8]) -> SaltResult<()> {
     let unique_tmp = write_atomic_temp(path, bytes)?;
-    if fs::rename(&unique_tmp, path).is_err() {
-        // Windows fallback when destination is briefly scanned or already exists
+    if let Err(error) = fs::rename(&unique_tmp, path) {
         let _ = fs::remove_file(&unique_tmp);
-        fs::write(path, bytes).map_err(|e| SaltError::Io(e.to_string()))?;
+        return Err(SaltError::WriteFailed(error.to_string()));
+    }
+    #[cfg(unix)]
+    if let Some(parent) = path.parent() {
+        File::open(parent).and_then(|f| f.sync_all()).map_err(|error| SaltError::Io(error.to_string()))?;
     }
     Ok(())
 }
@@ -5290,6 +5372,7 @@ mod tests {
             reviewed_at_utc: 2,
             duration_ms: 16000,
             device_id: vault.device_state().device_id,
+            operation_id: None,
         };
         vault.append_review_log(&page.page_id, &log).unwrap();
         let hinted = vault

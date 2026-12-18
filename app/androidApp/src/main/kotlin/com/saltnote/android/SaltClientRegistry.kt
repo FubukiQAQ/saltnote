@@ -33,6 +33,16 @@ object SaltClientRegistry {
     @Volatile
     private var activeClient: SaltNoteClient? = null
 
+    @Volatile
+    private var maintenanceVaultPath: String? = null
+
+    fun setMaintenanceMode(vaultPath: String?, active: Boolean) {
+        maintenanceVaultPath = if (active) vaultPath else null
+    }
+
+    fun isVaultUnderMaintenance(vaultPath: String): Boolean =
+        maintenanceVaultPath == vaultPath
+
     private val _ingestTick = MutableStateFlow(0L)
     val ingestTick: StateFlow<Long> = _ingestTick.asStateFlow()
 
@@ -44,6 +54,8 @@ object SaltClientRegistry {
         backgroundScope.launch {
             runCatching {
                 withTimeoutOrNull(8_000L) {
+                    val targetVault = defaultVaultDirectory()
+                    if (isVaultUnderMaintenance(targetVault)) return@withTimeoutOrNull
                     val client = getOrOpen(appCtx)
                     val prefs = client.getSyncPrefs()
                     if (!prefs.autoSyncOnCapture) return@withTimeoutOrNull

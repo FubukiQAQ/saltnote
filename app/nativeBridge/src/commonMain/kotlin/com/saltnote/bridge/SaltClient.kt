@@ -472,6 +472,136 @@ interface SaltNoteClient : AutoCloseable {
     ): MicroSessionPlanDto
 
     fun redactLogText(raw: String): String
+
+    // ========================================================================
+    // v1.0-RC: Study Goals, Planner & Idempotent Review
+    // ========================================================================
+    fun listStudyGoals(): List<StudyGoalDto>
+    fun saveStudyGoal(goal: StudyGoalDto, expectedRevision: Long? = null): StudyGoalDto
+    fun resolveGoalConflict(
+        goalId: String,
+        expectedParentRevisions: List<Long>,
+        choice: GoalConflictChoiceDto,
+    ): StudyGoalDto
+    fun previewDayPlan(
+        goalIds: List<String> = emptyList(),
+        dayWindow: DayWindowDto,
+        budgetSeconds: Int? = null,
+    ): DayPlanPreviewDto
+    fun previewWeekPlan(
+        goalIds: List<String> = emptyList(),
+        dayWindows: List<DayWindowDto>,
+        budgetSeconds: Int? = null,
+    ): WeekPlanPreviewDto
+    fun beginPlanTask(request: BeginTaskRequestDto): TaskInstanceDto
+    fun recordPlanEvent(event: PlanEventDto): PlanEventDto
+    fun listPlanEvents(localDate: String? = null): List<PlanEventDto>
+    fun buildPlannerReviewSession(
+        cardIds: List<String>,
+        asOfUtcMs: Long? = null,
+    ): MicroSessionPlanDto
+    fun submitCardReviewWithOp(
+        pageId: String,
+        cardId: String,
+        rating: Int,
+        durationMs: Int = 0,
+        reviewOperationId: String,
+    ): FsrsCardStateDto
+
+    // ========================================================================
+    // v1.0-RC: Salt Exam & Mistake Book
+    // ========================================================================
+    fun buildExamPaper(recipe: ExamPaperBuildRecipeDto, seed: Long): ExamPaperBuildResultDto
+    fun saveExamPaper(paper: ExamPaperDto, expectedRevision: Long? = null): ExamPaperDto
+    fun listExamPapers(reusableOnly: Boolean = false): List<ExamPaperDto>
+    fun startExam(
+        paperId: String,
+        paperVersion: Long,
+        destinationPageId: String,
+        mode: ExamModeDto,
+        goalIds: List<String> = emptyList(),
+        taskInstanceId: String? = null,
+        operationId: String,
+    ): ExamAnsweringViewDto
+    fun listExamAttempts(): List<ExamAttemptDto>
+    fun loadExamAnswering(attemptId: String, itemId: String? = null): ExamAnsweringViewDto
+    fun saveExamAnswerPatch(
+        attemptId: String,
+        itemId: String,
+        editId: String,
+        baseRevision: Long,
+        patch: ExamAnswerPatchDto,
+    ): ExamAnsweringViewDto
+    fun pauseExam(attemptId: String, pause: Boolean): ExamAttemptDto
+    fun submitExam(attemptId: String, expectedRevision: Long): ExamReviewViewDto
+    fun loadExamReview(attemptId: String): ExamReviewViewDto
+    fun updateExamReview(
+        attemptId: String,
+        patch: ExamReviewPatchDto,
+        expectedRevision: Long,
+    ): ExamReviewViewDto
+    fun abandonExamDraft(attemptId: String)
+    fun getExamReceipt(pageId: String, attemptId: String): ExamReceiptDto?
+    fun listExamRecords(pageId: String? = null): List<ExamRecordDto>
+    fun commitExamReview(request: ExamCommitRequestDto, localDate: String): ExamCommitResultDto
+    fun prepareExamAi(action: ExamAiActionDto, selection: ExamAiSelectionDto): ExamAiPreviewDto
+    fun executeExamAiGenerate(previewToken: String, requestId: String): ExamAiGenerateOutputDto
+    fun executeExamAiEvaluate(previewToken: String, requestId: String): ExamAiEvaluateOutputDto
+    fun cancelExamAi(requestId: String)
+    fun listMistakes(filter: MistakeFilterDto = MistakeFilterDto()): List<MistakeSummaryDto>
+    fun startMistakeRetry(
+        mistakeIds: List<String>,
+        destinationPageId: String,
+        seed: Long,
+        operationId: String,
+    ): ExamAnsweringViewDto
+    fun recordMistakeAction(action: MistakeActionRequestDto)
+
+    // ========================================================================
+    // v1.0-RC: Trash, Version History, Backup & Vault Diagnostics
+    // ========================================================================
+    fun listTrash(): List<TrashItemSummaryDto>
+    fun restoreDeleted(
+        targetKind: TrashTargetKindDto,
+        pageId: String,
+        objectId: String,
+        observedDeletionIds: List<String>,
+    ): RestoreDeletedResultDto
+    fun deleteFlashcardWithReason(
+        pageId: String,
+        cardId: String,
+        reason: TrashDeletionReasonDto,
+    )
+    fun recordVersionSnapshot(
+        pageId: String,
+        objectKind: VersionObjectKindDto,
+        objectId: String,
+        reason: VersionSnapshotReasonDto,
+        label: String? = null,
+        pin: Boolean = false,
+    ): VersionHistoryEntryDto?
+    fun listVersions(
+        pageId: String,
+        objectKind: VersionObjectKindDto? = null,
+        objectId: String? = null,
+    ): List<VersionHistoryEntryDto>
+    fun previewVersionDiff(versionId: String): VersionDiffPreviewDto
+    fun restoreVersion(
+        versionId: String,
+        mode: VersionRestoreModeDto = VersionRestoreModeDto.RestoreAsCopy,
+        expectedCurrentHash: String? = null,
+    ): VersionRestoreResultDto
+    fun pinVersion(versionId: String, pinned: Boolean, label: String? = null)
+    fun purgeLocalHistory(): Int
+    fun checkVault(scope: VaultCheckScopeDto = VaultCheckScopeDto.Quick): VaultCheckReportDto
+    fun rebuildDerivedIndexes(): VaultCheckReportDto
+    fun createBackup(
+        destinationPath: String,
+        options: BackupOptionsDto = BackupOptionsDto(),
+        passphrase: String? = null,
+    ): BackupResultDto
+    fun exportDiagnostics(): DiagnosticReportDto
+    fun checkWebDavRemote(): WebDavRemoteCheckResultDto
 }
 
 expect fun openSaltNoteClient(
