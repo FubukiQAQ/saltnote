@@ -1,6 +1,9 @@
 package com.saltnote.ui.platform
 
 import android.graphics.pdf.PdfRenderer
+import com.saltnote.bridge.ReaderSessionDto
+import com.saltnote.bridge.SaltNoteClient
+import com.saltnote.bridge.openPdfReaderFromContentUri
 import android.os.ParcelFileDescriptor
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -83,11 +86,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Rect
+import com.saltnote.bridge.withPdfReaderContentStage
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.Font
@@ -438,6 +444,35 @@ actual suspend fun getPdfPageCount(filePath: String): Int? = withContext(Dispatc
     }
 }
 
+internal actual fun openPlatformPdfReader(
+    client: SaltNoteClient,
+    material: MaterialItemViewDto,
+    expectedHash: String?,
+): ReaderSessionDto {
+    val binding = material.localUriOrPath
+    return if (material.material.storageMode == LOCAL_MATERIAL_STORAGE && binding?.startsWith("content://") == true) {
+        client.openPdfReaderFromContentUri(
+            AndroidPlatformContext.appContext.contentResolver, material.material.materialId, binding, expectedHash,
+        )
+    } else {
+        client.openPdfReader(material.material.materialId, expectedHash)
+    }
+}
+
+actual fun openPdfRenderSession(renderPath: String): PdfRenderSession? = try {
+    val renderer = openPdfRenderer(renderPath)
+    try {
+        CachedPdfRenderSession(renderer.pageCount, 24L * 1024 * 1024, { index, width ->
+            renderAndroidPdfPage(renderer, index, width, MAX_READER_PAGE_PIXELS)
+        }, renderer::close)
+    } catch (error: Exception) {
+        renderer.close()
+        throw error
+    }
+} catch (_: Exception) {
+    null
+}
+
 actual suspend fun renderPdfPageBitmap(
     filePath: String,
     pageIndex: Int,
@@ -448,28 +483,34 @@ actual suspend fun renderPdfPageBitmap(
         try {
             openPdfRenderer(filePath).use { renderer ->
                 if (pageIndex !in 0 until renderer.pageCount) return@withLock PdfPageRenderResult.Unavailable
-                renderer.openPage(pageIndex).use { page ->
-                    val scale = pdfPreviewScale(page.width.toDouble(), page.height.toDouble(), targetWidthPx, maxPixels)
-                        ?: return@withLock PdfPageRenderResult.Unavailable
-                    val width = (page.width * scale).toInt().coerceAtLeast(1)
-                    val height = (page.height * scale).toInt().coerceAtLeast(1)
-                    if (width.toLong() * height > minOf(maxPixels, MAX_PDF_PREVIEW_PIXELS)) {
-                        return@withLock PdfPageRenderResult.Unavailable
-                    }
-                    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                    try {
-                        bitmap.eraseColor(android.graphics.Color.WHITE)
-                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        PdfPageRenderResult.Rendered(bitmap.asImageBitmap())
-                    } catch (error: Exception) {
-                        bitmap.recycle()
-                        throw error
-                    }
-                }
+                renderAndroidPdfPage(renderer, pageIndex, targetWidthPx, maxPixels)
+                    ?.let { PdfPageRenderResult.Rendered(it.bitmap) } ?: PdfPageRenderResult.Unavailable
             }
         } catch (_: Exception) {
             PdfPageRenderResult.Unavailable
         }
+    }
+}
+
+private fun renderAndroidPdfPage(
+    renderer: PdfRenderer,
+    pageIndex: Int,
+    targetWidthPx: Int,
+    maxPixels: Int,
+): PdfRenderedPage? = renderer.openPage(pageIndex).use { page ->
+    val scale = pdfPreviewScale(page.width.toDouble(), page.height.toDouble(), targetWidthPx, maxPixels)
+        ?: return null
+    val width = (page.width * scale).toInt().coerceAtLeast(1)
+    val height = (page.height * scale).toInt().coerceAtLeast(1)
+    if (width.toLong() * height > minOf(maxPixels, MAX_PDF_PREVIEW_PIXELS)) return null
+    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    try {
+        bitmap.eraseColor(android.graphics.Color.WHITE)
+        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+        PdfRenderedPage(bitmap.asImageBitmap(), bitmap.allocationByteCount.toLong())
+    } catch (error: Exception) {
+        bitmap.recycle()
+        throw error
     }
 }
 
@@ -1560,6 +1601,7 @@ private class SaltWetInkSurfaceView(context: Context) : SurfaceView(context), Su
     var zoom: Float = 1f
     var stylusOnlyMode: Boolean = false
     var allowTouchScrollPassThrough: Boolean = false
+    var inkBounds: Rect? = null
 
     var onPanZoom: ((Float, Float, Float, Float, Float) -> Unit)? = null
     var onStrokeCompleted: ((List<StrokeSample>) -> Unit)? = null
@@ -1581,6 +1623,7 @@ private class SaltWetInkSurfaceView(context: Context) : SurfaceView(context), Su
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         surfaceReady = false
+        if (inkBounds != null && collected.isNotEmpty()) onStrokeCompleted?.invoke(ArrayList(collected))
         abortActiveStroke()
     }
 
@@ -1645,7 +1688,7 @@ private class SaltWetInkSurfaceView(context: Context) : SurfaceView(context), Su
                     parent?.requestDisallowInterceptTouchEvent(false)
                     return false
                 }
-                if (recentStylusGuard && event.pointerCount == 1) {
+                if (recentStylusGuard && event.pointerCount == 1 && (inkBounds == null || !stylusOnlyMode)) {
                     return true
                 }
                 parent?.requestDisallowInterceptTouchEvent(true)
@@ -1666,7 +1709,7 @@ private class SaltWetInkSurfaceView(context: Context) : SurfaceView(context), Su
                 return true
             }
 
-            if (event.pointerCount >= 2) {
+            if (event.pointerCount >= 2 && !(inkBounds != null && activeStrokePointerId != MotionEvent.INVALID_POINTER_ID)) {
                 if (!allowTouchScrollPassThrough) {
                     parent?.requestDisallowInterceptTouchEvent(true)
                     handleTwoFingerPanZoom(event)
@@ -1806,6 +1849,12 @@ private class SaltWetInkSurfaceView(context: Context) : SurfaceView(context), Su
                 if (activeStrokePointerId != MotionEvent.INVALID_POINTER_ID && activeStrokeIsStylus && !isStylus) {
                     return
                 }
+                inkBounds?.let { bounds ->
+                    if (activeStrokePointerId != MotionEvent.INVALID_POINTER_ID ||
+                        (event.getX(ptrIdx) - panX) / zoom !in bounds.left..bounds.right ||
+                        (event.getY(ptrIdx) - panY) / zoom !in bounds.top..bounds.bottom
+                    ) return
+                }
                 // Cancel any deferred clear from previous stroke immediately for rapid writing
                 cancelPendingClear()
                 activeStrokePointerId = ptrId
@@ -1848,6 +1897,7 @@ private class SaltWetInkSurfaceView(context: Context) : SurfaceView(context), Su
                 predicted?.recycle()
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                if (activeStrokePointerId == MotionEvent.INVALID_POINTER_ID) return
                 val upId = event.getPointerId(event.actionIndex)
                 if (upId != activeStrokePointerId && event.actionMasked == MotionEvent.ACTION_POINTER_UP) {
                     return
@@ -1868,7 +1918,6 @@ private class SaltWetInkSurfaceView(context: Context) : SurfaceView(context), Su
                 collected.clear()
                 wetPoints.clear()
                 smoothedPressure = null
-                onInkingStateChanged?.invoke(false)
 
                 if (finished.isNotEmpty()) {
                     // Synchronously commit optimistic dry stroke into Compose state
@@ -1882,8 +1931,10 @@ private class SaltWetInkSurfaceView(context: Context) : SurfaceView(context), Su
                 } else {
                     clearWetBuffer()
                 }
+                onInkingStateChanged?.invoke(false)
             }
             MotionEvent.ACTION_CANCEL -> {
+                if (inkBounds != null && collected.isNotEmpty()) onStrokeCompleted?.invoke(ArrayList(collected))
                 abortActiveStroke()
             }
         }
@@ -1966,6 +2017,10 @@ private class SaltWetInkSurfaceView(context: Context) : SurfaceView(context), Su
         val canvas = lockFastCanvas() ?: return
         try {
             canvas.drawColor(0, PorterDuff.Mode.CLEAR)
+            inkBounds?.let { bounds ->
+                canvas.clipRect(panX + bounds.left * zoom, panY + bounds.top * zoom,
+                    panX + bounds.right * zoom, panY + bounds.bottom * zoom)
+            }
             val count = wetPoints.size
             if (count == 0) return
 
@@ -2059,6 +2114,7 @@ actual fun PlatformInkSurface(
     zoom: Float,
     stylusOnlyMode: Boolean,
     allowTouchScrollPassThrough: Boolean,
+    inkBounds: Rect?,
     onPanZoom: (dx: Float, dy: Float, zoomFactor: Float, pivotX: Float, pivotY: Float) -> Unit,
     onStrokeCompleted: (worldPoints: List<StrokeSample>) -> Unit,
     onEraserMove: (worldX: Float, worldY: Float) -> Unit,
@@ -2081,6 +2137,7 @@ actual fun PlatformInkSurface(
             view.zoom = zoom
             view.stylusOnlyMode = stylusOnlyMode
             view.allowTouchScrollPassThrough = allowTouchScrollPassThrough
+            view.inkBounds = inkBounds
             view.onPanZoom = latestOnPanZoom
             view.onStrokeCompleted = latestOnStroke
             view.onEraserMove = latestOnErase
@@ -2088,3 +2145,53 @@ actual fun PlatformInkSurface(
         },
     )
 }
+
+internal actual fun <T> withLivePdfSource(
+    client: SaltNoteClient,
+    material: MaterialItemViewDto,
+    action: (String?) -> T,
+): T {
+    val binding = material.localUriOrPath
+    return if (material.material.storageMode == LOCAL_MATERIAL_STORAGE && binding?.startsWith("content://") == true) {
+        client.withPdfReaderContentStage(
+            AndroidPlatformContext.appContext.contentResolver, material.material.materialId, binding, action,
+        )
+    } else action(null)
+}
+
+internal actual fun cropPdfBitmapToPngBase64(
+    bitmap: ImageBitmap,
+    rect: com.saltnote.bridge.NormalizedRectDto,
+    maxLongEdge: Int,
+): CroppedImagePayload? = runCatching {
+    val src = bitmap.asAndroidBitmap()
+    val x0 = (rect.x0 * src.width).toInt().coerceIn(0, src.width - 1)
+    val y0 = (rect.y0 * src.height).toInt().coerceIn(0, src.height - 1)
+    val x1 = (rect.x1 * src.width).toInt().coerceIn(x0 + 1, src.width)
+    val y1 = (rect.y1 * src.height).toInt().coerceIn(y0 + 1, src.height)
+    val cropW = (x1 - x0).coerceAtLeast(1)
+    val cropH = (y1 - y0).coerceAtLeast(1)
+    val cropped = android.graphics.Bitmap.createBitmap(src, x0, y0, cropW, cropH)
+    val maxDim = maxOf(cropW, cropH)
+    val finalBmp = if (maxDim > maxLongEdge) {
+        val scale = maxLongEdge.toFloat() / maxDim.toFloat()
+        val outW = (cropW * scale).toInt().coerceAtLeast(1)
+        val outH = (cropH * scale).toInt().coerceAtLeast(1)
+        android.graphics.Bitmap.createScaledBitmap(cropped, outW, outH, true).also {
+            if (it !== cropped) cropped.recycle()
+        }
+    } else cropped
+    try {
+        val baos = java.io.ByteArrayOutputStream()
+        finalBmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, baos)
+        val encoded = android.util.Base64.encodeToString(baos.toByteArray(), android.util.Base64.NO_WRAP)
+        CroppedImagePayload(finalBmp.width, finalBmp.height, "image/png", encoded)
+    } finally {
+        finalBmp.recycle()
+    }
+}.getOrNull()
+
+internal actual fun decodeBase64ImageBitmap(base64: String): ImageBitmap? = runCatching {
+    val bytes = android.util.Base64.decode(base64.trim(), android.util.Base64.DEFAULT)
+    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+}.getOrNull()

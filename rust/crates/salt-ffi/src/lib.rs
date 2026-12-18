@@ -1,4 +1,10 @@
+mod reader;
+mod recall;
 mod workflow;
+#[cfg(test)]
+mod bench_v08_tests;
+
+pub use reader::StudyProgressListener;
 pub use workflow::WorkflowProgressListener;
 
 use once_cell::sync::Lazy;
@@ -547,6 +553,39 @@ impl IntelService {
             .map(Into::into)
             .map_err(Into::into)
     }
+
+    pub async fn build_material_review_session(
+        &self,
+        request_json: String,
+    ) -> Result<MicroSessionPlan, FfiError> {
+        let req: salt_types::MaterialReviewSessionRequest = serde_json::from_str(&request_json)
+            .map_err(|e| FfiError::InvalidInput {
+                detail: format!("Invalid material review request: {e}"),
+            })?;
+        let vault = Arc::clone(&self.vault);
+        let intel = Arc::clone(&self.intel);
+        GLOBAL_RUNTIME
+            .spawn_blocking(move || {
+                intel.build_review_plan_for_scope(
+                    &vault,
+                    &salt_types::ReviewScope::Material {
+                        material_id: req.material_id,
+                        source_hash: req.source_hash,
+                        page_ranges: req.page_ranges,
+                    },
+                    req.budget_seconds,
+                    req.energy_level,
+                    req.rescue_mode,
+                    req.as_of_utc_ms,
+                )
+            })
+            .await
+            .map_err(|e| FfiError::Internal {
+                detail: format!("Material micro session task failed: {e}"),
+            })?
+            .map(Into::into)
+            .map_err(Into::into)
+    }
 }
 
 /// Main SaltNote core facade exposed to Android & Desktop Compose Multiplatform apps.
@@ -561,11 +600,16 @@ pub struct SaltEngine {
     webdav_sync_lock: Mutex<()>,
     workflows: Arc<salt_workflow::WorkflowStore>,
     workflow_tasks: workflow::WorkflowTasks,
+    readers: salt_workflow::ReaderManager,
+    study_tasks: reader::StudyTasks,
+    recall_previews: recall::RecallPreviewStore,
 }
 
 impl Drop for SaltEngine {
     fn drop(&mut self) {
+        self.recall_previews.clear();
         self.workflow_tasks.cancel_all();
+        self.shutdown_pdf_readers();
         self.stop_lan_p2p();
     }
 }
@@ -599,6 +643,9 @@ impl SaltEngine {
             spatial_cache: Arc::new(RwLock::new(HashMap::new())),
             p2p_node: Arc::new(Mutex::new(None)),
             webdav_sync_lock: Mutex::new(()),
+            readers: salt_workflow::ReaderManager::new(Arc::clone(&workflows)),
+            study_tasks: reader::StudyTasks::default(),
+            recall_previews: recall::RecallPreviewStore::default(),
             workflows,
             workflow_tasks: workflow::WorkflowTasks::default(),
         }))
@@ -810,11 +857,9 @@ impl SaltEngine {
         material_id: String,
         source_file_path: String,
     ) -> Result<String, FfiError> {
-        let material = self.vault.convert_material_to_vault_asset(
-            &page_id,
-            &material_id,
-            &source_file_path,
-        )?;
+        let material = self.readers.update_material_source(&material_id, || {
+            self.vault.convert_material_to_vault_asset(&page_id, &material_id, &source_file_path)
+        })?;
         self.reindex_page_in_intel(&page_id);
         to_ffi_json(&material)
     }
@@ -824,9 +869,10 @@ impl SaltEngine {
         material_id: String,
         local_uri_or_path: String,
     ) -> Result<(), FfiError> {
-        Ok(self
-            .vault
-            .rebind_local_material_link(&material_id, &local_uri_or_path)?)
+        self.readers.update_material_source(&material_id, || {
+            self.vault.rebind_local_material_link(&material_id, &local_uri_or_path)
+        })?;
+        Ok(())
     }
 
     pub fn update_page_material_json(
@@ -848,7 +894,9 @@ impl SaltEngine {
         page_id: String,
         material_id: String,
     ) -> Result<(), FfiError> {
-        self.vault.delete_page_material(&page_id, &material_id)?;
+        self.readers.update_material_source(&material_id, || {
+            self.vault.delete_page_material(&page_id, &material_id)
+        })?;
         self.reindex_page_in_intel(&page_id);
         Ok(())
     }
@@ -902,7 +950,7 @@ impl SaltEngine {
 
     pub fn delete_page(&self, page_id: String) -> Result<(), FfiError> {
         self.vault.delete_page(&page_id)?;
-        let _ = self.intel.remove_page(&page_id);
+        self.reindex_page_in_intel(&page_id);
         self.spatial_cache
             .write()
             .retain(|(pid, _), _| pid != &page_id);
@@ -1837,8 +1885,7 @@ impl SaltEngine {
             misconception_note,
         };
         self.vault.upsert_card(&card)?;
-        let (cards, logs) = self.vault.get_all_cards_and_logs();
-        self.intel.replay_and_store_fsrs(&cards, &logs)?;
+        self.intel.refresh_card_outputs(&self.vault, &card.page_id)?;
         to_ffi_json(&card)
     }
 
@@ -1850,15 +1897,13 @@ impl SaltEngine {
         back: String,
     ) -> Result<String, FfiError> {
         let updated = self.vault.update_card(&page_id, &card_id, front, back)?;
-        let (cards, logs) = self.vault.get_all_cards_and_logs();
-        let _ = self.intel.replay_and_store_fsrs(&cards, &logs);
+        let _ = self.intel.refresh_card_outputs(&self.vault, &page_id);
         Ok(serde_json::to_string(&updated).unwrap_or_else(|_| "{}".into()))
     }
 
     pub fn delete_flashcard(&self, page_id: String, card_id: String) -> Result<(), FfiError> {
         self.vault.delete_card(&page_id, &card_id)?;
-        let (cards, logs) = self.vault.get_all_cards_and_logs();
-        let _ = self.intel.replay_and_store_fsrs(&cards, &logs);
+        let _ = self.intel.refresh_card_outputs(&self.vault, &page_id);
         Ok(())
     }
 
@@ -1890,8 +1935,7 @@ impl SaltEngine {
             device_id: dev.device_id,
         };
         self.vault.append_review_log(&page_id, &log)?;
-        let (cards, logs) = self.vault.get_all_cards_and_logs();
-        let states = self.intel.replay_and_store_fsrs(&cards, &logs)?;
+        let states = self.intel.refresh_card_outputs(&self.vault, &page_id)?;
         let updated = states
             .into_iter()
             .find(|s| s.card_id == card_id)
@@ -2070,8 +2114,7 @@ impl SaltEngine {
             &drafts,
             misconception_note,
         )?;
-        let (cards, logs) = self.vault.get_all_cards_and_logs();
-        self.intel.replay_and_store_fsrs(&cards, &logs)?;
+        let _ = self.intel.refresh_card_outputs(&self.vault, &page_id);
         to_ffi_json(&replacements)
     }
 
@@ -2472,9 +2515,7 @@ impl SaltEngine {
 
 impl SaltEngine {
     fn reindex_page_in_intel(&self, page_id: &str) {
-        if let Ok(snap) = self.vault.get_page_snapshot(page_id) {
-            let _ = self.intel.index_page_snapshot(&snap);
-        }
+        let _ = self.intel.refresh_page_index(&self.vault, page_id);
     }
 
     fn ensure_embeddings_for_query(

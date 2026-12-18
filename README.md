@@ -1,9 +1,13 @@
-# SaltNote (v0.7.1-beta)
+# SaltNote (v0.8-beta)
 
 永久免费开源（Apache-2.0）、本地优先（Local-First）、零中心后端依赖、支持 BYOK 多模态 AI 与 Material Design 3 界面的双模手账与 **AI Native Learning** 笔记应用，覆盖 Android (`arm64-v8a`) 与桌面端（JVM）。
 
 ## 核心特性
 
+- **应用内 PDF 阅读与批注（v0.8-beta）**：资料夹与 Markdown 链接默认在应用内分页阅读 PDF（桌面端 Apache PDFBox 64 MiB 缓存 / Android 原生 `PdfRenderer` 24 MiB 缓存、单页 ≤ 200 万像素、邻页预取与 100 MiB 上限校验），支持续读位置/缩放/书签/自定义页段、分批可取消的跨页全文查找、段落高亮、区域框选、便签、独立手写笔迹层（与笔记普通画布完全隔离）、一键摘录生成带出处子文档与手动闪卡，并保留「用其他应用打开」。
+- **资料反向引用与精确往返（v0.8-beta）**：基于可重建的 SQLite `material_links` 索引，按全资料或物理页反查关联笔记、闪卡、批注、手写页与已保存回忆（兼容 v0.7 既有工作流产物、支持多出处卡片与 Leech 拆卡出处继承），支持双向跳转并在编辑正文刷盘后返回原 PDF 页码与缩放视口；公开视图默认隐藏私密页面标题、内容与计数。
+- **Salt Atlas 学习地图与按页定向复习（v0.8-beta）**：按物理页网格与自定义页段直观呈现关联卡片数、到期、Leech 难点、估算回忆率、批注/笔迹与主动回忆记录，提供可解释状态码与优先复习清单，支持选页一键发起 FSRS 定向复习（`ReviewScope::Material`）或进入空白回忆；仅在复习界面主动评级时写入 `ReviewLog`。
+- **空白画布主动回忆 Salt Recall（v0.8-beta）**：支持对单份 PDF 选定 1–10 页进行完全离线的闭卷手写或键入作答（带倒计时、本机草稿恢复与显式提示标记），交卷冻结后并排对照原文自评、记录遗漏点并经单次 WAL 事务幂等入库（独立 `recall_ink` 存储，按需可复制独立副本至笔记画布）；另支持可选的多模态视觉/文本 AI 协助比对（内存有界 WebP 切片 + 原始位图区域裁片 + 发送前清单预览确认 + 四协议适配 + 严格不降级与私密零外发拦截）。
 - **供应商模型目录与可靠设置中心（v0.7.1-beta）**：在「AI 服务」按供应商连接聚合管理 OpenAI 兼容 / Anthropic / Gemini / Ollama 端点与共享凭据，支持带路径前缀与分页的跨协议只读模型发现（`SaltRouter::discover_models`）、搜索勾选或手动添加多模型并分配为不同默认路由，同时完整保留 `router.json` 旧有 ID 兼容；设置页采用统一单选下拉 `SettingsSelectRow`（支持键盘导航、焦点恢复与无障碍语义）、按容器宽度自适应的窄屏两级分类导航及统一命令面板入口；所有配置写入串行按分类合并、失败保留重试、切库前确认草稿，连接测试与向量索引严格只读已保存配置。
 - **PDF 资料学习工作流（v0.7b）**：在资料夹选中带文字层的 PDF（支持 Vault 同步附件与本机链接），通过 Rust `lopdf` 按物理页提取正文并生成带段落出处的结构化学习笔记与 FSRS 闪卡草稿；支持内置与自定义可复用工作流模板、桌面端审核与原文并排编辑 / 紧凑屏切换保留进度、乐观并发草稿恢复与单次 WAL 事务幂等入库；笔记中的 `salt-material://<id>?ref=<ref>` 链接与 FSRS 卡片「查看原文」共用应用内 PDF 预览（桌面 Apache PDFBox / Android `PdfRenderer`），直达对应物理页并高亮原文段落。
 - **双模笔记与多画布 / 多子文档**：单页支持多画布与多子文档自由扩展；1Euro 滤波配合每点 16 字节二进制压缩及 `rstar` R-Tree 空间索引，支持万级笔画流畅缩放、Markdown + KaTeX 公式与内联 `salt-canvas` 画布块。
@@ -25,8 +29,8 @@ flowchart TB
         U1["今日工作台 & 雷达"]
         U2["盐池采集"]
         U3["多画布 / 子文档 / 资料夹"]
-        U4["PDF 工作流审核 & 原文预览"]
-        U5["盐晶对话 & FSRS 主动回忆"]
+        U4["PDF 阅读批注 · 反查 · Salt Atlas"]
+        U5["空白画布回忆 · 盐晶对话 · FSRS"]
         U6["设置中心 & 供应商模型目录"]
     end
 
@@ -40,12 +44,12 @@ flowchart TB
 
     subgraph CORE["Shared Rust Core (rust/crates/*)"]
         direction LR
-        C1["salt-types\n共享模型 · 隐私守卫 · 链接净化"]
-        C2["salt-crdt\nLoro CRDT · WAL · 出处/回执原子入库"]
-        C3["salt-canvas\nrstar R-Tree · 1€ 滤波 · WebP 切片"]
-        C4["salt-workflow\nlopdf 提取 · 节点契约 · workflow.sqlite"]
-        C5["salt-intel\nSQLite FTS5 · 分块向量 · FSRS 7"]
-        C6["salt-router\n多协议流式/嵌入/只读模型发现"]
+        C1["salt-types\n共享模型 · 锚点/地图/回忆 · 隐私守卫"]
+        C2["salt-crdt\nLoro CRDT · WAL · 批注/回忆原子入库"]
+        C3["salt-canvas\nrstar R-Tree · 1€ 滤波 · 有界 WebP 切片"]
+        C4["salt-workflow\nlopdf 阅读/提取 · 工作流 · 回忆草稿库"]
+        C5["salt-intel\nFTS5 · 分块向量 · 反查索引 · Atlas · FSRS 7"]
+        C6["salt-router\n多协议流式/嵌入/模型发现/视觉回忆对照"]
         C7["salt-sync\nOpenDAL WebDAV · QUIC mTLS SLTV2"]
     end
 
@@ -93,7 +97,7 @@ cargo test --workspace
 ./gradlew :app:nativeBridge:buildRustAndroidArm64 :app:androidApp:connectedSmokeAndroidTest
 ```
 
-桌面测试通过临时资料库覆盖首次启动、快速采集、文档切换、搜索、备份、画布、FSRS 复习、v0.5a 学习闭环、v0.7b PDF 工作流（按页提取、模拟模型生成、审核编辑、幂等双提交、重开 Vault 校验与原文定位预览）及 v0.7.1-beta 设置与模型发现全链路（四协议模拟模型发现、失败重试、跨分类隔离、只读测试、切库草稿确认、三档宽度缩放、键盘焦点恢复与五语文案校验）。Android 烟测需要支持 `arm64-v8a` 的设备或模拟器，测试包使用独立应用 ID `com.saltnote.alpha.smoke`，覆盖系统分享文本、链接和照片。
+桌面测试通过临时资料库覆盖首次启动、快速采集、文档切换、搜索、备份、画布、FSRS 复习、v0.5a 学习闭环、v0.7b PDF 工作流、v0.7.1-beta 设置与模型发现全链路，以及 v0.8-beta PDF 应用内阅读与批注、资料反向引用、Salt Atlas 学习地图与按页复习、离线/视觉 AI 空白画布主动回忆、五语文案完整性及 300 页 PDFBox 连续翻页基准。Android 烟测需要支持 `arm64-v8a` 的设备或模拟器，测试包使用独立应用 ID `com.saltnote.alpha.smoke`，覆盖系统分享文本、链接和照片。
 
 以下命令运行审查发现的缺陷回归用例（对应缺陷均已修复，Rust 侧 `review_regression_*` 已纳入默认 `cargo test --workspace`，不再忽略）：
 
@@ -106,7 +110,8 @@ cargo test --workspace --locked --no-fail-fast review_regression_
 ## 文档导航
 
 - [变更日志（CHANGELOG）](CHANGELOG.md) —— 基于提交历史维护的各版本更新记录
-- [系统架构参考文档（v0.7.1-beta）](docs/ARCHITECTURE.md) —— 模块拓扑、Loro CRDT + SQLite 双层存储、PDF 工作流与节点契约、BYOK 路由与模型发现、设置状态契约、UniFFI 桥接、隐私边界、双引擎同步与排障速查
+- [系统架构参考文档（v0.8-beta）](docs/ARCHITECTURE.md) —— 模块拓扑、Loro CRDT + SQLite 双层存储、PDF 阅读批注/反查/Salt Atlas/空白回忆架构、工作流节点契约、BYOK 路由与模型发现、UniFFI 桥接、隐私边界、双引擎同步与排障速查
+- [v0.8-beta PDF 阅读与批注、Salt Atlas、资料反查与空白画布回忆发布说明](docs/saltnote_v0.8-beta.md)
 - [v0.7.1-beta 设置页交互改进与供应商模型发现](docs/saltnote_v0.7.1-beta.md)
 - [v0.7b PDF 资料工作流实现方案与发布说明](docs/saltnote_v0.7-beta.md)
 - [Design Language 2.0 设计系统参考文档](docs/DESIGN_SYSTEM_V2.md)

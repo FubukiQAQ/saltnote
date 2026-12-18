@@ -1,10 +1,53 @@
 # Changelog
 
-本文件基于 `master` 分支的全部提交记录（`2f3128f` ~ `1093caf`）与仓库版本文档整理还原，记录 SaltNote 的所有重要功能演进、缺陷修复与构建变更。
+本文件基于 `master` 分支的提交记录与仓库版本文档整理维护，记录 SaltNote 的所有重要功能演进、缺陷修复与构建变更。
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 约定；版本号沿用项目发布标签与 `app/androidApp/build.gradle.kts` 中的 `versionName` / `versionCode`。
 
 ## [Unreleased]
+
+## [v0.8-beta] (0.8.0-beta) - 2026-12-16
+
+> Android `versionCode = 9`、`versionName = "0.8.0-beta"`；围绕教材 PDF 交付应用内阅读与批注、资料反向引用与精确返回、Salt Atlas 学习地图与按页定向复习、空白画布主动回忆（Salt Recall，离线全流程 + 可选多模态 AI 对照）以及完整五语本地化与同步/性能基准验证。
+
+### 新增
+- **应用内 PDF 阅读器与固定版本会话（`salt-types` / `salt-workflow` / `salt-ffi` / `:app:nativeBridge` / `:app:composeApp`）**：
+  - 新增 `salt-workflow/src/reader.rs` 与 `salt-ffi/src/reader.rs`：每次打开资料返回带独立生命周期的 `ReaderSession`（`session_id` 仅对当前 `SaltEngine` 有效，`render_path` 永不写入 CRDT/同步/Markdown/日志/AI 请求）；对本机链接与 Android SAF 暂存输入采用限量流式复制并计算 SHA-256 生成只读快照（`.saltnote/local/reader_snapshots/owner-<ulid>/`），通过 OS 锁支持多引擎共存与崩溃后孤儿快照清理；严格校验 100 MiB 上限与源文件版本哈希。
+  - 新增 `MaterialStudyState`、`PdfReaderScreen`、`PdfPageViewport` 与跨端 `CachedPdfRenderSession`（桌面端 Apache PDFBox 64 MiB 位图预算 / Android `PdfRenderer` 24 MiB 位图预算、单页 ≤ 200 万像素、按距离逐出远页并预取上下邻页）；统一资料夹、侧栏全部资料、命令面板与普通 `salt-material://` 链接的应用内打开入口，保留「用其他应用打开」，快速出处预览不覆盖阅读续读位置。
+  - 支持分页跳转、双指/滚轮缩放平移、本机按 `(material_id, source_hash)` 隔离的续读位置/书签/自定义页段（持久化于 `workflow.sqlite` 的 `reader_prefs` 表）、分批可取消的跨页正文查找（优先当前页，沿用 60 页 / 24 MiB 解压 / 2 MiB 文本提取预算，扫描页与不可提取页明确标记），以及从阅读器预填页码启动现有 v0.7 PDF 生成工作流。
+- **统一三类原文锚点、批注、独立手写层与手动摘录制卡（`salt-types` / `salt-crdt` / `:app:composeApp`）**：
+  - 在 `salt-types/src/reading.rs` 建立跨端一致的 `PageGeometry` / `PageTransform` 坐标模型，支持 `paragraph`（段落高亮与规范化文本哈希校验，含 Unicode 标量到 UTF-16 选区显式映射）、`region`（归一化矩形框选，适配公式/图表/扫描页）与 `page`（整页便签/引用）三种锚点，在 `material_anchor_details` 容器向后兼容存储扩展详情（兼容 v0.7 既有 `MaterialSourceRef` 与旧客户端回退）。
+  - 在 `salt-crdt/src/reading.rs` 新增页面级独立 Loro 容器 `pdf_annotations`、`pdf_ink`（按页内 16 位逻辑坐标量化压缩存储，绝不写入普通页面 `canvas`/`canvas_meta`）与 `study_receipts`（稳定 `operation_id` 幂等提交与墓碑删除不复活）；支持单次 WAL 事务提交摘录子文档与手动闪卡、删除资料前展示全库关联计数警告（笔记/卡片/批注/手写页/已保存回忆）。
+  - 抽出可复用手写组件 `StudyInkSurface` 与 `PdfAnnotationUi`（浏览/笔/荧光笔/框选/便签/橡皮/撤销），触控笔模式落笔锁手势、切页自动刷盘。
+- **资料反向引用索引、多出处选择与精准往返导航（`salt-intel` / `salt-crdt` / `:app:composeApp`）**：
+  - 在 `salt-intel/src/material_links.rs` 新增 4 张可重建派生表（`material_anchors`、`material_mentions`、`material_page_items`、`material_index_meta`），支持全量重建与按页增量刷新，直接索引 v0.7 既有工作流产物及跨页 Markdown `salt-material://` 引用（Kotlin 与 Rust 共享字面链接解析语义、含百分号编码与伪链接过滤）。
+  - 升级 `replace_leech_card_with_splits` 在同一 WAL 事务中向拆分后的原子卡继承 `card_source_refs` 来源出处；支持多出处卡片与单页/全资料反查过滤、分页加载及过期版本标记；严格贯彻隐私边界——公开资料反查与统计默认隐藏私密页面标题、正文与计数。
+  - 新增 `MaterialLinksState` 与 `MaterialLinksPanel`，支持点击反查跳入笔记/卡片/批注/回忆并在编辑正文安全刷盘后通过 `StudyReturnTarget` 一键返回原 PDF 页码与缩放视口。
+- **Salt Atlas 学习地图与按资料范围定向复习（`salt-types` / `salt-intel` / `:app:composeApp`）**：
+  - 在 `salt-types/src/learning_map.rs` 与 `salt-intel/src/atlas.rs` 联合 `material_page_items` 与 `fsrs_card_state` 实时聚合每页及自定义页段的关联卡片、未练卡、到期卡、Leech 难点、估算回忆率、批注/笔迹数及回忆汇总（次数、上次时间、是否辅助、采纳遗漏数与补救新卡数），按固定状态优先级（`incomplete` / `unassessed` / `focus_review` / `due_review` / `recently_stable` / `learning`）与可解释原因码渲染并生成优先复习清单。
+  - 扩展 `ReviewScope::Material` 与 `IntelService::build_material_review_session`，支持从 Salt Atlas 或阅读器一键「复习这几页」或「空白回忆」；严格保证打开/关闭地图与查看原文绝不写入 `ReviewLog`，仅在复习界面主动评级时写日志并刷新地图状态。
+  - 新增 `AtlasState` 与 `SaltAtlasScreen`（整屏网格 + 自定义页段管理 + 单页详情与卡片列表，兼顾文字与图形双编码状态指示）。
+- **空白画布主动回忆（Salt Recall）——离线完整闭环与可选多模态 AI 对照（`salt-types` / `salt-crdt` / `salt-canvas` / `salt-workflow` / `salt-router` / `salt-ffi` / `:app:composeApp`）**：
+  - **离线完整流程**：支持从阅读器、Salt Atlas 或资料夹选定 1–10 页启动闭卷作答（独立手写画布 + 文本输入 + 可选倒计时 + 显式查看提示标记 `assisted`）；作答与笔迹持久化于 `workflow.sqlite` 的 `recall_attempts` / `recall_strokes` 表（绝不进入普通页面 `canvas` 与云端），支持乐观修订号并发与进程崩溃恢复（`Evaluating` / `Committing` 自动回退或按回执收敛）；交卷后冻结作答并对照原文逐项自评、记录遗漏点与纠错笔记、编辑补救卡草案（提供同范围相似卡去重提示），通过 `VaultStore::commit_recall_review` 在单次 WAL 事务中以 `attempt_id` 幂等写入 `recall_records`、`recall_ink`、`recall_receipts` 及选中卡片/纠错子文档；历史回看支持「复制到笔记画布」（生成独立可编辑副本）与墓碑删除（保留已生成卡片/笔记）。
+  - **可选视觉与文本 AI 对照**：`salt-canvas::render_recall_answer_slices` 在内存中将手写作答裁切为 ≤ 4 张有界 WebP 切片（长边 ≤ 1280 px，跳过空白区，绝不写入 `assets/`）；桌面与 Android 平台钩子支持从当前阅读会话原始位图按逆变换裁取原图证据区（`cropPdfBitmapToPngBase64`）；`salt-router::evaluate_material_recall` 统一适配 OpenAI 兼容 / Ollama / Anthropic / Gemini 四协议多图请求，按 `captured_private OR current_page_private OR selected_source_private` 在读取秘钥与发送前硬拦截私密外发（零秘钥读取、零 HTTP 请求），发送前弹出绑定客户端 `preview_token` 与模型/端点/内容指纹的发送预览（任一配置或范围变更立即失效重审），超限（> 40 段落 / > 24,000 字符 / > 4 图 / > 6 MiB）明确报错绝不静默截断，视觉模型报错直接返回 `vision_unsupported` 绝不静默去图降级，错误/取消/重试完整保留用户手动结论，模型建议须逐项「采纳 / 修改 / 忽略」后方可入库。
+- **五语本地化与 Markdown 导出说明（`:app:composeApp`）**：
+  - 在 `SaltStrings.kt` 新增 `SaltV08BetaStrings` 与嵌套 `SaltV08RecallStrings`（完整覆盖简体中文、繁体中文、English、日本語、한국어 五语，避开 JVM 255 构造参数上限），并在设置与同步页的 Markdown 备份导出入口明确提示批注与回忆原笔迹无法通过 Markdown 导出完整恢复。
+
+### 修复
+- 修复资料卡片新增「空白回忆」按钮后，点击 `PageMaterialCard` 卡片区域可能落中子操作按钮的问题：将 `MaterialCardHeading` 设为独立可点击标题区，确保点击资料标题稳定进入阅读器而各子按钮互不遮挡。
+- 修复 `salt-workflow/src/recall.rs` 单元测试模块缺少 `PageRange` 导入导致工作区全量编译报错的问题。
+- 同步 Android 应用版本为 `versionCode = 9`、`versionName = "0.8.0-beta"`，关于页同步显示 `v0.8-beta (0.8.0-beta)`。
+
+### 测试、基准与构建验证
+- **Rust 工作区** `cargo test --workspace --locked --no-fail-fast` 全部通过（**151 passed, 0 failed**，另含 1 项 `--release` 重型基准测试单独运行通过）：涵盖两设备真 QUIC mTLS 局域网同步 + 离线并发冲突/墓碑收敛 + 本地草稿/偏好/路径零外泄 + 本机链接缺文件摘录回退、四协议视觉 AI 回忆对照与零秘钥隐私拦截、101 MiB 超限拒收与零快照泄漏、以及全量索引重建一致性。
+- **桌面端测试套件**：`:app:nativeBridge:desktopTest`（**15 passed**）、`:app:composeApp:desktopTest`（**79 passed**，涵盖阅读器、批注手写、反向引用、Salt Atlas、离线/AI 主动回忆、360 dp 紧凑屏与 1280 dp 宽屏、五语完整性反射校验、Markdown 导出提示及 300 页 PDFBox 连续翻页基准）与 `-PsaltnoteReviewRegressions`（**4 passed**）全部通过。
+- **桌面端实测性能与同步体积基准（Apple M2 / 8 GiB RAM / macOS 27.0.1）**：
+  - 300 页 30.14 MiB 教材 PDF Rust 核心冷开 + 首页提取：P50 **157.4 ms** / P95 **190.7 ms**；Desktop PDFBox 端到端冷开首屏渲染 + 文本读取：P50 **43.7 ms** / P95 **77.5 ms**（目标 ≤ 3,000 ms）。
+  - 300 页 PDF 连续翻页 100 次：预取命中 P50 **0.051 ms** / P95 **0.084 ms**（目标 ≤ 150 ms），预取未命中 P50 **4.2 ms** / P95 **6.4 ms**；位图缓存峰值 **59.18 MiB**（严格控制在 64 MiB 桌面预算内），文件描述符净增 **0**，关闭后残留快照 **0**。
+  - 1,000 张关联闪卡跨 200 页：单页反查 P50 **2.96 ms** / P95 **9.03 ms**（目标 ≤ 300 ms）；300 页全书 Salt Atlas 摘要 P50 **13.08 ms** / P95 **13.54 ms**（目标 ≤ 300 ms）。
+  - 同步体积实测（对照 `salt-sync/src/p2p.rs` 64 MiB 单包上限）：单页 500 笔 PDF 手写 + 10 次手写主动回忆（共 1,100 笔）完整初始同步 `loro_bytes` 仅 **258,669 字节（0.25 MiB，占 64 MiB 上限 0.39%）**；叠加 1,000 张关联闪卡的单页重负载完整初始同步 `loro_bytes` 仅 **677,553 字节（0.65 MiB，占上限 1.01%）**。
+  - 压力样本：96.01 MiB 近上限 PDF 打开 + 快照 + 首页读取 **1,019.7 ms**；101 MiB 超限 PDF 立即返回 `input_limit_exceeded` 且无临时文件泄漏。
+- **Android ARM64 构建**：`buildRustAndroidArm64`、`assembleDebug`、`assembleRelease` 与 `assembleSmokeAndroidTest` 全部通过；Release 未签名 APK 体积 **23.02 MB**（23,019,599 字节 / 21.95 MiB），远低于 35 MB 门禁上限（`connectedSmokeAndroidTest` 需连接 ARM64 真机或模拟器运行）。
 
 ## [v0.7.1-beta] (0.7.1-beta) - 2026-12-12
 

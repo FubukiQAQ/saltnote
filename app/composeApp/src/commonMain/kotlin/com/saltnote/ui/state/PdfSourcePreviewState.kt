@@ -23,6 +23,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -41,6 +42,10 @@ class PdfSourcePreviewState internal constructor(private val scope: CoroutineSco
         private set
     var zoom by mutableStateOf(1f)
         private set
+    var centerX by mutableStateOf(0.5f)
+        private set
+    var centerY by mutableStateOf(0.5f)
+        private set
     var bitmaps by mutableStateOf<Map<Int, ImageBitmap>>(emptyMap())
         private set
     var paragraphs by mutableStateOf<List<PdfParagraph>>(emptyList())
@@ -54,6 +59,13 @@ class PdfSourcePreviewState internal constructor(private val scope: CoroutineSco
     var renderFailed by mutableStateOf(false)
         private set
     var material by mutableStateOf<MaterialItemViewDto?>(null)
+        private set
+
+    internal var readerRequest by mutableStateOf<PdfReaderRequest?>(null)
+        private set
+    internal var targetCardId: String? = null
+        private set
+    internal var targetCardPageId: String? = null
         private set
 
     private var refId: String? = null
@@ -71,7 +83,17 @@ class PdfSourcePreviewState internal constructor(private val scope: CoroutineSco
         openVersion++
         openJob?.cancel()
         renderJob?.cancel()
-        temporaryFile?.let(::release)
+        val render = renderJob
+        val opening = openJob
+        temporaryFile?.let { path ->
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                withContext(NonCancellable) {
+                    opening?.join()
+                    render?.join()
+                    release(path)
+                }
+            }
+        }
         temporaryFile = null
         isOpen = false
         isLoading = false
@@ -80,6 +102,8 @@ class PdfSourcePreviewState internal constructor(private val scope: CoroutineSco
         pageIndex = null
         pageCount = null
         zoom = 1f
+        centerX = 0.5f
+        centerY = 0.5f
         bitmaps = emptyMap()
         paragraphs = emptyList()
         highlightedParagraphId = null
@@ -87,6 +111,9 @@ class PdfSourcePreviewState internal constructor(private val scope: CoroutineSco
         status = null
         renderFailed = false
         material = null
+        readerRequest = null
+        targetCardId = null
+        targetCardPageId = null
         refId = null
         sourceClient = null
         materialId = null
@@ -101,11 +128,15 @@ class PdfSourcePreviewState internal constructor(private val scope: CoroutineSco
         reference: String,
         fallback: CardMaterialSourceSummary? = null,
         fallbackPage: Int? = null,
+        cardId: String? = null,
+        cardPageId: String? = null,
     ) {
         close()
         sourceClient = client
         materialId = id
         refId = reference
+        targetCardId = cardId
+        targetCardPageId = cardPageId
         pageIndex = fallback?.pageIndex ?: fallbackPage
         highlightedParagraphId = fallback?.paragraphId
         excerpt = fallback?.excerpt
@@ -152,12 +183,19 @@ class PdfSourcePreviewState internal constructor(private val scope: CoroutineSco
 
     private fun applyReference(source: ResolvedMaterialSource) {
         material = source.materialView
+        val ref = source.sourceRef
+        readerRequest = source.materialView?.let { item ->
+            ref?.let {
+                PdfReaderRequest(item, it.sourceHash, it.pageIndex, it.refId,
+                    resolvedSource = source.copy(filePath = null, snapshotFilePath = null))
+            }
+        }
         status = source.status
         filePath = source.filePath
         snapshotFilePath = source.snapshotFilePath
         pageIndex = source.pageIndex ?: pageIndex
         citedPage = pageIndex
-        citedParagraph = source.paragraphId ?: highlightedParagraphId
+        citedParagraph = if (source.anchorFallbackReason == null) source.paragraphId ?: highlightedParagraphId else null
         highlightedParagraphId = citedParagraph
         excerpt = source.excerpt ?: excerpt
         paragraphs = source.paragraphs
@@ -168,7 +206,7 @@ class PdfSourcePreviewState internal constructor(private val scope: CoroutineSco
         val client = sourceClient ?: return
         val id = materialId ?: return
         val reference = refId ?: return
-        openReference(client, id, reference)
+        openReference(client, id, reference, cardId = targetCardId, cardPageId = targetCardPageId)
     }
 
     internal fun openDraft(
@@ -219,21 +257,29 @@ class PdfSourcePreviewState internal constructor(private val scope: CoroutineSco
     }
 
     private fun showPage(index: Int) {
+        if (pageIndex != index) {
+            centerX = 0.5f
+            centerY = 0.5f
+        }
         pageIndex = index
         highlightedParagraphId = citedParagraph.takeIf { index == citedPage }
         paragraphs = knownPages[index].orEmpty()
         render()
     }
 
-    fun setPreviewZoom(value: Float) {
+    fun setPreviewZoom(value: Float) =
+        updatePreviewViewport(value, if (value == 1f) 0.5f else centerX, if (value == 1f) 0.5f else centerY)
+
+    fun updatePreviewViewport(value: Float, x: Float, y: Float) {
+        centerX = x
+        centerY = y
         val next = value.coerceIn(0.75f, 2f)
         if (next == zoom) return
         zoom = next
-        bitmaps = emptyMap()
-        render()
+        render(settle = true)
     }
 
-    private fun render() {
+    private fun render(settle: Boolean = false) {
         val client = sourceClient ?: return
         val id = materialId ?: return
         val path = filePath ?: return
@@ -246,8 +292,9 @@ class PdfSourcePreviewState internal constructor(private val scope: CoroutineSco
         renderJob?.cancel()
         val staged = path.takeIf { snapshotFilePath != null || temporaryFile != null }
         renderJob = scope.launch {
+            if (settle) delay(160)
             for (page in indices) {
-                if (page !in bitmaps) {
+                if (settle || page !in bitmaps) {
                     val result = renderPdfPageBitmap(path, page, targetWidth, maxPixels = 2_000_000)
                     ensureActive()
                     if (result is PdfPageRenderResult.Rendered) {

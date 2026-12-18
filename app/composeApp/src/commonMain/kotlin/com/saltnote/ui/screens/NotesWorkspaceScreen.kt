@@ -37,6 +37,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.MenuOpen
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
@@ -88,6 +89,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -204,15 +206,54 @@ fun NotesWorkspaceScreen(
             ) + fadeOut(tween(180, easing = FastOutSlowInEasing)),
             modifier = headerModifier,
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(
-                        start = startPadding,
-                        end = endPadding,
-                        top = topPadding,
-                        bottom = if (isCanvasOverlayMode) 4.dp else if (isCompact) 8.dp else 10.dp,
-                    ),
+            Column(modifier = Modifier.fillMaxWidth()) {
+                val parkedReturn = state.materialStudyState.pendingReaderReturn
+                if (parkedReturn != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = startPadding, vertical = 4.dp)
+                            .background(SaltTheme.colors.energyEmerald.soft, SaltContours.Chip)
+                            .padding(horizontal = 10.dp, vertical = 2.dp)
+                            .testTag("back-to-reader-banner"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        TextButton(
+                            onClick = state::returnToParkedPdfReader,
+                            modifier = Modifier.weight(1f).testTag("back-to-reader-button"),
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "${strings.v08BetaStrings.backToReader} · ${
+                                    strings.v08BetaStrings.pageLabel.replace("{page}", (parkedReturn.pageIndex + 1).toString())
+                                }",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(
+                            onClick = state.materialStudyState::clearPendingReaderReturn,
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Icon(Icons.Rounded.Close, strings.v08BetaStrings.close, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = startPadding,
+                            end = endPadding,
+                            top = topPadding,
+                            bottom = if (isCanvasOverlayMode) 4.dp else if (isCompact) 8.dp else 10.dp,
+                        ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(if (isCompact) 6.dp else 10.dp),
             ) {
@@ -462,6 +503,7 @@ fun NotesWorkspaceScreen(
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -936,9 +978,11 @@ private fun VaultSidebar(
             SidebarAllMaterialsView(
                 materials = state.allMaterials.toList(),
                 onOpenMaterial = state::openMaterial,
+                onOpenExternal = state::openMaterialWithOtherApp,
                 onOpenPage = ::openPageMaterials,
                 onPdfWorkflow = state::openPdfWorkflowForMaterial,
                 pendingPdfRuns = state.pdfWorkflowState.pendingMaterialIds,
+                materialState = state,
                 modifier = Modifier.fillMaxWidth().weight(1f),
             )
             return@Column

@@ -1166,34 +1166,258 @@ internal fun parseMaterialLink(rawTarget: String): MaterialLinkTarget? {
     } else {
         target
     }
-    if (value.any { it in "/#\\" }) return null
-    val materialId = decodeMaterialLinkPart(value.substringBefore('?')) ?: return null
-    if ('?' !in value) return MaterialLinkTarget(materialId, null)
-    val ref = value.substringAfter('?').split('&').singleOrNull() ?: return null
-    if (ref.substringBefore('=') != "ref" || '=' !in ref) return null
-    return MaterialLinkTarget(materialId, decodeMaterialLinkPart(ref.substringAfter('=')) ?: return null)
+    val queryIdx = value.indexOf('?')
+    val materialId = if (queryIdx >= 0) value.substring(0, queryIdx) else value
+    val refId = if (queryIdx >= 0) {
+        val params = value.substring(queryIdx + 1)
+        if (!params.startsWith("ref=")) return null
+        params.removePrefix("ref=")
+    } else {
+        null
+    }
+    if (!isValidMaterialLinkId(materialId)) return null
+    if (refId != null && !isValidMaterialLinkId(refId)) return null
+    return MaterialLinkTarget(materialId, refId)
 }
 
-private fun decodeMaterialLinkPart(part: String): String? {
-    val output = StringBuilder()
+internal fun parseMaterialDestinationStrict(destination: String): MaterialLinkTarget? {
+    if (!destination.startsWith(MATERIAL_LINK_SCHEME, ignoreCase = true)) return null
+    val value = destination.drop(MATERIAL_LINK_SCHEME.length)
+    val queryIdx = value.indexOf('?')
+    val materialId = if (queryIdx >= 0) value.substring(0, queryIdx) else value
+    val refId = if (queryIdx >= 0) {
+        val params = value.substring(queryIdx + 1)
+        if (!params.startsWith("ref=")) return null
+        params.removePrefix("ref=")
+    } else {
+        null
+    }
+    if (!isValidMaterialLinkId(materialId)) return null
+    if (refId != null && !isValidMaterialLinkId(refId)) return null
+    return MaterialLinkTarget(materialId, refId)
+}
+
+private fun isValidMaterialLinkId(id: String): Boolean {
+    if (id.isEmpty()) return false
+    for (ch in id) {
+        if (ch.isWhitespace() || ch.isISOControl() || ch in "/\\#?&=:<>()") return false
+    }
+    if ('%' !in id) return true
+    val bytes = ArrayList<Byte>(id.length)
     var index = 0
-    while (index < part.length) {
-        if (part[index] != '%') {
-            output.append(part[index++])
+    while (index < id.length) {
+        val ch = id[index]
+        if (ch == '%') {
+            val high = id.getOrNull(index + 1)?.digitToIntOrNull(16) ?: return false
+            val low = id.getOrNull(index + 2)?.digitToIntOrNull(16) ?: return false
+            bytes.add(((high shl 4) or low).toByte())
+            index += 3
+        } else {
+            val utf8 = ch.toString().encodeToByteArray()
+            for (b in utf8) bytes.add(b)
+            index++
+        }
+    }
+    val decoded = runCatching { bytes.toByteArray().decodeToString(throwOnInvalidSequence = true) }.getOrNull()
+        ?: return false
+    return decoded.isNotBlank() && decoded.none(Char::isISOControl)
+}
+
+internal fun extractMaterialLinksFromMarkdown(markdown: String): List<com.saltnote.bridge.ParsedMaterialLinkDto> {
+    val results = mutableListOf<com.saltnote.bridge.ParsedMaterialLinkDto>()
+    val lines = splitLinesWithOffsets(markdown)
+    var inFence = false
+    var fenceChar = ' '
+    var fenceLen = 0
+    var prevBlankOrStart = true
+
+    for ((lineStart, rawLine) in lines) {
+        val lineNoCrLf = rawLine.trimEnd('\r', '\n')
+        val trimmedStart = lineNoCrLf.trimStart(' ')
+        val leadingSpaces = lineNoCrLf.length - trimmedStart.length
+        if (inFence) {
+            if (leadingSpaces <= 3 && trimmedStart.startsWith(fenceChar.toString().repeat(fenceLen)) &&
+                trimmedStart.all { it == fenceChar || it == ' ' || it == '\t' }
+            ) {
+                inFence = false
+                prevBlankOrStart = true
+            }
             continue
         }
-        val bytes = mutableListOf<Byte>()
-        while (part.getOrNull(index) == '%') {
-            val high = part.getOrNull(index + 1)?.digitToIntOrNull(16) ?: return null
-            val low = part.getOrNull(index + 2)?.digitToIntOrNull(16) ?: return null
-            bytes.add((high * 16 + low).toByte())
-            index += 3
+        if (leadingSpaces <= 3 && (trimmedStart.startsWith("```") || trimmedStart.startsWith("~~~"))) {
+            val ch = trimmedStart[0]
+            var count = 0
+            while (count < trimmedStart.length && trimmedStart[count] == ch) count++
+            val info = trimmedStart.substring(count)
+            if (ch != '`' || '`' !in info) {
+                inFence = true
+                fenceChar = ch
+                fenceLen = count
+                prevBlankOrStart = false
+                continue
+            }
         }
-        val decoded = runCatching { bytes.toByteArray().decodeToString(throwOnInvalidSequence = true) }.getOrNull()
-            ?: return null
-        output.append(decoded)
+        val isBlank = lineNoCrLf.isBlank()
+        if (!isBlank && prevBlankOrStart && (leadingSpaces >= 4 || lineNoCrLf.startsWith('\t'))) {
+            // Indented code block.
+            continue
+        }
+        prevBlankOrStart = isBlank
+        if (isBlank) continue
+
+        // Scan inline content skipping code spans, escaped characters, and images.
+        var i = 0
+        val n = lineNoCrLf.length
+        while (i < n) {
+            when (val ch = lineNoCrLf[i]) {
+                '\\' -> {
+                    i += if (i + 1 < n) 2 else 1
+                }
+                '`' -> {
+                    var tickLen = 0
+                    while (i + tickLen < n && lineNoCrLf[i + tickLen] == '`') tickLen++
+                    val close = findClosingBackticks(lineNoCrLf, i + tickLen, tickLen)
+                    i = if (close >= 0) close + tickLen else i + tickLen
+                }
+                '!' -> {
+                    if (i + 1 < n && lineNoCrLf[i + 1] == '[') {
+                        val afterImg = findInlineLinkEnd(lineNoCrLf, i + 1)?.second
+                        i = afterImg ?: (i + 2)
+                    } else {
+                        i++
+                    }
+                }
+                '[' -> {
+                    val parsed = findInlineLinkEnd(lineNoCrLf, i)
+                    if (parsed != null) {
+                        val (dest, nextIdx) = parsed
+                        val target = parseMaterialDestinationStrict(dest)
+                        if (target != null) {
+                            val absUtf16 = lineStart + i
+                            val scalarOffset = utf16ToScalarOffset(markdown, absUtf16)
+                            results.add(
+                                com.saltnote.bridge.ParsedMaterialLinkDto(
+                                    materialId = target.materialId,
+                                    refId = target.refId,
+                                    charOffset = scalarOffset,
+                                ),
+                            )
+                        }
+                        i = nextIdx
+                    } else {
+                        i++
+                    }
+                }
+                else -> i++
+            }
+        }
     }
-    return output.toString().takeIf { it.isNotBlank() && it.none(Char::isISOControl) }
+    return results
+}
+
+private fun splitLinesWithOffsets(text: String): List<Pair<Int, String>> {
+    if (text.isEmpty()) return emptyList()
+    val out = mutableListOf<Pair<Int, String>>()
+    var start = 0
+    var i = 0
+    while (i < text.length) {
+        if (text[i] == '\n') {
+            out.add(start to text.substring(start, i + 1))
+            start = i + 1
+        }
+        i++
+    }
+    if (start < text.length) out.add(start to text.substring(start))
+    return out
+}
+
+private fun findClosingBackticks(line: String, start: Int, count: Int): Int {
+    var i = start
+    while (i < line.length) {
+        if (line[i] == '`') {
+            var run = 0
+            while (i + run < line.length && line[i + run] == '`') run++
+            if (run == count) return i
+            i += run
+        } else {
+            i++
+        }
+    }
+    return -1
+}
+
+private fun findInlineLinkEnd(line: String, openBracket: Int): Pair<String, Int>? {
+    var i = openBracket + 1
+    var depth = 1
+    while (i < line.length && depth > 0) {
+        when (line[i]) {
+            '\\' -> i += 2
+            '`' -> {
+                var run = 0
+                while (i + run < line.length && line[i + run] == '`') run++
+                val close = findClosingBackticks(line, i + run, run)
+                i = if (close >= 0) close + run else i + run
+            }
+            '[' -> {
+                depth++
+                i++
+            }
+            ']' -> {
+                depth--
+                i++
+            }
+            else -> i++
+        }
+    }
+    if (depth != 0 || i >= line.length || line[i] != '(') return null
+    val destStart = i + 1
+    var j = destStart
+    var parenDepth = 0
+    while (j < line.length) {
+        val c = line[j]
+        if (c == '\\' || c == '&') {
+            // Escaped or entity-decoded destinations are never literal material schemes (matching pulldown-cmark Borrowed check).
+            if (c == '\\') return null
+        }
+        when (c) {
+            '(' -> parenDepth++
+            ')' -> {
+                if (parenDepth == 0) {
+                    val rawDest = line.substring(destStart, j)
+                    // Reject angle-bracketed or whitespace-padded destinations if literal check rejects them; trim optional title
+                    val destOnly = rawDest.trim()
+                    if (' ' in destOnly || '\t' in destOnly) {
+                        val firstPart = destOnly.substringBefore(' ').substringBefore('\t')
+                        val rest = destOnly.substring(firstPart.length).trim()
+                        if ((rest.startsWith('"') && rest.endsWith('"')) || (rest.startsWith('\'') && rest.endsWith('\''))) {
+                            return firstPart to (j + 1)
+                        }
+                        return null
+                    }
+                    return rawDest to (j + 1)
+                }
+                parenDepth--
+            }
+        }
+        j++
+    }
+    return null
+}
+
+private fun utf16ToScalarOffset(text: String, utf16Index: Int): Int {
+    val limit = utf16Index.coerceIn(0, text.length)
+    var scalars = 0
+    var i = 0
+    while (i < limit) {
+        val ch = text[i]
+        if (ch.isHighSurrogate() && i + 1 < limit && text[i + 1].isLowSurrogate()) {
+            i += 2
+        } else {
+            i++
+        }
+        scalars++
+    }
+    return scalars
 }
 
 internal fun AnnotatedString.Builder.appendMarkdownLink(
@@ -1203,12 +1427,12 @@ internal fun AnnotatedString.Builder.appendMarkdownLink(
     onOpenMaterial: ((String) -> Unit)?,
 ) {
     val style = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)
-    if (url.startsWith(MATERIAL_LINK_SCHEME, ignoreCase = true) && parseMaterialLink(url) != null) {
+    if (parseMaterialDestinationStrict(url) != null) {
         withLink(
             LinkAnnotation.Clickable(
                 tag = "salt-material",
                 styles = TextLinkStyles(style = style.copy(fontWeight = FontWeight.Medium)),
-            ) { onOpenMaterial?.invoke(url.drop(MATERIAL_LINK_SCHEME.length).trim()) },
+            ) { onOpenMaterial?.invoke(url.drop(MATERIAL_LINK_SCHEME.length)) },
         ) { append(label) }
     } else {
         pushStyle(style)
@@ -1307,6 +1531,15 @@ fun parseInlineMarkdown(
                 append(parseInlineMarkdown(inner, codeBg, codeFg, linkColor, monoFontFamily, onOpenMaterial))
                 pop()
                 i = end + 1
+                continue
+            }
+        }
+
+        if (input[i] == '!' && i + 1 < n && input[i + 1] == '[') {
+            val end = findInlineLinkEnd(input, i + 1)?.second
+            if (end != null) {
+                append(input.substring(i, end))
+                i = end
                 continue
             }
         }

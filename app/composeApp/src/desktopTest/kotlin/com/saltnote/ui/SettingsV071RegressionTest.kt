@@ -1366,7 +1366,7 @@ class SettingsV071RegressionTest {
             categories.settingsCategoryAi to labels.aiServicesSummary,
             categories.settingsCategoryIntelligence to labels.intelligenceSummary,
             categories.settingsCategoryStorageEditor to labels.storageEditorSummary,
-            categories.settingsCategoryAbout to "v0.7.1-beta",
+            categories.settingsCategoryAbout to "v0.8-beta",
         )
         expected.forEach { (title, summary) ->
             onNode(hasText(title) and hasText(summary) and hasClickAction()).assertIsDisplayed()

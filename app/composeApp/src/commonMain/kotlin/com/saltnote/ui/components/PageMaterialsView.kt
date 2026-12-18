@@ -1,6 +1,7 @@
 package com.saltnote.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -40,16 +42,19 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.saltnote.bridge.MaterialItemViewDto
+import com.saltnote.bridge.MaterialLinkedCounts
 import com.saltnote.bridge.PageMaterialDto
 import com.saltnote.ui.i18n.LocalSaltStrings
 import com.saltnote.ui.i18n.SaltV05BetaStrings
@@ -64,6 +69,7 @@ import com.saltnote.ui.theme.SaltExtendedColors
 import com.saltnote.ui.theme.SaltTheme
 import com.saltnote.ui.theme.saltTabularNums
 import kotlin.math.roundToLong
+import kotlinx.coroutines.CancellationException
 
 private enum class MaterialFilter {
     All, Pdf, Ppt, Word, Excel, Other;
@@ -190,24 +196,7 @@ fun PageMaterialsView(state: SaltAppState, windowTier: WindowTier, modifier: Mod
         }
     }
     deleting?.let { item ->
-        AlertDialog(
-            onDismissRequest = { deleting = null },
-            shape = SaltContours.Dialog,
-            title = { Text(labels.deleteMaterialAction) },
-            text = { Text(labels.deleteMaterialConfirm) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        state.deleteMaterial(item)
-                        deleting = null
-                    },
-                    shape = SaltContours.Pill,
-                ) { Text(strings.confirmDelete, color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleting = null }, shape = SaltContours.Pill) { Text(strings.cancel) }
-            },
-        )
+        MaterialDeleteWarning(state, item) { deleting = null }
     }
 }
 
@@ -215,15 +204,18 @@ fun PageMaterialsView(state: SaltAppState, windowTier: WindowTier, modifier: Mod
 fun SidebarAllMaterialsView(
     materials: List<MaterialItemViewDto>,
     onOpenMaterial: (MaterialItemViewDto) -> Unit,
+    onOpenExternal: (MaterialItemViewDto) -> Unit,
     onOpenPage: (String) -> Unit,
     onPdfWorkflow: (MaterialItemViewDto, Boolean) -> Unit,
     pendingPdfRuns: Set<String>,
     modifier: Modifier = Modifier,
+    materialState: SaltAppState? = null,
 ) {
     val strings = LocalSaltStrings.current
     val colors = SaltTheme.colors
     var filter by remember { mutableStateOf(MaterialFilter.All) }
     var search by remember { mutableStateOf("") }
+    var deleting by remember { mutableStateOf<MaterialItemViewDto?>(null) }
     val filtered = remember(materials, filter, search) { filterMaterials(materials, filter, search) }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         MaterialSearchControls(search, { search = it }, filter, { filter = it })
@@ -240,7 +232,7 @@ fun SidebarAllMaterialsView(
                         border = BorderStroke(1.dp, colors.cardBorderSubtle),
                     ) {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)) {
-                            MaterialCardHeading(item.material)
+                            MaterialCardHeading(item.material, onClick = { onOpenMaterial(item) })
                             SaltAssistChip(
                                 onClick = { onOpenPage(item.material.pageId) },
                                 label = {
@@ -256,13 +248,89 @@ fun SidebarAllMaterialsView(
                                     null
                                 },
                             )
-                            PdfMaterialActions(item, item.material.materialId in pendingPdfRuns, onPdfWorkflow)
+                            if (item.material.kind == "pdf") {
+                                TextButton({ onOpenExternal(item) }, Modifier.heightIn(min = 48.dp)) {
+                                    Text(strings.v08BetaStrings.openExternal)
+                                }
+                            }
+                            PdfMaterialActions(
+                                item = item,
+                                hasDraft = item.material.materialId in pendingPdfRuns,
+                                hasRecallDraft = materialState?.pendingRecallMaterials?.contains(item.material.materialId) == true,
+                                open = onPdfWorkflow,
+                                openRecall = materialState?.let { ms -> { m, resume -> ms.openRecallFromMaterial(m, resume) } },
+                            )
+                            if (materialState != null) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    TextButton(
+                                        onClick = { materialState.openMaterialBacklinks(item) },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) {
+                                        Text(strings.v08BetaStrings.viewBacklinks)
+                                    }
+                                    TextButton({ deleting = item }, Modifier.heightIn(min = 48.dp)) {
+                                        Text(strings.v05BetaStrings.deleteMaterialAction)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
         }
     }
+    deleting?.let { item ->
+        if (materialState != null) MaterialDeleteWarning(materialState, item) { deleting = null }
+    }
+}
+
+@Composable
+internal fun MaterialDeleteWarning(state: SaltAppState, item: MaterialItemViewDto, onDismiss: () -> Unit) {
+    val strings = LocalSaltStrings.current
+    val labels = strings.v08BetaStrings
+    var retry by remember(item) { mutableStateOf(0) }
+    val counts by produceState<Result<MaterialLinkedCounts>?>(null, item, retry) {
+        value = null
+        value = try {
+            Result.success(state.materialLinkedCounts(item))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
+    }
+    AlertDialog(
+        modifier = Modifier.testTag("material-delete-warning"),
+        onDismissRequest = onDismiss,
+        shape = SaltContours.Dialog,
+        title = { Text(strings.v05BetaStrings.deleteMaterialAction) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(strings.v05BetaStrings.deleteMaterialConfirm)
+                val linked = counts?.getOrNull()
+                if (linked != null) Text(
+                    labels.linkedCounts.replace("{notes}", linked.noteCount.toString())
+                        .replace("{cards}", linked.cardCount.toString())
+                        .replace("{annotations}", linked.annotationCount.toString())
+                        .replace("{ink}", linked.inkPageCount.toString())
+                        .replace("{recalls}", linked.recallCount.toString()),
+                    Modifier.testTag("material-linked-counts"),
+                ) else Text(if (counts == null) labels.loading else labels.linkedCountsFailed)
+                Text(labels.deleteLinkedWarning)
+            }
+        },
+        confirmButton = {
+            if (counts?.isFailure == true) TextButton({ retry++ }) { Text(labels.retry) }
+            else TextButton(
+                onClick = { state.deleteMaterial(item); onDismiss() },
+                enabled = counts?.isSuccess == true,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) { Text(strings.confirmDelete, color = MaterialTheme.colorScheme.error) }
+        },
+        dismissButton = {
+            TextButton(onDismiss, Modifier.heightIn(min = 48.dp)) { Text(strings.cancel) }
+        },
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -270,14 +338,26 @@ fun SidebarAllMaterialsView(
 private fun PdfMaterialActions(
     item: MaterialItemViewDto,
     hasDraft: Boolean,
+    hasRecallDraft: Boolean = false,
     open: (MaterialItemViewDto, Boolean) -> Unit,
+    openRecall: ((MaterialItemViewDto, Boolean) -> Unit)? = null,
 ) {
     if (item.material.kind != "pdf") return
     val labels = LocalSaltStrings.current.v07BetaStrings
+    val v08 = LocalSaltStrings.current.v08BetaStrings
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         TextButton(onClick = { open(item, false) }, shape = SaltContours.Pill) { Text(labels.generate) }
         if (hasDraft) {
             TextButton(onClick = { open(item, true) }, shape = SaltContours.Pill) { Text(labels.resume) }
+        }
+        if (openRecall != null) {
+            TextButton(
+                onClick = { openRecall(item, hasRecallDraft) },
+                shape = SaltContours.Pill,
+                modifier = Modifier.heightIn(min = 48.dp).testTag("material-recall-${item.material.materialId}"),
+            ) {
+                Text(if (hasRecallDraft) v08.recallResumeAction else v08.recallTitle)
+            }
         }
     }
 }
@@ -336,7 +416,7 @@ private fun PageMaterialCard(
             modifier = Modifier.fillMaxWidth().padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            MaterialCardHeading(material)
+            MaterialCardHeading(material, onClick = { state.openMaterial(item) })
             MaterialStorageBadge(item)
             if (material.note.isNotBlank()) {
                 Text(
@@ -348,16 +428,27 @@ private fun PageMaterialCard(
                 )
             }
             PdfMaterialActions(
-                item,
-                material.materialId in state.pdfWorkflowState.pendingMaterialIds,
-                state::openPdfWorkflowForMaterial,
+                item = item,
+                hasDraft = material.materialId in state.pdfWorkflowState.pendingMaterialIds,
+                hasRecallDraft = material.materialId in state.pendingRecallMaterials,
+                open = state::openPdfWorkflowForMaterial,
+                openRecall = state::openRecallFromMaterial,
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { state.openMaterial(item) }) {
-                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, labels.openMaterialAction)
+                IconButton(onClick = { state.openMaterialWithOtherApp(item) }, modifier = Modifier.size(48.dp)) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.OpenInNew,
+                        if (material.kind == "pdf") strings.v08BetaStrings.openExternal else labels.openMaterialAction,
+                    )
                 }
-                IconButton(onClick = { state.insertMaterialLinkIntoActiveDoc(item) }) {
+                IconButton(onClick = { state.insertMaterialLinkIntoActiveDoc(item) }, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Rounded.Link, labels.insertMaterialLinkAction)
+                }
+                TextButton(
+                    onClick = { state.openMaterialBacklinks(item) },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("material-backlinks-${material.materialId}"),
+                ) {
+                    Text(strings.v08BetaStrings.viewBacklinks)
                 }
                 Box {
                     IconButton(onClick = { showMenu = true }) {
@@ -418,9 +509,13 @@ private fun MaterialMenuItem(
 }
 
 @Composable
-private fun MaterialCardHeading(material: PageMaterialDto) {
+private fun MaterialCardHeading(material: PageMaterialDto, onClick: (() -> Unit)? = null) {
     val energy = material.formatGroup().energy(SaltTheme.colors)
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(
+        modifier = if (onClick != null) Modifier.fillMaxWidth().clickable(onClick = onClick) else Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         MaterialBadge(
             material.fileExt.take(8).uppercase().ifBlank { LocalSaltStrings.current.v05BetaStrings.materialFilterOther },
             energy,

@@ -69,7 +69,7 @@ class PdfWorkflowUiTest {
     fun parsesPlainReferencedAndPercentEncodedMaterialLinks() {
         assertEquals(MaterialLinkTarget("lecture", null), parseMaterialLink("salt-material://lecture"))
         assertEquals(MaterialLinkTarget("lecture", "paragraph"), parseMaterialLink("salt-material://lecture?ref=paragraph"))
-        assertEquals(MaterialLinkTarget("lecture 2", "原文+1"), parseMaterialLink("SALT-MATERIAL://lecture%202?ref=%E5%8E%9F%E6%96%87+1"))
+        assertEquals(MaterialLinkTarget("lecture%202", "%E5%8E%9F%E6%96%87+1"), parseMaterialLink("SALT-MATERIAL://lecture%202?ref=%E5%8E%9F%E6%96%87+1"))
         assertNull(parseMaterialLink("salt-material://lecture?ref=%C0%AF"))
         assertNull(parseMaterialLink("salt-material://lecture?ref="))
         assertNull(parseMaterialLink("salt-material://lecture?ref=one&ref=two"))
@@ -129,6 +129,27 @@ class PdfWorkflowUiTest {
                     assertEquals(listOf(2, 3, 4), model.requestedPages.poll(1, TimeUnit.SECONDS))
                     assertEquals(listOf(1, 2, 3), onAppThread { pdfWorkflowState.extractedPages.map { it.pageIndex } })
                     assertEquals(5, onAppThread { pdfWorkflowState.review?.cards?.size })
+                    val savedRunId = onAppThread { requireNotNull(pdfWorkflowState.runId) }
+                    onAppThread {
+                        pdfWorkflowState.close()
+                        openMaterial(allMaterials.single { it.material.materialId == item.materialId })
+                    }
+                    await { materialStudyState.reader?.canPosition == true }
+                    onAppThread {
+                        materialStudyState.reader?.jumpTo(2)
+                        generateFromPdfReader("3")
+                    }
+                    await { pdfWorkflowState.choosingReaderRun && !pdfWorkflowState.busy }
+                    assertEquals("3", onAppThread { pdfWorkflowState.pageRange })
+                    assertEquals(savedRunId, onAppThread { pdfWorkflowState.availableRuns.single().runId })
+                    onAppThread { pdfWorkflowState.close() }
+                    assertEquals(2, onAppThread { materialStudyState.reader?.pageIndex })
+                    onAppThread { generateFromPdfReader("3") }
+                    await { pdfWorkflowState.choosingReaderRun && !pdfWorkflowState.busy }
+                    onAppThread { pdfWorkflowState.resume(savedRunId) }
+                    await { pdfWorkflowState.run?.status == WorkflowRunStatus.ReadyForReview && !pdfWorkflowState.busy }
+                    onAppThread { closePdfReader() }
+                    onAppThread { materialStudyState.pendingClose() }?.join()
                     onAppThread {
                         pdfWorkflowState.editSection(0) { it.copy(bodyMarkdown = "Heliolattice process explained.") }
                         pdfWorkflowState.editCard(0) { it.copy(front = "Edited study question") }
@@ -180,6 +201,15 @@ class PdfWorkflowUiTest {
                     assertEquals(1, onAppThread { pdfWorkflowState.sourcePreview.pageIndex })
                     assertEquals(source.paragraphId, onAppThread { pdfWorkflowState.sourcePreview.highlightedParagraphId })
                     assertTrue(onAppThread { pdfWorkflowState.sourcePreview.paragraphs.any { it.paragraphId == source.paragraphId } })
+                    val beforeSourceView = reopened.listDueCards().single { it.cardId == cardId }
+                    onAppThread { currentCardRevealed = true; expandMaterialSource() }
+                    await { materialStudyState.reader?.canPosition == true }
+                    assertEquals(1, onAppThread { materialStudyState.reader?.pageIndex })
+                    assertEquals(cardId, onAppThread { materialStudyState.returnTarget?.targetCardId })
+                    onAppThread { closePdfReader() }
+                    onAppThread { materialStudyState.close() }?.join()
+                    assertTrue(onAppThread { currentCardRevealed })
+                    assertEquals(beforeSourceView, reopened.listDueCards().single { it.cardId == cardId })
                     val assetPath = requireNotNull(reopened.listAllMaterials().single().material.assetRelPath)
                     assertTrue(File(reopened.vaultPath, assetPath).delete())
                     onAppThread { openMaterialLink(link) }

@@ -176,30 +176,30 @@ class PdfWorkflowBridgeE2ETest {
             server.stop(0)
         }
     }
+}
 
-    private fun workflowPdf(file: File): File {
-        val objects = mutableListOf(
-            "<< /Type /Catalog /Pages 2 0 R >>",
-            "<< /Type /Pages /Kids [4 0 R 6 0 R 8 0 R 10 0 R] /Count 4 >>",
-            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-        )
-        for (index in 0..3) {
-            val streamId = objects.size + 2
-            val stream = if (index == 0) "" else "BT /F1 14 Tf 40 700 Td (Lecture source for page ${index + 1}.) Tj ET\n"
-            objects += "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents $streamId 0 R >>"
-            objects += "<< /Length ${stream.length} >>\nstream\n${stream}endstream"
-        }
-        val pdf = StringBuilder("%PDF-1.4\n")
-        val offsets = objects.mapIndexed { index, value ->
-            val offset = pdf.length
-            pdf.append("${index + 1} 0 obj\n$value\nendobj\n")
-            offset
-        }
-        val crossReference = pdf.length
-        pdf.append("xref\n0 ${objects.size + 1}\n0000000000 65535 f \n")
-        offsets.forEach { pdf.append(it.toString().padStart(10, '0')).append(" 00000 n \n") }
-        pdf.append("trailer\n<< /Size ${objects.size + 1} /Root 1 0 R >>\nstartxref\n$crossReference\n%%EOF\n")
-        file.writeText(pdf.toString())
-        return file
+internal fun workflowPdf(file: File): File {
+    val objects = mutableListOf(
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [4 0 R 6 0 R 8 0 R 10 0 R] /Count 4 >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    )
+    for (index in 0..3) {
+        val streamId = objects.size + 2
+        val stream = if (index == 0) "" else "BT /F1 14 Tf 40 700 Td (Lecture source for page ${index + 1}.) Tj ET\n"
+        objects += "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents $streamId 0 R >>"
+        objects += "<< /Length ${stream.length} >>\nstream\n${stream}endstream"
     }
+    val pdf = StringBuilder("%PDF-1.4\n")
+    val offsets = objects.mapIndexed { index, value ->
+        val offset = pdf.length
+        pdf.append("${index + 1} 0 obj\n$value\nendobj\n")
+        offset
+    }
+    val crossReference = pdf.length
+    pdf.append("xref\n0 ${objects.size + 1}\n0000000000 65535 f \n")
+    offsets.forEach { pdf.append(it.toString().padStart(10, '0')).append(" 00000 n \n") }
+    pdf.append("trailer\n<< /Size ${objects.size + 1} /Root 1 0 R >>\nstartxref\n$crossReference\n%%EOF\n")
+    file.writeText(pdf.toString())
+    return file
 }

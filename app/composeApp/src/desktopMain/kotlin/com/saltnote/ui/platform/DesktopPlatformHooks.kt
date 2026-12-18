@@ -40,6 +40,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -47,6 +53,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.asSkiaBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
@@ -197,6 +204,27 @@ actual suspend fun getPdfPageCount(filePath: String): Int? = withContext(Dispatc
     }
 }
 
+internal actual fun openPlatformPdfReader(
+    client: SaltNoteClient,
+    material: MaterialItemViewDto,
+    expectedHash: String?,
+) = client.openPdfReader(material.material.materialId, expectedHash)
+
+actual fun openPdfRenderSession(renderPath: String): PdfRenderSession? = try {
+    val document = Loader.loadPDF(previewPdfFile(renderPath), IOUtils.createTempFileOnlyStreamCache())
+    try {
+        val renderer = PDFRenderer(document).apply { isSubsamplingAllowed = true }
+        CachedPdfRenderSession(document.numberOfPages, 64L * 1024 * 1024, { index, width ->
+            renderDesktopPdfPage(document, renderer, index, width, MAX_READER_PAGE_PIXELS)
+        }, document::close)
+    } catch (error: Exception) {
+        document.close()
+        throw error
+    }
+} catch (_: Exception) {
+    null
+}
+
 actual suspend fun renderPdfPageBitmap(
     filePath: String,
     pageIndex: Int,
@@ -206,28 +234,36 @@ actual suspend fun renderPdfPageBitmap(
     try {
         Loader.loadPDF(previewPdfFile(filePath), IOUtils.createTempFileOnlyStreamCache()).use { document ->
             if (pageIndex !in 0 until document.numberOfPages) return@withContext PdfPageRenderResult.Unavailable
-            val page = document.getPage(pageIndex)
-            val crop = page.cropBox
-            val rotated = page.rotation == 90 || page.rotation == 270
-            val width = if (rotated) crop.height else crop.width
-            val height = if (rotated) crop.width else crop.height
-            val scale = pdfPreviewScale(width.toDouble(), height.toDouble(), targetWidthPx, maxPixels)
-                ?: return@withContext PdfPageRenderResult.Unavailable
             val renderer = PDFRenderer(document).apply { isSubsamplingAllowed = true }
-            // Leave room for PDFBox's float-based DPI conversion at the pixel budget boundary.
-            val image = renderer.renderImageWithDPI(pageIndex, (scale * 72 * 0.999999).toFloat())
-            try {
-                if (image.width.toLong() * image.height > minOf(maxPixels, MAX_PDF_PREVIEW_PIXELS)) {
-                    PdfPageRenderResult.Unavailable
-                } else {
-                    PdfPageRenderResult.Rendered(image.toComposeImageBitmap())
-                }
-            } finally {
-                image.flush()
-            }
+            renderDesktopPdfPage(document, renderer, pageIndex, targetWidthPx, maxPixels)
+                ?.let { PdfPageRenderResult.Rendered(it.bitmap) } ?: PdfPageRenderResult.Unavailable
         }
     } catch (_: Exception) {
         PdfPageRenderResult.Unavailable
+    }
+}
+
+private fun renderDesktopPdfPage(
+    document: org.apache.pdfbox.pdmodel.PDDocument,
+    renderer: PDFRenderer,
+    pageIndex: Int,
+    targetWidthPx: Int,
+    maxPixels: Int,
+): PdfRenderedPage? {
+    val page = document.getPage(pageIndex)
+    val crop = page.cropBox
+    val rotated = page.rotation == 90 || page.rotation == 270
+    val width = if (rotated) crop.height else crop.width
+    val height = if (rotated) crop.width else crop.height
+    val scale = pdfPreviewScale(width.toDouble(), height.toDouble(), targetWidthPx, maxPixels) ?: return null
+    // Leave room for the renderer's float-based DPI conversion at the pixel budget boundary.
+    val image = renderer.renderImageWithDPI(pageIndex, (scale * 72 * 0.999999).toFloat())
+    return try {
+        if (image.width.toLong() * image.height > minOf(maxPixels, MAX_PDF_PREVIEW_PIXELS)) return null
+        val bitmap = image.toComposeImageBitmap()
+        PdfRenderedPage(bitmap, bitmap.asSkiaBitmap().rowBytes.toLong() * bitmap.height)
+    } finally {
+        image.flush()
     }
 }
 
@@ -776,11 +812,13 @@ actual fun PlatformInkSurface(
     zoom: Float,
     stylusOnlyMode: Boolean,
     allowTouchScrollPassThrough: Boolean,
+    inkBounds: Rect?,
     onPanZoom: (dx: Float, dy: Float, zoomFactor: Float, pivotX: Float, pivotY: Float) -> Unit,
     onStrokeCompleted: (worldPoints: List<StrokeSample>) -> Unit,
     onEraserMove: (worldX: Float, worldY: Float) -> Unit,
     onInkingStateChanged: (Boolean) -> Unit,
 ) {
+    val currentBounds by rememberUpdatedState(inkBounds)
     val currentTool by rememberUpdatedState(toolKind)
     val currentPanX by rememberUpdatedState(panX)
     val currentPanY by rememberUpdatedState(panY)
@@ -797,8 +835,14 @@ actual fun PlatformInkSurface(
     Canvas(
         modifier = modifier
             .fillMaxSize()
+            .drawWithContent {
+                if (inkBounds == null) drawContent()
+                else clipRect(panX + inkBounds.left * zoom, panY + inkBounds.top * zoom,
+                    panX + inkBounds.right * zoom, panY + inkBounds.bottom * zoom) { this@drawWithContent.drawContent() }
+            }
             .onPointerEvent(PointerEventType.Scroll) { event ->
                 if (currentPassThrough) return@onPointerEvent
+                if (activeWetPoints.isNotEmpty()) return@onPointerEvent
                 val change = event.changes.firstOrNull() ?: return@onPointerEvent
                 val deltaY = change.scrollDelta.y
                 if (deltaY != 0f) {
@@ -816,17 +860,16 @@ actual fun PlatformInkSurface(
                     // In stylus-only mode on touch-screen laptops, let finger scroll/pan instead of drawing
                     if (currentStylusOnly && isTouch) {
                         if (currentPassThrough) return@awaitEachGesture
-                        var lastPos = down.position
-                        while (true) {
+                        do {
                             val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull() ?: break
-                            if (!change.pressed) break
-                            val dx = change.position.x - lastPos.x
-                            val dy = change.position.y - lastPos.y
-                            lastPos = change.position
-                            currentOnPanZoom(dx, dy, 1f, change.position.x, change.position.y)
-                            change.consume()
-                        }
+                            val pan = event.calculatePan()
+                            val factor = event.calculateZoom()
+                            val pivot = event.calculateCentroid(useCurrent = false)
+                            if (pivot != Offset.Unspecified && (pan != Offset.Zero || factor != 1f)) {
+                                currentOnPanZoom(pan.x, pan.y, factor, pivot.x, pivot.y)
+                                event.changes.forEach { it.consume() }
+                            }
+                        } while (event.changes.any { it.pressed })
                         return@awaitEachGesture
                     }
 
@@ -873,6 +916,13 @@ actual fun PlatformInkSurface(
                         return@awaitEachGesture
                     }
 
+                    val bounds = currentBounds
+                    if (bounds != null) {
+                        val x = (down.position.x - currentPanX) / currentZoom
+                        val y = (down.position.y - currentPanY) / currentZoom
+                        if (x !in bounds.left..bounds.right || y !in bounds.top..bounds.bottom) return@awaitEachGesture
+                    }
+
                     // Consume down immediately so vertical strokes inside inline canvases never fight parent scroll
                     down.consume()
                     currentOnInkingChanged(true)
@@ -913,7 +963,7 @@ actual fun PlatformInkSurface(
 
                         while (true) {
                             val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull() ?: break
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
                             if (!change.pressed) {
                                 appendSample(change.position, change.uptimeMillis, change.pressure, forceAccept = false)
                                 break
@@ -1006,3 +1056,78 @@ actual fun PlatformInkSurface(
         }
     }
 }
+
+internal actual fun <T> withLivePdfSource(
+    client: SaltNoteClient,
+    material: MaterialItemViewDto,
+    action: (String?) -> T,
+): T = action(null)
+
+internal actual fun cropPdfBitmapToPngBase64(
+    bitmap: ImageBitmap,
+    rect: com.saltnote.bridge.NormalizedRectDto,
+    maxLongEdge: Int,
+): CroppedImagePayload? = runCatching {
+    val skiaBmp = bitmap.asSkiaBitmap()
+    val srcW = skiaBmp.width
+    val srcH = skiaBmp.height
+    if (srcW <= 0 || srcH <= 0) return@runCatching null
+    val x0 = (rect.x0 * srcW).toInt().coerceIn(0, srcW - 1)
+    val y0 = (rect.y0 * srcH).toInt().coerceIn(0, srcH - 1)
+    val x1 = (rect.x1 * srcW).toInt().coerceIn(x0 + 1, srcW)
+    val y1 = (rect.y1 * srcH).toInt().coerceIn(y0 + 1, srcH)
+    val cropW = (x1 - x0).coerceAtLeast(1)
+    val cropH = (y1 - y0).coerceAtLeast(1)
+    val info = org.jetbrains.skia.ImageInfo(
+        cropW,
+        cropH,
+        org.jetbrains.skia.ColorType.BGRA_8888,
+        org.jetbrains.skia.ColorAlphaType.UNPREMUL,
+    )
+    val bgra = skiaBmp.readPixels(info, cropW * 4, x0, y0)
+        ?: error("Skia readPixels returned null for ${srcW}x${srcH} crop ${cropW}x${cropH}")
+    val sub = java.awt.image.BufferedImage(cropW, cropH, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+    val argb = IntArray(cropW * cropH)
+    var p = 0
+    var i = 0
+    while (p < argb.size) {
+        val b = bgra[i].toInt() and 0xFF
+        val g = bgra[i + 1].toInt() and 0xFF
+        val r = bgra[i + 2].toInt() and 0xFF
+        val a = bgra[i + 3].toInt() and 0xFF
+        argb[p] = (a shl 24) or (r shl 16) or (g shl 8) or b
+        p++
+        i += 4
+    }
+    sub.setRGB(0, 0, cropW, cropH, argb, 0, cropW)
+    val maxDim = maxOf(cropW, cropH)
+    val (outW, outH) = if (maxDim > maxLongEdge) {
+        val scale = maxLongEdge.toDouble() / maxDim.toDouble()
+        (cropW * scale).toInt().coerceAtLeast(1) to (cropH * scale).toInt().coerceAtLeast(1)
+    } else cropW to cropH
+    val outImg = if (outW == cropW && outH == cropH) {
+        sub
+    } else {
+        java.awt.image.BufferedImage(outW, outH, java.awt.image.BufferedImage.TYPE_INT_ARGB).also { scaled ->
+            val g = scaled.createGraphics()
+            try {
+                g.setRenderingHint(
+                    java.awt.RenderingHints.KEY_INTERPOLATION,
+                    java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR,
+                )
+                g.drawImage(sub, 0, 0, outW, outH, null)
+            } finally {
+                g.dispose()
+            }
+        }
+    }
+    val baos = java.io.ByteArrayOutputStream()
+    ImageIO.write(outImg, "png", baos)
+    val encoded = java.util.Base64.getEncoder().encodeToString(baos.toByteArray())
+    CroppedImagePayload(outW, outH, "image/png", encoded)
+}.onFailure { it.printStackTrace() }.getOrNull()
+
+internal actual fun decodeBase64ImageBitmap(base64: String): ImageBitmap? = runCatching {
+    val bytes = java.util.Base64.getDecoder().decode(base64.trim())
+    SkiaImage.makeFromEncoded(bytes).toComposeImageBitmap()
+}.getOrNull()

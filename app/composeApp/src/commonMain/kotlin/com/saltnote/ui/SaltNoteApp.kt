@@ -62,6 +62,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,6 +78,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -84,11 +86,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.saltnote.ui.components.CardMaterialDetailDialog
+import com.saltnote.ui.components.CardMaterialSourcePickerDialog
 import com.saltnote.ui.components.LocalInboxFallbackResolver
 import com.saltnote.ui.components.LocalOnOpenImageLightbox
 import com.saltnote.ui.components.LocalOnOpenMaterial
 import com.saltnote.ui.components.PdfSourcePreviewDialog
 import com.saltnote.ui.components.PdfWorkflowView
+import com.saltnote.ui.components.StandaloneMaterialBacklinksDialog
 import com.saltnote.ui.components.LocalSaltCompactBottomBarInset
 import com.saltnote.ui.components.LocalSyncVersion
 import com.saltnote.ui.components.LocalVaultPath
@@ -119,6 +124,10 @@ import com.saltnote.ui.screens.SettingsScreen
 import com.saltnote.ui.screens.SyncScreen
 import com.saltnote.ui.screens.VaultSwitchUnsavedDialog
 import com.saltnote.ui.screens.WelcomeHomeScreen
+import com.saltnote.ui.screens.PdfReaderScreen
+import com.saltnote.ui.screens.RecallWorkspace
+import com.saltnote.ui.screens.SaltAtlasScreen
+import com.saltnote.ui.state.MaterialStudyWorkspace
 import com.saltnote.ui.state.AutoSyncStateKind
 import com.saltnote.ui.state.EditorViewMode
 import com.saltnote.ui.state.LaunchRoute
@@ -161,7 +170,9 @@ fun SaltNoteApp(state: SaltAppState) {
                 modifier = Modifier
                     .fillMaxSize()
                     .onPreviewKeyEvent { keyEvent ->
-                        if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        if (keyEvent.type != KeyEventType.KeyDown || state.materialStudyState.workspace != null) {
+                            return@onPreviewKeyEvent false
+                        }
                         val primaryMod = keyEvent.isCtrlPressed || keyEvent.isMetaPressed
                         when {
                             primaryMod && keyEvent.key == Key.K -> {
@@ -264,6 +275,9 @@ fun SaltNoteApp(state: SaltAppState) {
                 }
 
                 Scaffold(
+                    modifier = Modifier.semantics {
+                        if (state.materialStudyState.workspace != null) hideFromAccessibility()
+                    },
                     containerColor = MaterialTheme.colorScheme.background,
                     snackbarHost = {
                         SnackbarHost(snackbarHostState, modifier = Modifier.padding(bottom = compactBottomBarInset))
@@ -725,13 +739,7 @@ fun SaltNoteApp(state: SaltAppState) {
                     )
                 }
 
-                PdfWorkflowView(state.pdfWorkflowState, compact = isCompact)
-                PdfSourcePreviewDialog(
-                    state.pdfWorkflowState.sourcePreview,
-                    compact = isCompact,
-                    onClose = state::closeMaterialSource,
-                    onRebind = state::rebindPdfPreviewMaterial,
-                )
+                MaterialStudyHost(state, compact = isCompact)
 
                 if (state.showCompactSyncModal) {
                     CompactModalSheetDialog(
@@ -824,6 +832,107 @@ fun SaltNoteApp(state: SaltAppState) {
             }
         }
     }
+}
+
+@Composable
+internal fun MaterialStudyHost(state: SaltAppState, compact: Boolean) {
+    val workflow = state.pdfWorkflowState
+    when (val workspace = state.materialStudyState.workspace) {
+        is MaterialStudyWorkspace.Reader -> {
+            val reader = workspace.state
+            key(reader) {
+                PdfReaderScreen(
+                    reader, onClose = state::closePdfReader,
+                    onOpenExternal = { state.openMaterialWithOtherApp(reader.material) },
+                    onRebind = state::rebindReaderMaterial,
+                    onViewNewVersion = { state.retryPdfReader(viewNewVersion = true) },
+                    onRetry = { state.retryPdfReader() },
+                    onGenerate = state::generateFromPdfReader,
+                    shortcutsEnabled = !workflow.isOpen && !workflow.sourcePreview.isOpen &&
+                        state.activeCardDetail == null && state.pendingCardSourcePicker == null,
+                    stylusOnlyMode = state.stylusOnlyMode,
+                    onOpenBacklinkNote = state::openBacklinkNote,
+                    onOpenBacklinkFlashcard = state::openBacklinkFlashcard,
+                    onOpenBacklinkRecall = state::openBacklinkRecall,
+                    onOpenAtlas = state::openAtlasFromReader,
+                    onReviewCurrentPage = state::startCurrentReaderPageReview,
+                    onStartRecall = { state.openRecallFromReader() },
+                )
+            }
+        }
+        is MaterialStudyWorkspace.Atlas -> {
+            val atlas = workspace.state
+            key(atlas) {
+                SaltAtlasScreen(
+                    state = atlas,
+                    onClose = state::closeAtlas,
+                    onOpenPage = state::openAtlasPageInReader,
+                    onReviewScope = { ranges, label ->
+                        state.startMaterialScopedReview(atlas.material, atlas.sourceHash, ranges, label)
+                    },
+                    onStartRecall = { ranges -> state.openRecallFromAtlas(ranges) },
+                    onGenerateMaterials = { rangeText ->
+                        state.pdfWorkflowState.open(atlas.material, initialPageRange = rangeText, readerSourceHash = atlas.sourceHash)
+                    },
+                    onOpenCardDetail = state::openAtlasCardDetail,
+                )
+            }
+        }
+        is MaterialStudyWorkspace.Recall -> {
+            val recall = workspace.state
+            key(recall) {
+                RecallWorkspace(
+                    state = recall,
+                    stylusOnlyMode = state.stylusOnlyMode,
+                    onClose = state::closeRecall,
+                    outputLanguageHint = state.activeAppLanguage.code,
+                )
+            }
+        }
+        null -> Unit
+    }
+    state.materialStudyState.standaloneBacklinks?.let { standalone ->
+        StandaloneMaterialBacklinksDialog(
+            material = standalone.material,
+            state = standalone.state,
+            onDismiss = state::closeMaterialBacklinks,
+            onOpenNote = state::openBacklinkNote,
+            onOpenFlashcard = state::openBacklinkFlashcard,
+            onOpenPdfAtPage = { pageIdx, refId ->
+                state.closeMaterialBacklinks()
+                if (refId != null) {
+                    state.openMaterialSourceRef(standalone.material.material.materialId, refId)
+                } else if (standalone.material.material.kind == "pdf") {
+                    state.openMaterial(standalone.material)
+                    if (pageIdx != null) state.materialStudyState.reader?.jumpTo(pageIdx)
+                } else {
+                    state.openMaterialWithOtherApp(standalone.material)
+                }
+            },
+        )
+    }
+    state.activeCardDetail?.let { detail ->
+        CardMaterialDetailDialog(
+            request = detail,
+            client = state.client,
+            onDismiss = { state.activeCardDetail = null },
+            onOpenSource = { source -> state.openSelectedCardSource(detail.pageId, detail.cardId, source) },
+            onReviewCard = { pageId, cardId -> state.startFocusedReviewFromCardDetail(pageId, cardId) },
+            onSourcesAttached = { state.materialStudyState.invalidateBacklinks() },
+        )
+    }
+    state.pendingCardSourcePicker?.let { picker ->
+        CardMaterialSourcePickerDialog(
+            request = picker,
+            onDismiss = { state.pendingCardSourcePicker = null },
+            onSelect = { source -> state.openSelectedCardSource(picker.pageId, picker.cardId, source) },
+        )
+    }
+    PdfWorkflowView(workflow, compact = compact)
+    PdfSourcePreviewDialog(
+        workflow.sourcePreview, compact = compact, onClose = state::closeMaterialSource,
+        onRebind = state::rebindPdfPreviewMaterial, onExpand = state::expandMaterialSource,
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

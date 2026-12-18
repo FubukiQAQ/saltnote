@@ -2,9 +2,8 @@ package com.saltnote.ui.components
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -16,11 +15,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronLeft
@@ -39,14 +37,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.saltnote.bridge.AnchorKindDto
 import com.saltnote.bridge.MaterialItemViewDto
 import com.saltnote.bridge.MaterialSourceStatus
+import com.saltnote.bridge.ReaderViewportPrefsDto
 import com.saltnote.ui.i18n.LocalSaltStrings
 import com.saltnote.ui.state.PdfSourcePreviewState
 import com.saltnote.ui.theme.SaltContours
@@ -60,6 +62,7 @@ internal fun PdfSourcePreviewDialog(
     compact: Boolean,
     onClose: () -> Unit,
     onRebind: (MaterialItemViewDto) -> Unit,
+    onExpand: () -> Unit,
 ) {
     if (!state.isOpen) return
     val labels = LocalSaltStrings.current.v07BetaStrings
@@ -79,6 +82,11 @@ internal fun PdfSourcePreviewDialog(
                             style = MaterialTheme.typography.titleLarge,
                         )
                         IconButton(onClick = onClose) { Icon(Icons.Rounded.Close, labels.close) }
+                    }
+                    if (state.readerRequest != null) {
+                        TextButton(onClick = onExpand, modifier = Modifier.heightIn(min = 48.dp)) {
+                            Text(LocalSaltStrings.current.v08BetaStrings.expandReader)
+                        }
                     }
                     PdfSourcePreview(state, Modifier.weight(1f), onRebind)
                 }
@@ -145,40 +153,62 @@ internal fun PdfSourcePreview(
         }
 
         val image = state.bitmaps[pageIndex]
+        val citation = state.readerRequest?.resolvedSource?.takeIf { it.pageIndex == pageIndex }
+        val detail = citation?.anchorDetail
+        val geometry = detail?.geometry
+        val aligned = geometry?.matchesBitmap(image) == true
+        val region = if (aligned) alignedRegion(detail, geometry, citation.anchorFallbackReason) else null
+        if (detail?.kind == AnchorKindDto.Region && (citation.anchorFallbackReason != null || image != null && region == null)) {
+            Text(LocalSaltStrings.current.v08BetaStrings.anchorFallback, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         if (image != null) {
-            BoxWithConstraints(
-                Modifier.fillMaxWidth().weight(1f).clip(SaltContours.Chip).background(SaltTheme.colors.surfaceSubtle),
-            ) {
-                val aspect = image.height.toFloat() / image.width
-                val width = minOf(maxWidth * state.zoom, 6_000.dp / aspect)
-                Box(Modifier.fillMaxSize().horizontalScroll(rememberScrollState()).verticalScroll(rememberScrollState())) {
-                    Image(
-                        bitmap = image,
-                        contentDescription = pageLabel,
-                        modifier = Modifier.width(width).height(width * aspect),
-                    )
+            val color = SaltTheme.colors.energyEmerald.core
+            PdfPageViewport(
+                bitmap = image,
+                viewport = ReaderViewportPrefsDto(pageIndex ?: 0, state.zoom, state.centerX, state.centerY),
+                contentDescription = pageLabel,
+                modifier = Modifier.fillMaxWidth().weight(1f).clip(SaltContours.Chip).background(SaltTheme.colors.surfaceSubtle),
+                aspectRatio = geometry?.aspectRatio?.takeIf { region != null },
+                zoomRange = 0.75f..2f,
+                onViewportChange = state::updatePreviewViewport,
+                onPageSwipe = state::navigate,
+            ) { transform ->
+                if (region != null && transform.scale > 0f) {
+                    Canvas(Modifier.fillMaxSize().testTag("pdf-preview-region")) {
+                        val rect = transform.toViewport(region)
+                        drawRect(color.copy(alpha = 0.15f), rect.topLeft, rect.size)
+                        drawRect(color, rect.topLeft, rect.size, style = Stroke(2.dp.toPx()))
+                    }
                 }
             }
         }
 
-        val excerpt = state.excerpt
+        val excerpt = state.excerpt?.takeIf { it.isNotBlank() }
+        val note = state.readerRequest?.resolvedSource?.annotationNote
         val paragraphs = state.paragraphs
         val highlighted = state.highlightedParagraphId
-        if (excerpt != null || paragraphs.isNotEmpty()) {
+        if (excerpt != null || note != null || paragraphs.isNotEmpty()) {
             val listState = rememberLazyListState()
             LaunchedEffect(pageIndex, paragraphs, highlighted) {
                 val at = paragraphs.indexOfFirst { it.paragraphId == highlighted }
-                listState.scrollToItem(if (at < 0) 0 else at + if (excerpt == null) 0 else 1)
+                val hasStoredText = excerpt != null || note != null
+                listState.scrollToItem(if (at < 0) 0 else at + if (hasStoredText) 1 else 0)
             }
             LazyColumn(
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 state = listState,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (excerpt != null) item {
-                    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                        Text(labels.excerpt, style = MaterialTheme.typography.labelLarge)
-                        Text(excerpt, style = MaterialTheme.typography.bodyMedium)
+                if (excerpt != null || note != null) item {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (excerpt != null) {
+                            Text(labels.excerpt, style = MaterialTheme.typography.labelLarge)
+                            Text(excerpt, style = MaterialTheme.typography.bodyMedium)
+                        }
+                        if (note != null) {
+                            Text(LocalSaltStrings.current.v08BetaStrings.annotationNote, style = MaterialTheme.typography.labelLarge)
+                            Text(note, style = MaterialTheme.typography.bodyMedium)
+                        }
                     }
                 }
                 items(paragraphs, key = { it.paragraphId }) { paragraph ->

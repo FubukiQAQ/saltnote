@@ -1,9 +1,12 @@
 mod definition;
 mod pdf;
+mod reader;
+mod recall;
 mod store;
 
 pub use definition::*;
-pub use pdf::{ExtractionBudget, EXTRACTOR_VERSION};
+pub use pdf::{ExtractionBudget, EXTRACTOR_VERSION, MAX_PDF_FILE_BYTES};
+pub use reader::ReaderManager;
 pub use store::{WorkflowStore, DEFAULT_CACHE_BYTES};
 
 use definition::{params, select_pages, ExtractParams};
@@ -11,7 +14,7 @@ use pdf::{check_cancel, read_pdf, PdfDocument};
 use salt_crdt::{MaterialWorkflowCommitRequest, VaultStore};
 use salt_router::SaltRouter;
 use salt_types::{
-    new_ulid, now_utc_ms, redact_sensitive_text, sha256_hex, MaterialItemView, MaterialKind,
+    new_ulid, now_utc_ms, pdf_excerpt_matches, pdf_paragraph_hash, AnchorKind, redact_sensitive_text, sha256_hex, MaterialItemView, MaterialKind,
     MaterialSourceStatus, MaterialStorageMode, PdfErrorCode, PdfPageStatus, PdfPageText,
     ResolvedMaterialSource, SaltError, SaltResult, StudyDraftBundle, StudyDraftParams,
     WorkflowCommitReceipt,
@@ -860,18 +863,27 @@ impl WorkflowStore {
         ref_id: &str,
         staged_path: Option<&str>,
     ) -> SaltResult<ResolvedMaterialSource> {
-        let source = vault.resolve_material_source_ref(material_id, ref_id)?;
+        let anchored = vault.resolve_material_source_anchor(material_id, ref_id)?;
+        let (source, anchor_detail, invalid_detail) = match anchored {
+            Some(anchor) => (Some(anchor.source_ref), anchor.anchor_detail, anchor.invalid_detail),
+            None => (None, None, false),
+        };
         let material = vault.find_material_view(material_id)?;
         let mut result = ResolvedMaterialSource {
             status: MaterialSourceStatus::NotFound,
+            annotation_note: source.as_ref().and_then(|source| {
+                vault.get_material_source_note(&source.page_id, &source.ref_id)
+            }),
             excerpt: source.as_ref().map(|source| source.excerpt.clone()),
             page_index: source.as_ref().map(|source| source.page_index),
-            paragraph_id: source.as_ref().map(|source| source.paragraph_id.clone()),
+            paragraph_id: None,
             source_ref: source,
             material_view: material,
             file_path: None,
             snapshot_file_path: None,
             paragraphs: Vec::new(),
+            anchor_detail,
+            anchor_fallback_reason: invalid_detail.then(|| "anchor_detail_mismatch".into()),
         };
         let (Some(source), Some(material)) = (&result.source_ref, &result.material_view) else {
             return Ok(result);
@@ -881,6 +893,7 @@ impl WorkflowStore {
                 && hash != &source.source_hash
         }) {
             result.status = MaterialSourceStatus::VersionChanged;
+            result.anchor_fallback_reason.get_or_insert_with(|| "source_version_changed".into());
             return Ok(result);
         }
         let snapshot = self
@@ -900,10 +913,30 @@ impl WorkflowStore {
                 result.status = MaterialSourceStatus::Ready;
                 result.file_path = Some(path_string(&path)?);
                 result.snapshot_file_path = snapshot.as_deref().map(path_string).transpose()?;
-                match self.preview_page(material_id, &hash, source.page_index, &bytes) {
-                    Ok(page) => result.paragraphs = page.paragraphs,
-                    Err(SaltError::Database(message)) => return Err(SaltError::Database(message)),
-                    Err(_) => {} // PDF can still be previewed when paragraph extraction is unavailable.
+                match result.anchor_detail.as_ref().map(|detail| detail.kind) {
+                    Some(AnchorKind::Region) => {
+                        let stored = result.anchor_detail.as_ref().and_then(|detail| detail.geometry);
+                        let aligned = PdfDocument::open(&bytes, ExtractionBudget::default())
+                            .and_then(|pdf| pdf.geometry_at(source.page_index))
+                            .is_ok_and(|current| stored.is_some_and(|geometry| geometry.is_compatible(current)));
+                        if !aligned {
+                            result.anchor_fallback_reason = Some("page_geometry_mismatch".into());
+                        }
+                    }
+                    Some(AnchorKind::Page) => {}
+                    _ if invalid_detail || source.paragraph_id.is_empty() => {}
+                    _ => {
+                        match self.preview_page(material_id, &hash, source.page_index, &bytes) {
+                            Ok(page) => result.paragraphs = page.paragraphs,
+                            Err(SaltError::Database(message)) => return Err(SaltError::Database(message)),
+                            Err(_) => {} // The physical page can still be previewed.
+                        }
+                        let hash = result.anchor_detail.as_ref().and_then(|detail| detail.paragraph_hash.as_deref());
+                        result.paragraph_id = resolve_pdf_paragraph(source, hash, &result.paragraphs);
+                        if result.paragraph_id.is_none() {
+                            result.anchor_fallback_reason = Some("paragraph_no_unique_match".into());
+                        }
+                    }
                 }
             }
             Err(SaltError::PdfExtraction {
@@ -928,6 +961,9 @@ impl WorkflowStore {
             }
             Err(error) => return Err(error),
         }
+        if result.status != MaterialSourceStatus::Ready {
+            result.anchor_fallback_reason.get_or_insert_with(|| "source_unavailable".into());
+        }
         Ok(result)
     }
 
@@ -947,6 +983,26 @@ impl WorkflowStore {
         self.cache_page(material_id, hash, &page)?;
         Ok(page.page)
     }
+}
+
+fn resolve_pdf_paragraph(
+    source: &salt_types::MaterialSourceRef,
+    hash: Option<&str>,
+    paragraphs: &[salt_types::PdfParagraph],
+) -> Option<String> {
+    let matches = |paragraph: &&salt_types::PdfParagraph| {
+        pdf_excerpt_matches(&paragraph.text, &source.excerpt)
+            && hash.is_none_or(|hash| pdf_paragraph_hash(&paragraph.text) == hash)
+    };
+    let mut by_id = paragraphs.iter().filter(matches).filter(|paragraph| paragraph.paragraph_id == source.paragraph_id);
+    if let Some(found) = by_id.next() {
+        return by_id.next().is_none().then(|| found.paragraph_id.clone());
+    }
+    // A new extractor can move the paragraph ID. Only a unique full-text hash can relocate it.
+    hash?;
+    let mut by_hash = paragraphs.iter().filter(matches);
+    let found = by_hash.next()?;
+    by_hash.next().is_none().then(|| found.paragraph_id.clone())
 }
 
 fn require_pdf(view: &MaterialItemView) -> SaltResult<()> {

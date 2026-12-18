@@ -1,4 +1,11 @@
+mod learning_map;
+mod reading;
+mod recall;
 mod workflow;
+
+pub use learning_map::*;
+pub use reading::*;
+pub use recall::*;
 pub use workflow::*;
 
 use chrono::Utc;

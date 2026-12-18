@@ -339,7 +339,7 @@ internal class WorkflowVault(val directory: File) {
         try {
             state.test()
         } finally {
-            state.onAppThread { dispose() }
+            state.onAppThread { dispose() }?.join()
         }
     }
 }

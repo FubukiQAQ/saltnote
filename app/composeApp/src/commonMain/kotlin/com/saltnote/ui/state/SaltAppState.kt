@@ -8,6 +8,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import com.saltnote.bridge.MaterialLinkedCounts
+import com.saltnote.bridge.StudyCommitResult
 import com.saltnote.bridge.WorkflowCommitResult
 import com.saltnote.bridge.CardMaterialSourceSummary
 import com.saltnote.bridge.CancelHandle
@@ -57,6 +59,18 @@ import com.saltnote.ui.components.QuickFormatAction
 import com.saltnote.ui.components.StrokeGeometry
 import com.saltnote.ui.components.applyQuickFormat
 import com.saltnote.ui.components.materialMarkdownLink
+import com.saltnote.bridge.AtlasPageCardItemDto
+import com.saltnote.bridge.BacklinkObjectKind
+import com.saltnote.bridge.BacklinkOccurrence
+import com.saltnote.bridge.ListRecallsRequestDto
+import com.saltnote.bridge.MaterialBacklinkItem
+import com.saltnote.bridge.RecallCommitResultDto
+import com.saltnote.bridge.RecallPhaseDto
+import com.saltnote.bridge.MaterialReviewSessionRequestDto
+import com.saltnote.bridge.PageRangeDto
+import com.saltnote.bridge.ReaderViewportPrefsDto
+import com.saltnote.ui.components.displayTitle
+import com.saltnote.ui.components.extractMaterialLinksFromMarkdown
 import com.saltnote.ui.components.parseMaterialLink
 import com.saltnote.ui.i18n.AppLanguage
 import com.saltnote.ui.i18n.SaltStrings
@@ -87,6 +101,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -241,6 +257,13 @@ class SaltAppState(
     var client: SaltNoteClient by mutableStateOf(initialClient)
         private set
 
+    val materialStudyState = MaterialStudyState(initialClient, ::onPdfStudyWrite)
+    var activeCardDetail by mutableStateOf<CardDetailRequest?>(null)
+    var pendingCardSourcePicker by mutableStateOf<CardSourcePickerRequest?>(null)
+    var activeMaterialReviewScope by mutableStateOf<MaterialReviewSessionRequestDto?>(null)
+        private set
+    var pendingRecallMaterials by mutableStateOf<Set<String>>(emptySet())
+        private set
     val pdfWorkflowState = PdfWorkflowState(initialClient, ::refreshAfterWorkflowCommit)
     val settingsState = SettingsState(initialClient)
     private var switchingVault = false
@@ -248,6 +271,7 @@ class SaltAppState(
         private set
     private var pendingVaultSwitchPersist: ((String) -> Unit)? = null
     private var sourceOpenRequest = 0L
+    private var studySnapshotRequest = 0L
     var isCleaningPdfCache by mutableStateOf(false)
         private set
 
@@ -525,7 +549,12 @@ class SaltAppState(
         scheduleAutoSync(isCapture = true)
     }
 
+    fun onAppPaused() {
+        materialStudyState.background()
+    }
+
     fun onAppResumed() {
+        materialStudyState.resume()
         refreshInboxOnly()
         refreshPairedPeersOnly()
         if (localDirtyEpoch > lastSyncedEpoch) {
@@ -578,7 +607,7 @@ class SaltAppState(
                 break
             }
 
-            flushPendingBodyImmediately()
+            flushPendingDocumentEdits()
             withContext(Dispatchers.IO) {
                 runCatching { client.flushDeltas() }
             }
@@ -745,6 +774,7 @@ class SaltAppState(
         scope.launch {
             val source = client
             val prefsVersion = uiPrefsWriteVersion
+            val pageRequest = pageOpenRequestId
             val isFirstLaunch = withContext(Dispatchers.IO) {
                 val existing = source.listPages()
                 if (existing.isEmpty()) {
@@ -785,7 +815,7 @@ class SaltAppState(
                 .firstOrNull { rp -> pages.any { it.meta.pageId == rp.pageId } }
                 ?.pageId
                 ?: pages.firstOrNull()?.meta?.pageId
-            if (preferredId != null) {
+            if (preferredId != null && activePage == null && pageRequest == pageOpenRequestId) {
                 openPage(
                     pageId = preferredId,
                     switchToNotesTab = false,
@@ -954,15 +984,25 @@ class SaltAppState(
 
     fun switchVaultDirectory(newVaultPath: String) = requestSwitchVaultDirectory(newVaultPath)
 
-    internal fun switchVaultDirectory(newVaultPath: String, persistPath: (String) -> Unit) {
+    internal fun switchVaultDirectory(newVaultPath: String, persistPath: (String) -> Unit) =
+        afterReaderWrites { switchVaultAfterReaderWrites(newVaultPath, persistPath) }
+
+    private fun switchVaultAfterReaderWrites(newVaultPath: String, persistPath: (String) -> Unit) {
         if (switchingVault || client.vaultPath == newVaultPath) return
         switchingVault = true
+        val reader = materialStudyState.reader
+        reader?.edits?.holdForClose()
         val source = client
         sourceOpenRequest++
         isCleaningPdfCache = false
-        pdfWorkflowState.bindClient(null)
         scope.launch {
-            flushPendingBodyImmediately()
+            if (!flushPendingDocumentEdits()) {
+                switchingVault = false
+                reader?.edits?.resumeAfterCloseFailure()
+                return@launch
+            }
+            pdfWorkflowState.bindClient(null)
+            materialStudyState.bindClient(null)?.join()
             lanObserverJob?.cancel()
             autoSyncJob?.cancel()
             runCatching {
@@ -993,6 +1033,11 @@ class SaltAppState(
                 aiOutputLanguage = "follow_ui"
                 settingsState.bindClient(newClient)
                 pdfWorkflowState.bindClient(newClient)
+                materialStudyState.bindClient(newClient)
+                activeCardDetail = null
+                pendingCardSourcePicker = null
+                activeMaterialReviewScope = null
+                pendingRecallMaterials = emptySet()
                 switchingVault = false
                 activePage = null
                 editableBody = ""
@@ -1054,7 +1099,9 @@ class SaltAppState(
                 showToast(strings.vaultSwitchedToast)
             }.onFailure { err ->
                 pdfWorkflowState.bindClient(client)
+                materialStudyState.bindClient(client)
                 pdfWorkflowState.refreshPendingRuns()
+            refreshPendingRecallMaterials()
                 switchingVault = false
                 showToast("${strings.vaultSwitchFailedPrefix}${err.message}")
             }
@@ -1065,6 +1112,7 @@ class SaltAppState(
         scope.launch {
             val source = client
             refreshAllSyncSnapshot()
+            if (source === client) materialStudyState.invalidateBacklinks()
             uiPrefsMutex.withLock {
                 if (source !== client) return@withLock
                 val writeVersion = uiPrefsWriteVersion
@@ -1080,58 +1128,80 @@ class SaltAppState(
         }
     }
 
-    fun flushPendingDraftsBlocking() {
-        bodySaveJob?.cancel()
-        bodySaveJob = null
-        val source = client
-        val pid = pendingBodyPageId ?: activePage?.meta?.pageId
-        val did = pendingBodyDocId ?: activeDocId
-        val snapshotBody = pendingBodyText ?: editableBody
-        if (pendingBodyDirty && pid != null) {
-            pendingBodyDirty = false
-            pendingBodyPageId = null
-            pendingBodyDocId = null
-            pendingBodyText = null
-            runCatching { source.updatePageDocumentBody(pid, did, snapshotBody) }
-        }
-        titleSaveJob?.cancel()
-        titleSaveJob = null
-        val titlePid = pendingTitlePageId
-        val titleSnapshot = pendingTitleValue
-        if (titlePid != null && titleSnapshot != null) {
-            pendingTitlePageId = null
-            pendingTitleValue = null
-            runCatching { source.updatePageMeta(titlePid, title = titleSnapshot) }
-        }
+    private data class PendingBody(val pageId: String, val docId: String, val text: String)
+    private data class PendingTitle(val pageId: String, val text: String)
+    private val draftWriteDispatcher = Dispatchers.IO.limitedParallelism(1)
+
+    private fun bodyDraft(): PendingBody? {
+        if (!pendingBodyDirty) return null
+        val pageId = pendingBodyPageId ?: activePage?.meta?.pageId ?: return null
+        return PendingBody(pageId, pendingBodyDocId ?: activeDocId, pendingBodyText ?: editableBody)
     }
 
-    private suspend fun flushPendingBodyImmediately() {
-        bodySaveJob?.cancel()
-        bodySaveJob = null
-        val source = client
-        val pid = pendingBodyPageId ?: activePage?.meta?.pageId
-        val did = pendingBodyDocId ?: activeDocId
-        if (pendingBodyDirty && pid != null) {
-            val snapshotBody = pendingBodyText ?: editableBody
+    private fun titleDraft(): PendingTitle? {
+        val pageId = pendingTitlePageId ?: return null
+        return PendingTitle(pageId, pendingTitleValue ?: return null)
+    }
+
+    private fun clearSavedDrafts(
+        source: SaltNoteClient,
+        body: PendingBody?,
+        title: PendingTitle?,
+        bodySaved: Boolean,
+        titleSaved: Boolean,
+    ): Boolean {
+        if (source !== client) return false
+        if (bodySaved && body != null && body == bodyDraft()) {
             pendingBodyDirty = false
             pendingBodyPageId = null
             pendingBodyDocId = null
             pendingBodyText = null
-            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-                runCatching { source.updatePageDocumentBody(pid, did, snapshotBody) }
-            }
         }
-        titleSaveJob?.cancel()
-        titleSaveJob = null
-        val titlePid = pendingTitlePageId
-        val titleSnapshot = pendingTitleValue
-        if (titlePid != null && titleSnapshot != null) {
+        if (titleSaved && title != null && title == titleDraft()) {
             pendingTitlePageId = null
             pendingTitleValue = null
-            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-                runCatching { source.updatePageMeta(titlePid, title = titleSnapshot) }
-            }
         }
+        return bodySaved && titleSaved
+    }
+
+    private suspend fun writeDocumentDrafts(source: SaltNoteClient, body: PendingBody?, title: PendingTitle?) =
+        withContext(NonCancellable + draftWriteDispatcher) {
+            val bodySaved = body == null || runCatching {
+                source.updatePageDocumentBody(body.pageId, body.docId, body.text)
+            }.isSuccess
+            val titleSaved = title == null || runCatching {
+                source.updatePageMeta(title.pageId, title = title.text)
+            }.isSuccess
+            bodySaved to titleSaved
+        }
+
+    private fun cancelDraftDebounces() {
+        bodySaveJob?.cancel()
+        bodySaveJob = null
+        titleSaveJob?.cancel()
+        titleSaveJob = null
+    }
+
+    fun flushPendingDraftsBlocking() {
+        cancelDraftDebounces()
+        val source = client
+        val body = bodyDraft()
+        val title = titleDraft()
+        if (body == null && title == null) return
+        val (bodySaved, titleSaved) = runBlocking { writeDocumentDrafts(source, body, title) }
+        clearSavedDrafts(source, body, title, bodySaved, titleSaved)
+    }
+
+    suspend fun flushPendingDocumentEdits(): Boolean {
+        cancelDraftDebounces()
+        val source = client
+        val body = bodyDraft()
+        val title = titleDraft()
+        if (body == null && title == null) return true
+        val (bodySaved, titleSaved) = writeDocumentDrafts(source, body, title)
+        val saved = clearSavedDrafts(source, body, title, bodySaved, titleSaved)
+        if (!saved && source === client) showToast(strings.v08BetaStrings.documentSaveFailed)
+        return saved && !pendingBodyDirty && titleDraft() == null
     }
 
     private suspend fun reloadCurrentPageInPlace(pageId: String) {
@@ -1166,6 +1236,7 @@ class SaltAppState(
         targetDocId: String? = null,
         switchToNotesTab: Boolean = true,
         recordVisit: Boolean = true,
+        targetDocumentOffset: Int? = null,
     ) {
         activePage?.meta?.pageId?.let { curPid ->
             canvasViewports[curPid to activeCanvasId] = Triple(panX, panY, zoom)
@@ -1173,12 +1244,12 @@ class SaltAppState(
         val source = client
         val requestId = ++pageOpenRequestId
         scope.launch {
-            flushPendingBodyImmediately()
+            if (!flushPendingDocumentEdits()) return@launch
             val snap = withContext(Dispatchers.IO) {
                 runCatching { source.flushDeltas() }
                 runCatching { source.getPageSnapshot(pageId) }.getOrNull()
             } ?: return@launch
-            if (client !== source || requestId != pageOpenRequestId) return@launch
+            if (client !== source || requestId != pageOpenRequestId || pendingBodyDirty || titleDraft() != null) return@launch
 
             val priorVisit = uiPrefs.recentPages.firstOrNull { it.pageId == pageId }
             val standaloneCanvases = snap.canvases.filter { !it.isInline && !it.deleted }
@@ -1217,6 +1288,9 @@ class SaltAppState(
             activeDocId = nextDocId
             editableBody = activeDocs.firstOrNull { it.docId == nextDocId }?.bodyMarkdown
                 ?: snap.bodyMarkdown
+            if (targetDocumentOffset != null) {
+                activeDocumentSelection = TextRange(targetDocumentOffset.coerceIn(0, editableBody.length))
+            }
             selectedImageId = null
             if (selectedTool == "select") selectedTool = "pen"
             editorMode = resolvedMode
@@ -1536,7 +1610,7 @@ class SaltAppState(
         val pid = page.meta.pageId
         val source = client
         scope.launch {
-            flushPendingBodyImmediately()
+            if (!flushPendingDocumentEdits()) return@launch
             val refreshed = withContext(Dispatchers.IO) {
                 runCatching { source.getPageSnapshot(pid) }.getOrNull()
             } ?: page
@@ -1560,7 +1634,7 @@ class SaltAppState(
         val resolvedTitle = title?.trim()?.takeIf { it.isNotEmpty() }
             ?: "${strings.documentsSection} ${docCount + 1}"
         scope.launch {
-            flushPendingBodyImmediately()
+            if (!flushPendingDocumentEdits()) return@launch
             runCatching {
                 withContext(Dispatchers.IO) {
                     client.createPageDocument(pid, resolvedTitle, "# $resolvedTitle\n\n")
@@ -1585,7 +1659,7 @@ class SaltAppState(
         val clean = newTitle.trim()
         if (clean.isEmpty()) return
         scope.launch {
-            flushPendingBodyImmediately()
+            if (!flushPendingDocumentEdits()) return@launch
             runCatching {
                 withContext(Dispatchers.IO) {
                     client.renamePageDocument(pid, docId, clean)
@@ -1614,8 +1688,8 @@ class SaltAppState(
                 pendingBodyDirty = false
                 pendingBodyPageId = null
                 pendingBodyDocId = null
-            } else {
-                flushPendingBodyImmediately()
+            } else if (!flushPendingDocumentEdits()) {
+                return@launch
             }
             runCatching {
                 withContext(Dispatchers.IO) {
@@ -1645,7 +1719,7 @@ class SaltAppState(
         switchToNotesTab: Boolean = true,
     ) {
         scope.launch {
-            flushPendingBodyImmediately()
+            if (!flushPendingDocumentEdits()) return@launch
             val cleanedTags = customTags.map { it.trim().removePrefix("#") }.filter { it.isNotEmpty() }.distinct()
             val finalTags = if (cleanedTags.isNotEmpty()) {
                 cleanedTags
@@ -1769,20 +1843,16 @@ class SaltAppState(
         titleSaveJob?.cancel()
         titleSaveJob = scope.launch {
             delay(350L)
-            val persisted = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-                runCatching { source.updatePageMeta(pid, title = newTitle) }
-            }
-            if (pendingTitlePageId == pid && pendingTitleValue == newTitle) {
-                pendingTitlePageId = null
-                pendingTitleValue = null
-            }
+            val title = PendingTitle(pid, newTitle)
+            val (_, saved) = writeDocumentDrafts(source, null, title)
             if (source !== client) return@launch
-            persisted.onSuccess {
+            clearSavedDrafts(source, null, title, bodySaved = true, titleSaved = saved)
+            if (saved) {
                 refreshPageListOnly()
                 refreshMaterials()
                 scheduleAutoSync(isCapture = false)
-            }.onFailure { err ->
-                showToast("${strings.updateFailedPrefix}${err.message}")
+            } else {
+                showToast(strings.v08BetaStrings.documentSaveFailed)
             }
         }
     }
@@ -1832,18 +1902,16 @@ class SaltAppState(
         bodySaveJob?.cancel()
         bodySaveJob = scope.launch {
             delay(800L)
-            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-                runCatching { source.updatePageDocumentBody(pid, did, newMarkdown) }
-            }
-            if (pendingBodyPageId == pid && pendingBodyDocId == did && pendingBodyText == newMarkdown) {
-                pendingBodyDirty = false
-                pendingBodyPageId = null
-                pendingBodyDocId = null
-                pendingBodyText = null
-            }
+            val body = PendingBody(pid, did, newMarkdown)
+            val (saved, _) = writeDocumentDrafts(source, body, null)
             if (source !== client) return@launch
-            refreshPageListOnly()
-            scheduleAutoSync(isCapture = false)
+            clearSavedDrafts(source, body, null, bodySaved = saved, titleSaved = true)
+            if (saved) {
+                refreshPageListOnly()
+                scheduleAutoSync(isCapture = false)
+            } else {
+                showToast(strings.v08BetaStrings.documentSaveFailed)
+            }
         }
     }
 
@@ -1868,6 +1936,7 @@ class SaltAppState(
             allMaterials.addAll(items)
             updatePageMaterials()
             pdfWorkflowState.refreshPendingRuns()
+            refreshPendingRecallMaterials()
             activePage?.let { page ->
                 val materials = pageMaterials.map { it.material }
                 if (page.materials != materials) activePage = page.copy(materials = materials)
@@ -1921,7 +1990,7 @@ class SaltAppState(
             return
         }
         val material = item.material
-        mutateMaterial(strings.v05BetaStrings.materialConvertedToast, strings.updateFailedPrefix) {
+        mutateMaterial(strings.v05BetaStrings.materialConvertedToast, strings.updateFailedPrefix, invalidatesReaderFor = material.materialId) {
             // A relinked file can differ in size from the original. The import checks the current file.
             withStagedMaterial(path, material.fileExt) { localPath ->
                 convertMaterialToVaultAsset(material.pageId, material.materialId, localPath)
@@ -1929,12 +1998,18 @@ class SaltAppState(
         }
     }
 
-    fun rebindMaterialLocalLink(item: MaterialItemViewDto, onRebound: () -> Unit = {}) {
+    fun rebindMaterialLocalLink(item: MaterialItemViewDto, onRebound: () -> Unit = {}) =
+        pickReaderMaterialBinding(item, keepReader = false, onRebound)
+
+    private fun pickReaderMaterialBinding(item: MaterialItemViewDto, keepReader: Boolean, onRebound: () -> Unit) {
         if (item.material.storageMode != LOCAL_MATERIAL_STORAGE) return
         val source = client
         pickMaterialFile(strings, onPicked = { picked ->
             if (source === client) {
-                mutateMaterial(strings.v05BetaStrings.materialRelinkedToast, strings.updateFailedPrefix, sync = false, onSuccess = onRebound) {
+                mutateMaterial(
+                    strings.v05BetaStrings.materialRelinkedToast, strings.updateFailedPrefix, sync = false,
+                    onSuccess = onRebound, invalidatesReaderFor = item.material.materialId, keepReader = keepReader,
+                ) {
                     rebindLocalMaterialLink(item.material.materialId, picked.localUriOrPath)
                 }
             }
@@ -1948,9 +2023,16 @@ class SaltAppState(
         }
     }
 
-    fun deleteMaterial(item: MaterialItemViewDto) {
+    internal suspend fun materialLinkedCounts(item: MaterialItemViewDto): MaterialLinkedCounts {
+        val source = client
+        val result = withContext(Dispatchers.IO) { source.getMaterialLinkedCounts(item.material.materialId) }
+        check(source === client && !switchingVault)
+        return result
+    }
+
+    internal fun deleteMaterial(item: MaterialItemViewDto) {
         val material = item.material
-        mutateMaterial(strings.v05BetaStrings.materialDeletedToast, strings.deleteFailedPrefix) {
+        mutateMaterial(strings.v05BetaStrings.materialDeletedToast, strings.deleteFailedPrefix, invalidatesReaderFor = material.materialId) {
             deletePageMaterial(material.pageId, material.materialId)
         }
     }
@@ -1978,38 +2060,184 @@ class SaltAppState(
         failureMessage: String,
         sync: Boolean = true,
         onSuccess: () -> Unit = {},
+        invalidatesReaderFor: String? = null,
+        keepReader: Boolean = false,
         action: SaltNoteClient.() -> Unit,
     ) {
         val source = client
-        scope.launch {
-            try {
-                withContext(Dispatchers.IO) { source.action() }
-                if (source !== client) return@launch
-                if (sync) {
-                    refreshPageListOnly()
-                    scheduleAutoSync(isCapture = false)
+        val run = {
+            scope.launch {
+                try {
+                    val reader = materialStudyState.reader
+                    if (!keepReader && invalidatesReaderFor != null && reader?.material?.material?.materialId == invalidatesReaderFor &&
+                        (reader.rendererReady || reader.loading)
+                    ) {
+                        sourceOpenRequest++
+                        materialStudyState.close()
+                    }
+                    if (invalidatesReaderFor != null) materialStudyState.pendingClose()?.join()
+                    if (source !== client || switchingVault) return@launch
+                    withContext(Dispatchers.IO) { source.action() }
+                    if (source !== client) return@launch
+                    if (sync) {
+                        refreshPageListOnly()
+                        scheduleAutoSync(isCapture = false)
+                    }
+                    loadMaterials()
+                    if (source === client && !switchingVault) {
+                        onSuccess()
+                        showToast(successMessage)
+                    }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    if (source !== client) return@launch
+                    val message = error.message.orEmpty()
+                    val labels = strings.v05BetaStrings
+                    showToast(when {
+                        error is MaterialFileTooLargeException || message.contains("100 MiB limit") -> labels.materialFileTooLargeError
+                        error is MaterialSourceUnavailableException -> labels.materialFileMissingHint
+                        else -> failureMessage + message
+                    })
                 }
-                loadMaterials()
-                if (source === client && !switchingVault) {
-                    onSuccess()
-                    showToast(successMessage)
+            }
+            Unit
+        }
+        val reader = materialStudyState.reader
+        if (invalidatesReaderFor != null && reader?.material?.material?.materialId == invalidatesReaderFor) {
+            reader.edits.beforeNavigation(run)
+        } else run()
+    }
+
+    fun openMaterial(item: MaterialItemViewDto) {
+        if (item.material.kind == "pdf") openPdfReader(PdfReaderRequest(item))
+        else openMaterialWithOtherApp(item)
+    }
+
+    private fun openPdfReader(
+        request: PdfReaderRequest,
+        targetCardId: String? = null,
+        targetPageId: String? = activePage?.meta?.pageId,
+        targetDocId: String? = activeDocId.takeIf { targetCardId == null && targetPageId != null },
+    ) {
+        if (switchingVault) return
+        val source = client
+        afterReaderWrites {
+            val sequence = ++sourceOpenRequest
+            val previous = materialStudyState.reader
+            previous?.edits?.holdForClose()
+            scope.launch {
+                if (!flushPendingDocumentEdits() || source !== client || sequence != sourceOpenRequest || switchingVault) {
+                    previous?.edits?.resumeAfterCloseFailure()
+                    return@launch
                 }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                if (source !== client) return@launch
-                val message = error.message.orEmpty()
-                val labels = strings.v05BetaStrings
-                showToast(when {
-                    error is MaterialFileTooLargeException || message.contains("100 MiB limit") -> labels.materialFileTooLargeError
-                    error is MaterialSourceUnavailableException -> labels.materialFileMissingHint
-                    else -> failureMessage + message
-                })
+                pdfWorkflowState.sourcePreview.close()
+                materialStudyState.open(request, targetPageId, targetDocId, targetCardId)
             }
         }
     }
 
-    fun openMaterial(item: MaterialItemViewDto) {
+    internal fun afterReaderWrites(action: () -> Unit) {
+        val reader = materialStudyState.reader
+        if (reader == null) action() else reader.edits.beforeNavigation(action)
+    }
+
+    internal fun closePdfReader() = afterReaderWrites(::finishClosingPdfReader)
+
+    private fun finishClosingPdfReader() {
+        val target = materialStudyState.returnTarget
+        val sequence = ++sourceOpenRequest
+        materialStudyState.close()
+        val pageId = target?.targetPageId ?: return
+        val source = client
+        scope.launch {
+            val page = withContext(Dispatchers.IO) { runCatching { source.getPageSnapshot(pageId) }.getOrNull() }
+            if (source !== client || sequence != sourceOpenRequest || switchingVault) return@launch
+            val missingPage = page == null && withContext(Dispatchers.IO) {
+                runCatching { source.listPages().none { it.meta.pageId == pageId } }.getOrDefault(false)
+            }
+            if (source !== client || sequence != sourceOpenRequest || switchingVault) return@launch
+            val missingDoc = target.targetDocId != null && page?.documents?.none { it.docId == target.targetDocId && !it.deleted } == true
+            val missingCard = target.targetCardId != null && page?.cards?.none { it.cardId == target.targetCardId && !it.archived } == true
+            if (missingPage || missingDoc || missingCard) {
+                if (missingPage && activePage?.meta?.pageId == pageId && !pendingBodyDirty && titleDraft() == null) {
+                    activePage = null
+                    activeDocumentSelection = TextRange.Zero
+                    editableBody = ""
+                    pageMaterials.clear()
+                    canvasStrokes.clear()
+                } else if (missingDoc && activePage?.meta?.pageId == pageId) {
+                    reloadCurrentPageInPlace(pageId)
+                }
+                if (missingCard || missingPage) refreshCardsOnly()
+                if (source === client && sequence == sourceOpenRequest && !switchingVault) {
+                    showToast(strings.v08BetaStrings.returnTargetUnavailable)
+                }
+            }
+        }
+    }
+
+    internal fun expandMaterialSource() {
+        val preview = pdfWorkflowState.sourcePreview
+        val request = preview.readerRequest ?: return
+        openPdfReader(request, preview.targetCardId, preview.targetCardPageId ?: activePage?.meta?.pageId)
+    }
+
+    internal fun retryPdfReader(viewNewVersion: Boolean = false) {
+        val reader = materialStudyState.reader ?: return
+        val request = if (viewNewVersion) {
+            PdfReaderRequest(reader.material)
+        } else {
+            reader.request
+        }
+        val origin = materialStudyState.returnTarget
+        openPdfReader(request, origin?.targetCardId, origin?.targetPageId, origin?.targetDocId)
+    }
+
+    internal fun rebindReaderMaterial() {
+        val reader = materialStudyState.reader ?: return
+        val sequence = sourceOpenRequest
+        pickReaderMaterialBinding(reader.material, keepReader = true) {
+            if (sequence == sourceOpenRequest && materialStudyState.reader === reader) {
+                val rebound = allMaterials.firstOrNull { it.material.materialId == reader.material.material.materialId }
+                    ?: return@pickReaderMaterialBinding
+                val origin = materialStudyState.returnTarget
+                val draft = reader.edits.draft
+                openPdfReader(reader.request.copy(
+                    material = rebound, expectedHash = reader.sourceHash ?: reader.request.expectedHash,
+                    initialPageIndex = draft?.pageIndex ?: reader.pageIndex,
+                    resolvedSource = null, draft = draft,
+                ), origin?.targetCardId, origin?.targetPageId, origin?.targetDocId)
+            }
+        }
+    }
+
+    private fun onPdfStudyWrite(result: StudyCommitResult?) {
+        scheduleAutoSync(isCapture = false)
+        materialStudyState.invalidateBacklinks()
+        if (result == null) return
+        val source = client
+        val pageId = result.receipt.pageId
+        val revision = ++studySnapshotRequest
+        refreshPageListOnly()
+        if (result.receipt.cardIds.isNotEmpty()) refreshCardsOnly()
+        scope.launch {
+            val updated = withContext(Dispatchers.IO) { runCatching { source.getPageSnapshot(pageId) }.getOrNull() }
+            if (source === client && revision == studySnapshotRequest && activePage?.meta?.pageId == pageId && updated != null) {
+                activePage = updated
+            }
+        }
+    }
+
+    internal fun generateFromPdfReader(range: String) {
+        val reader = materialStudyState.reader?.takeIf { it.canPosition } ?: return
+        reader.edits.beforeNavigation {
+            pdfWorkflowState.open(reader.material, initialPageRange = range, readerSourceHash = reader.sourceHash)
+        }
+    }
+
+    fun openMaterialWithOtherApp(item: MaterialItemViewDto) {
+        if (switchingVault) return
         val source = client
         val labels = strings
         scope.launch {
@@ -2028,12 +2256,13 @@ class SaltAppState(
             openMaterial(item)
         } else {
             val source = client
+            val sequence = ++sourceOpenRequest
             scope.launch {
                 val refreshed = withContext(Dispatchers.IO) {
                     runCatching { source.listAllMaterials() }.getOrNull()
                         ?.firstOrNull { it.material.materialId == materialId }
                 }
-                if (source !== client) return@launch
+                if (source !== client || sequence != sourceOpenRequest || switchingVault) return@launch
                 if (refreshed != null) openMaterial(refreshed)
                 else showToast(strings.v05BetaStrings.materialFileMissingHint)
             }
@@ -2062,13 +2291,185 @@ class SaltAppState(
         pdfWorkflowState.sourcePreview.close()
     }
 
+    fun openMaterialBacklinks(item: MaterialItemViewDto) {
+        if (switchingVault) return
+        materialStudyState.openStandaloneBacklinks(item)
+    }
+
+    fun closeMaterialBacklinks() {
+        materialStudyState.closeStandaloneBacklinks()
+    }
+
+    fun openBacklinkNote(item: MaterialBacklinkItem, occurrence: BacklinkOccurrence? = null) {
+        if (switchingVault) return
+        val source = client
+        afterReaderWrites {
+            val seq = ++sourceOpenRequest
+            val fromReader = materialStudyState.reader != null
+            val targetMaterialId = materialStudyState.reader?.material?.material?.materialId
+                ?: materialStudyState.standaloneBacklinks?.material?.material?.materialId
+            scope.launch {
+                if (!flushPendingDocumentEdits() || source !== client || seq != sourceOpenRequest || switchingVault) {
+                    return@launch
+                }
+                if (fromReader) {
+                    materialStudyState.parkReaderForNoteJump(item.fromPageId, item.fromDocId)
+                } else {
+                    materialStudyState.closeStandaloneBacklinks()
+                }
+                activeCardDetail = null
+                pendingCardSourcePicker = null
+                val snap = withContext(Dispatchers.IO) {
+                    runCatching { source.flushDeltas() }
+                    runCatching { source.getPageSnapshot(item.fromPageId) }.getOrNull()
+                }
+                if (source !== client || seq != sourceOpenRequest || switchingVault) return@launch
+                if (snap == null) {
+                    showToast(strings.v08BetaStrings.returnTargetUnavailable)
+                    return@launch
+                }
+                val doc = item.fromDocId?.let { id -> snap.documents.firstOrNull { it.docId == id && !it.deleted } }
+                    ?: snap.documents.firstOrNull { !it.deleted }
+                if (item.fromDocId != null && doc == null) {
+                    showToast(strings.v08BetaStrings.returnTargetUnavailable)
+                    return@launch
+                }
+                val targetDocId = doc?.docId ?: "main"
+                val docBody = doc?.bodyMarkdown ?: snap.bodyMarkdown
+                val utf16Pos = resolveBacklinkOffsetInDoc(
+                    docBody = docBody,
+                    materialId = targetMaterialId,
+                    occurrence = occurrence,
+                )
+                openPage(
+                    pageId = item.fromPageId,
+                    initialMode = EditorViewMode.Document,
+                    targetDocId = targetDocId,
+                    switchToNotesTab = true,
+                    targetDocumentOffset = utf16Pos.coerceIn(0, docBody.length),
+                )
+            }
+        }
+    }
+
+    private fun resolveBacklinkOffsetInDoc(
+        docBody: String,
+        materialId: String?,
+        occurrence: BacklinkOccurrence?,
+    ): Int {
+        if (docBody.isEmpty()) return 0
+        if (materialId != null) {
+            val liveLinks = extractMaterialLinksFromMarkdown(docBody)
+                .filter { link ->
+                    link.materialId == materialId &&
+                        (occurrence?.refId == null || link.refId == occurrence.refId)
+                }
+            val occIdx = occurrence?.occurrence?.coerceAtLeast(0)
+            val chosen = if (occIdx != null && occIdx < liveLinks.size) {
+                liveLinks[occIdx]
+            } else {
+                liveLinks.firstOrNull()
+            }
+            if (chosen != null) {
+                val mapped = docBody.scalarToUtf16(chosen.charOffset)
+                if (mapped >= 0) return mapped
+            }
+        }
+        val fallbackScalar = occurrence?.charOffset ?: return 0
+        return docBody.scalarToUtf16(fallbackScalar).coerceAtLeast(0)
+    }
+
+    fun returnToParkedPdfReader() {
+        val target = materialStudyState.pendingReaderReturn ?: return
+        if (switchingVault) return
+        val source = client
+        val seq = ++sourceOpenRequest
+        scope.launch {
+            if (!flushPendingDocumentEdits() || source !== client || seq != sourceOpenRequest || switchingVault) {
+                return@launch
+            }
+            val found = allMaterials.firstOrNull { it.material.materialId == target.materialId }
+                ?: withContext(Dispatchers.IO) {
+                    runCatching { source.listAllMaterials() }.getOrNull()
+                        ?.firstOrNull { it.material.materialId == target.materialId }
+                }
+            if (source !== client || seq != sourceOpenRequest || switchingVault) return@launch
+            if (found == null) {
+                materialStudyState.clearPendingReaderReturn()
+                showToast(strings.v08BetaStrings.returnTargetUnavailable)
+                return@launch
+            }
+            materialStudyState.clearPendingReaderReturn()
+            openPdfReader(
+                request = PdfReaderRequest(
+                    material = found,
+                    expectedHash = target.sourceHash,
+                    initialPageIndex = target.pageIndex,
+                    initialViewport = ReaderViewportPrefsDto(
+                        pageIndex = target.pageIndex,
+                        zoom = target.zoom,
+                        centerX = target.centerX,
+                        centerY = target.centerY,
+                    ),
+                    initialPanel = target.panel,
+                ),
+                targetPageId = target.targetPageId,
+                targetDocId = target.targetDocId,
+                targetCardId = target.targetCardId,
+            )
+        }
+    }
+
+    fun openBacklinkFlashcard(item: MaterialBacklinkItem) {
+        if (switchingVault) return
+        val source = client
+        val seq = ++sourceOpenRequest
+        val reader = materialStudyState.reader
+        val availableAnchors = reader?.edits?.annotations?.map { ann ->
+            val desc = ann.noteText.ifBlank { ann.excerpt }.ifBlank { "p.${ann.pageIndex + 1}" }
+            ann.refId to "p.${ann.pageIndex + 1} · $desc"
+        }?.distinctBy { it.first }.orEmpty()
+        scope.launch {
+            val snap = withContext(Dispatchers.IO) {
+                runCatching { source.getPageSnapshot(item.fromPageId) }.getOrNull()
+            }
+            if (source !== client || seq != sourceOpenRequest || switchingVault) return@launch
+            val card = snap?.cards?.firstOrNull { it.cardId == item.objectId && !it.archived }
+            if (card == null) {
+                showToast(strings.v08BetaStrings.returnTargetUnavailable)
+                return@launch
+            }
+            activeCardDetail = CardDetailRequest(
+                pageId = item.fromPageId,
+                cardId = card.cardId,
+                front = card.front,
+                back = card.back,
+                isDue = item.isDue == true,
+                isLeech = item.isLeech == true,
+                availableAnchorRefIds = availableAnchors,
+            )
+        }
+    }
+
     fun openCardMaterialSource(card: ReviewCardViewDto) {
         if (switchingVault) return
-        val materialId = card.materialId ?: return
-        val refId = card.materialSourceRefId ?: return
-        sourceOpenRequest++
-        recordCardVisit(card.cardId, card.pageId)
-        pdfWorkflowState.sourcePreview.openReference(client, materialId, refId, fallbackPage = card.materialPageIndex)
+        val source = client
+        val request = ++sourceOpenRequest
+        scope.launch {
+            val allSources = withContext(Dispatchers.IO) {
+                runCatching { source.getCardMaterialSources(card.pageId, card.cardId) }.getOrDefault(emptyList())
+            }
+            if (request != sourceOpenRequest || source !== client || switchingVault) return@launch
+            openResolvedCardSources(
+                source = source,
+                pageId = card.pageId,
+                cardId = card.cardId,
+                sources = allSources,
+                fallbackMaterialId = card.materialId,
+                fallbackRefId = card.materialSourceRefId,
+                fallbackPageIndex = card.materialPageIndex,
+            )
+        }
     }
 
     suspend fun findCardMaterialSource(card: FsrsCardStateDto): CardMaterialSourceSummary? {
@@ -2085,14 +2486,123 @@ class SaltAppState(
         val request = ++sourceOpenRequest
         val source = client
         scope.launch {
-            val found = findCardMaterialSource(card)
-            if (request != sourceOpenRequest || source !== client) return@launch
-            if (found == null) {
-                showToast(strings.v07BetaStrings.sourceNotFound)
-            } else {
-                recordCardVisit(card.cardId, card.pageId)
-                pdfWorkflowState.sourcePreview.openReference(source, found.materialId, found.refId, fallback = found)
+            val allSources = withContext(Dispatchers.IO) {
+                runCatching { source.getCardMaterialSources(card.pageId, card.cardId) }.getOrDefault(emptyList())
             }
+            if (request != sourceOpenRequest || source !== client || switchingVault) return@launch
+            openResolvedCardSources(
+                source = source,
+                pageId = card.pageId,
+                cardId = card.cardId,
+                sources = allSources,
+            )
+        }
+    }
+
+    private fun openResolvedCardSources(
+        source: SaltNoteClient,
+        pageId: String,
+        cardId: String,
+        sources: List<CardMaterialSourceSummary>,
+        fallbackMaterialId: String? = null,
+        fallbackRefId: String? = null,
+        fallbackPageIndex: Int? = null,
+    ) {
+        if (sources.isEmpty()) {
+            if (fallbackMaterialId != null && fallbackRefId != null) {
+                recordCardVisit(cardId, pageId)
+                pdfWorkflowState.sourcePreview.openReference(
+                    source,
+                    fallbackMaterialId,
+                    fallbackRefId,
+                    fallbackPage = fallbackPageIndex,
+                    cardId = cardId,
+                    cardPageId = pageId,
+                )
+            } else {
+                showToast(strings.v07BetaStrings.sourceNotFound)
+            }
+            return
+        }
+        val inScope = computeInScopeSourceRefIds(sources, fallbackMaterialId, fallbackRefId)
+        val sorted = if (inScope.isEmpty()) sources else {
+            sources.sortedByDescending { it.refId in inScope }
+        }
+        if (sorted.size == 1) {
+            val single = sorted.first()
+            recordCardVisit(cardId, pageId)
+            pdfWorkflowState.sourcePreview.openReference(
+                source,
+                single.materialId,
+                single.refId,
+                fallback = single,
+                cardId = cardId,
+                cardPageId = pageId,
+            )
+        } else {
+            pendingCardSourcePicker = CardSourcePickerRequest(
+                pageId = pageId,
+                cardId = cardId,
+                sources = sorted,
+                inScopeRefIds = inScope,
+            )
+        }
+    }
+
+    private fun computeInScopeSourceRefIds(
+        sources: List<CardMaterialSourceSummary>,
+        preferredMaterialId: String?,
+        preferredRefId: String?,
+    ): Set<String> {
+        val reviewScope = activeMaterialReviewScope
+        if (reviewScope != null && selectedTab == NavTab.Review) {
+            val scopeMatches = sources.filter { src ->
+                src.materialId == reviewScope.materialId &&
+                    (src.sourceHash.isBlank() || src.sourceHash == reviewScope.sourceHash) &&
+                    (reviewScope.pageRanges.isEmpty() || reviewScope.pageRanges.any { src.pageIndex in it.startPage..it.endPage })
+            }.map { it.refId }.toSet()
+            if (scopeMatches.isNotEmpty()) return scopeMatches
+        }
+        val reader = materialStudyState.reader
+        if (reader != null) {
+            val readerMatches = sources.filter {
+                it.materialId == reader.material.material.materialId &&
+                    (reader.sourceHash == null || it.sourceHash.isBlank() || it.sourceHash == reader.sourceHash) &&
+                    it.pageIndex == reader.pageIndex
+            }.map { it.refId }.toSet()
+            if (readerMatches.isNotEmpty()) return readerMatches
+        }
+        val matches = sources.filter {
+            (preferredRefId != null && it.refId == preferredRefId) ||
+                (preferredMaterialId != null && it.materialId == preferredMaterialId)
+        }.map { it.refId }.toSet()
+        return matches
+    }
+
+    fun openSelectedCardSource(pageId: String, cardId: String, item: CardMaterialSourceSummary) {
+        if (switchingVault) return
+        pendingCardSourcePicker = null
+        activeCardDetail = null
+        sourceOpenRequest++
+        recordCardVisit(cardId, pageId)
+        pdfWorkflowState.sourcePreview.openReference(
+            client,
+            item.materialId,
+            item.refId,
+            fallback = item,
+            cardId = cardId,
+            cardPageId = pageId,
+        )
+    }
+
+    fun startFocusedReviewFromCardDetail(pageId: String, cardId: String) {
+        activeCardDetail = null
+        afterReaderWrites {
+            materialStudyState.close()
+            materialStudyState.closeStandaloneBacklinks()
+            val pageTitle = pages.firstOrNull { it.meta.pageId == pageId }?.meta?.title ?: ""
+            selectedTab = NavTab.Review
+            startFocusedMicroReview(focusPageId = pageId, focusTag = null, label = pageTitle.ifBlank { strings.navReview })
         }
     }
 
@@ -2146,6 +2656,7 @@ class SaltAppState(
                 allCards.addAll(it)
             }
             refreshLearningInsights()
+            materialStudyState.invalidateBacklinks()
         }
     }
 
@@ -2185,7 +2696,7 @@ class SaltAppState(
         val source = client
         searchJob = scope.launch {
             // Ensure latest typed edits are indexed before searching
-            flushPendingBodyImmediately()
+            flushPendingDocumentEdits()
             val hits = withContext(Dispatchers.IO) {
                 runCatching { source.searchNotes(query, 30) }.getOrDefault(emptyList())
             }
@@ -2541,7 +3052,7 @@ class SaltAppState(
         activeCrystal = bubble.copy(isStreaming = true, errorCode = null, errorMessage = null)
         val listener = buildHaloStreamListener(pageId, bubble.presetId, requestId, source, previous)
         scope.launch {
-            if (flushBody) flushPendingBodyImmediately()
+            if (flushBody) flushPendingDocumentEdits()
             if (requestId != haloRequestId) return@launch
             runCatching {
                 withContext(Dispatchers.IO) { request(source, language, listener) }
@@ -2752,7 +3263,7 @@ class SaltAppState(
         val halo = cur.persistedHalo ?: return
         val targetDocId = halo.docId ?: activeDocId
         scope.launch {
-            flushPendingBodyImmediately()
+            if (!flushPendingDocumentEdits()) return@launch
             val updatedBody = withContext(Dispatchers.IO) {
                 runCatching { client.fuseHaloIntoDocument(halo.pageId, halo.haloId, targetDocId) }.getOrNull()
             }
@@ -3277,7 +3788,7 @@ class SaltAppState(
         isSyncingWebDav = true
         scope.launch {
             try {
-                flushPendingBodyImmediately()
+                flushPendingDocumentEdits()
                 val res = syncMutex.withLock {
                     if (source !== client) return@withLock null
                     runCatching {
@@ -3435,7 +3946,7 @@ class SaltAppState(
         isSyncingLan = true
         scope.launch {
             try {
-                flushPendingBodyImmediately()
+                flushPendingDocumentEdits()
                 val res = syncMutex.withLock {
                     if (source !== client) return@withLock null
                     runCatching {
@@ -3503,7 +4014,7 @@ class SaltAppState(
         isSyncingLan = true
         scope.launch {
             try {
-                flushPendingBodyImmediately()
+                flushPendingDocumentEdits()
                 val res = syncMutex.withLock {
                     if (source !== client) return@withLock null
                     runCatching {
@@ -3545,7 +4056,7 @@ class SaltAppState(
 
     fun exportMarkdownBackup(targetDir: String) {
         scope.launch {
-            flushPendingBodyImmediately()
+            flushPendingDocumentEdits()
             runCatching {
                 withContext(Dispatchers.IO) { client.exportMarkdownBackup(targetDir) }
             }.onSuccess { count ->
@@ -3590,6 +4101,7 @@ class SaltAppState(
             allCards.clear()
             allCards.addAll(all)
             refreshLearningInsights()
+            materialStudyState.invalidateBacklinks()
         }
     }
 
@@ -3799,7 +4311,7 @@ class SaltAppState(
         }
         val pid = page.meta.pageId
         scope.launch {
-            flushPendingBodyImmediately()
+            if (!flushPendingDocumentEdits()) return@launch
             var usedThumbFallback = false
             runCatching {
                 if (editorMode == EditorViewMode.Canvas &&
@@ -3903,7 +4415,7 @@ class SaltAppState(
             return
         }
         scope.launch {
-            flushPendingBodyImmediately()
+            if (!flushPendingDocumentEdits()) return@launch
             var usedThumbFallback = false
             runCatching {
                 val snap = withContext(Dispatchers.IO) { client.getPageSnapshot(targetPid) }
@@ -3994,11 +4506,379 @@ class SaltAppState(
         }
     }.trimEnd()
 
+    fun openAtlasFromReader() {
+        val reader = materialStudyState.reader ?: return
+        val hash = reader.sourceHash ?: return
+        val material = reader.material
+        val totalPages = reader.pageCount.takeIf { it > 0 }
+        val ranges = reader.prefs.namedRanges
+        val currentPage = reader.pageIndex
+        val viewport = reader.viewport
+        val openPanel = reader.panel
+        val origin = materialStudyState.returnTarget
+        afterReaderWrites {
+            val returnTarget = StudyReturnTarget(
+                materialId = material.material.materialId,
+                sourceHash = hash,
+                pageIndex = currentPage,
+                zoom = viewport.zoom,
+                centerX = viewport.centerX,
+                centerY = viewport.centerY,
+                panel = openPanel,
+                targetPageId = origin?.targetPageId,
+                targetDocId = origin?.targetDocId,
+                targetCardId = origin?.targetCardId,
+                requestSeq = ++sourceOpenRequest,
+            )
+            materialStudyState.openAtlas(
+                material = material,
+                sourceHash = hash,
+                totalPages = totalPages,
+                namedRanges = ranges,
+                initialSelectedPage = currentPage,
+                returnToReader = returnTarget,
+                onPersistNamedRange = { name, start, end ->
+                    // Persist named range in reader prefs by opening temporary update if needed
+                    scope.launch(Dispatchers.IO) {
+                        runCatching {
+                            val sess = client.openPdfReader(material.material.materialId, expectedHash = hash)
+                            try {
+                                val prefs = client.getReaderPrefs(sess.sessionId)
+                                val updated = prefs.copy(
+                                    namedRanges = prefs.namedRanges.filterNot { it.name == name } +
+                                        com.saltnote.bridge.NamedPageRangeDto(name, listOf(PageRangeDto(start, end))),
+                                )
+                                client.saveReaderPrefs(sess.sessionId, updated)
+                            } finally {
+                                client.closePdfReader(sess.sessionId)
+                            }
+                        }
+                    }
+                },
+                onRemoveNamedRange = { name ->
+                    scope.launch(Dispatchers.IO) {
+                        runCatching {
+                            val sess = client.openPdfReader(material.material.materialId, expectedHash = hash)
+                            try {
+                                val prefs = client.getReaderPrefs(sess.sessionId)
+                                client.saveReaderPrefs(
+                                    sess.sessionId,
+                                    prefs.copy(namedRanges = prefs.namedRanges.filterNot { it.name == name }),
+                                )
+                            } finally {
+                                client.closePdfReader(sess.sessionId)
+                            }
+                        }
+                    }
+                },
+            )
+        }
+    }
+
+    fun closeAtlas() {
+        val atlasWorkspace = materialStudyState.workspace as? MaterialStudyWorkspace.Atlas ?: return
+        val returnTarget = atlasWorkspace.returnToReader
+        materialStudyState.close(clearReaderReturn = false)
+        if (returnTarget != null) {
+            val item = allMaterials.firstOrNull { it.material.materialId == returnTarget.materialId }
+                ?: atlasWorkspace.state.material
+            openPdfReader(
+                request = PdfReaderRequest(
+                    material = item,
+                    expectedHash = returnTarget.sourceHash,
+                    initialPageIndex = returnTarget.pageIndex,
+                    initialViewport = ReaderViewportPrefsDto(
+                        pageIndex = returnTarget.pageIndex,
+                        zoom = returnTarget.zoom,
+                        centerX = returnTarget.centerX,
+                        centerY = returnTarget.centerY,
+                    ),
+                    initialPanel = returnTarget.panel,
+                ),
+                targetPageId = returnTarget.targetPageId,
+                targetDocId = returnTarget.targetDocId,
+                targetCardId = returnTarget.targetCardId,
+            )
+        }
+    }
+
+    fun openAtlasPageInReader(pageIndex: Int) {
+        val atlas = materialStudyState.atlas ?: return
+        val returnTarget = (materialStudyState.workspace as? MaterialStudyWorkspace.Atlas)?.returnToReader
+        val material = atlas.material
+        val hash = atlas.sourceHash
+        materialStudyState.close(clearReaderReturn = false)
+        openPdfReader(
+            request = PdfReaderRequest(
+                material = material,
+                expectedHash = hash,
+                initialPageIndex = pageIndex,
+            ),
+            targetPageId = returnTarget?.targetPageId,
+            targetDocId = returnTarget?.targetDocId,
+            targetCardId = returnTarget?.targetCardId,
+        )
+    }
+
+    fun openAtlasCardDetail(card: AtlasPageCardItemDto) {
+        if (switchingVault) return
+        val source = client
+        val seq = ++sourceOpenRequest
+        scope.launch {
+            val snap = withContext(Dispatchers.IO) {
+                runCatching { source.getPageSnapshot(card.pageId) }.getOrNull()
+            }
+            if (source !== client || seq != sourceOpenRequest || switchingVault) return@launch
+            val fullCard = snap?.cards?.firstOrNull { it.cardId == card.cardId && !it.archived }
+            activeCardDetail = CardDetailRequest(
+                pageId = card.pageId,
+                cardId = card.cardId,
+                front = fullCard?.front ?: card.front,
+                back = fullCard?.back.orEmpty(),
+                isDue = card.isDue,
+                isLeech = card.isLeech,
+            )
+        }
+    }
+
+    fun startMaterialScopedReview(
+        material: MaterialItemViewDto,
+        sourceHash: String,
+        pageRanges: List<PageRangeDto>,
+        label: String,
+    ) {
+        if (switchingVault) return
+        // Section 6.3: do not auto-start a new review session if user is already reviewing and viewing source.
+        if (microSessionPlan != null && !isMicroSessionFinished && selectedTab == NavTab.Review) {
+            return
+        }
+        afterReaderWrites {
+            val budget = microSessionBudgetSecs
+            val energy = microSessionEnergyLevel
+            val rescue = microSessionRescueMode
+            val req = MaterialReviewSessionRequestDto(
+                materialId = material.material.materialId,
+                sourceHash = sourceHash,
+                pageRanges = pageRanges,
+                budgetSeconds = budget,
+                energyLevel = energy,
+                rescueMode = rescue,
+            )
+            materialStudyState.close(clearReaderReturn = false)
+            activeMaterialReviewScope = req
+            buildReviewSession(label) { source ->
+                source.buildMaterialReviewSession(req)
+            }
+            selectedTab = NavTab.Review
+        }
+    }
+
+    fun startCurrentReaderPageReview() {
+        val reader = materialStudyState.reader ?: return
+        val hash = reader.sourceHash ?: return
+        if (!reader.canPosition) return
+        val label = "${reader.material.material.displayTitle()} · ${
+            strings.v08BetaStrings.pageLabel.replace("{page}", (reader.pageIndex + 1).toString())
+        }"
+        startMaterialScopedReview(
+            material = reader.material,
+            sourceHash = hash,
+            pageRanges = listOf(PageRangeDto(reader.pageIndex, reader.pageIndex)),
+            label = label,
+        )
+    }
+
+    fun refreshPendingRecallMaterials() {
+        val source = client
+        val pdfIds = allMaterials.filter { it.material.kind == "pdf" }.map { it.material.materialId }
+        if (pdfIds.isEmpty()) {
+            pendingRecallMaterials = emptySet()
+            return
+        }
+        scope.launch {
+            val found = withContext(Dispatchers.IO) {
+                pdfIds.filter { id ->
+                    runCatching {
+                        source.listRecalls(
+                            ListRecallsRequestDto(
+                                materialId = id,
+                                includeDrafts = true,
+                                includeSaved = false,
+                                limit = 1,
+                            ),
+                        ).items.any { !it.isSavedInVault && it.phase != RecallPhaseDto.Saved }
+                    }.getOrDefault(false)
+                }.toSet()
+            }
+            if (source === client) {
+                pendingRecallMaterials = found
+            }
+        }
+    }
+
+    fun openRecallFromReader(initialAttemptId: String? = null) {
+        val reader = materialStudyState.reader ?: return
+        val material = reader.material
+        val hash = reader.sourceHash
+        val totalPages = reader.pageCount.takeIf { it > 0 }
+        val currentPage = reader.pageIndex
+        val viewport = reader.viewport
+        val openPanel = reader.panel
+        val origin = materialStudyState.returnTarget
+        afterReaderWrites {
+            val returnTarget = StudyReturnTarget(
+                materialId = material.material.materialId,
+                sourceHash = hash,
+                pageIndex = currentPage,
+                zoom = viewport.zoom,
+                centerX = viewport.centerX,
+                centerY = viewport.centerY,
+                panel = openPanel,
+                targetPageId = origin?.targetPageId,
+                targetDocId = origin?.targetDocId,
+                targetCardId = origin?.targetCardId,
+                requestSeq = ++sourceOpenRequest,
+            )
+            launchRecallWorkspace(
+                material = material,
+                sourceHash = hash,
+                ranges = listOf(PageRangeDto(currentPage, currentPage)),
+                totalPages = totalPages,
+                initialAttemptId = initialAttemptId,
+                returnToReader = returnTarget,
+            )
+        }
+    }
+
+    fun openRecallFromAtlas(ranges: List<PageRangeDto>) {
+        val atlasWorkspace = materialStudyState.workspace as? MaterialStudyWorkspace.Atlas ?: return
+        val atlas = atlasWorkspace.state
+        val effectiveRanges = ranges.ifEmpty { listOf(PageRangeDto(0, 0)) }
+        launchRecallWorkspace(
+            material = atlas.material,
+            sourceHash = atlas.sourceHash,
+            ranges = effectiveRanges,
+            totalPages = atlas.totalPages,
+            initialAttemptId = null,
+            returnToReader = atlasWorkspace.returnToReader,
+        )
+    }
+
+    fun openRecallFromMaterial(material: MaterialItemViewDto, resumeDraft: Boolean = false) {
+        if (switchingVault) return
+        val source = client
+        if (!resumeDraft) {
+            launchRecallWorkspace(
+                material = material,
+                sourceHash = material.material.assetHash,
+                ranges = listOf(PageRangeDto(0, 0)),
+                totalPages = null,
+                initialAttemptId = null,
+                returnToReader = null,
+            )
+            return
+        }
+        scope.launch {
+            val draftId = withContext(Dispatchers.IO) {
+                runCatching {
+                    source.listRecalls(
+                        ListRecallsRequestDto(
+                            materialId = material.material.materialId,
+                            includeDrafts = true,
+                            includeSaved = false,
+                            limit = 1,
+                        ),
+                    ).items.firstOrNull()?.attemptId
+                }.getOrNull()
+            }
+            if (source !== client || switchingVault) return@launch
+            launchRecallWorkspace(
+                material = material,
+                sourceHash = material.material.assetHash,
+                ranges = listOf(PageRangeDto(0, 0)),
+                totalPages = null,
+                initialAttemptId = draftId,
+                returnToReader = null,
+            )
+        }
+    }
+
+    fun openBacklinkRecall(item: MaterialBacklinkItem) {
+        val reader = materialStudyState.reader
+        if (reader != null) {
+            openRecallFromReader(initialAttemptId = item.objectId)
+            return
+        }
+        val standalone = materialStudyState.standaloneBacklinks?.material
+        val material = standalone ?: allMaterials.firstOrNull { it.material.pageId == item.fromPageId && it.material.kind == "pdf" }
+            ?: return
+        launchRecallWorkspace(
+            material = material,
+            sourceHash = item.occurrences.firstOrNull()?.sourceHash ?: material.material.assetHash,
+            ranges = item.occurrences.firstOrNull()?.pageIndex?.let { listOf(PageRangeDto(it, it)) } ?: listOf(PageRangeDto(0, 0)),
+            totalPages = null,
+            initialAttemptId = item.objectId,
+            returnToReader = null,
+        )
+    }
+
+    private fun launchRecallWorkspace(
+        material: MaterialItemViewDto,
+        sourceHash: String?,
+        ranges: List<PageRangeDto>,
+        totalPages: Int?,
+        initialAttemptId: String?,
+        returnToReader: StudyReturnTarget?,
+    ) {
+        materialStudyState.openRecall(
+            material = material,
+            sourceHash = sourceHash,
+            initialRanges = ranges,
+            totalPages = totalPages,
+            initialAttemptId = initialAttemptId,
+            returnToReader = returnToReader,
+            onVaultChanged = { _ ->
+                refreshAll()
+                refreshPendingRecallMaterials()
+            },
+            onNotify = { msg -> showToast(msg) },
+        )
+    }
+
+    fun closeRecall() {
+        val recallWorkspace = materialStudyState.workspace as? MaterialStudyWorkspace.Recall ?: return
+        val returnTarget = recallWorkspace.returnToReader
+        materialStudyState.close(clearReaderReturn = false)
+        refreshPendingRecallMaterials()
+        if (returnTarget != null) {
+            val item = allMaterials.firstOrNull { it.material.materialId == returnTarget.materialId }
+                ?: recallWorkspace.state.material
+            openPdfReader(
+                request = PdfReaderRequest(
+                    material = item,
+                    expectedHash = returnTarget.sourceHash,
+                    initialPageIndex = returnTarget.pageIndex,
+                    initialViewport = ReaderViewportPrefsDto(
+                        pageIndex = returnTarget.pageIndex,
+                        zoom = returnTarget.zoom,
+                        centerX = returnTarget.centerX,
+                        centerY = returnTarget.centerY,
+                    ),
+                    initialPanel = returnTarget.panel,
+                ),
+                targetPageId = returnTarget.targetPageId,
+                targetDocId = returnTarget.targetDocId,
+                targetCardId = returnTarget.targetCardId,
+            )
+        }
+    }
+
     fun startMicroReviewSession(
         budgetSeconds: Int = microSessionBudgetSecs,
         energyLevel: Int = microSessionEnergyLevel,
         rescueMode: Boolean = microSessionRescueMode,
     ) {
+        activeMaterialReviewScope = null
         microSessionBudgetSecs = budgetSeconds
         microSessionEnergyLevel = energyLevel
         microSessionRescueMode = rescueMode
@@ -4008,6 +4888,7 @@ class SaltAppState(
     }
 
     fun startFocusedMicroReview(focusPageId: String?, focusTag: String?, label: String) {
+        activeMaterialReviewScope = null
         val budget = microSessionBudgetSecs
         val energy = microSessionEnergyLevel
         val rescue = microSessionRescueMode
@@ -4423,7 +5304,8 @@ class SaltAppState(
         openPage(card.pageId, targetHaloId = card.anchorHaloId)
     }
 
-    fun dispose() {
+    fun dispose(): Job? {
+        val closingReader = materialStudyState.bindClient(null)
         pdfWorkflowState.dispose()
         flushPendingDraftsBlocking()
         closeCrystalBubble()
@@ -4441,5 +5323,6 @@ class SaltAppState(
         networkObserverDispose = null
         setLanMulticastLock(false)
         runCatching { client.stopLanP2p() }
+        return closingReader
     }
 }

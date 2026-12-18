@@ -1,3 +1,11 @@
+mod reading;
+pub use reading::{
+    MaterialSourceAnchor, PageStudyProjection, PdfStudyEdit, PdfStudySource,
+    RecallProjectionSummary, StudyAnnotation, StudyCard, StudyCardSource, StudyDocument,
+    StudyInkPage, StudyMaterial, StudyProjectionReader, StudySourceRef,
+};
+mod recall;
+pub use recall::RecallVaultCommitRequest;
 mod workflow;
 use workflow::read_json_map;
 pub use workflow::MaterialWorkflowCommitRequest;
@@ -174,7 +182,13 @@ pub enum DocChangeEvent {
         review_logs: Vec<ReviewLog>,
     },
     InboxUpdated,
+    MaterialStudyUpdated {
+        page_id: String,
+        material_id: Option<String>,
+    },
 }
+
+pub type VaultEvent = DocChangeEvent;
 
 struct PageEntry {
     doc: LoroDoc,
@@ -1788,39 +1802,11 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
     }
 
     pub fn upsert_card(&self, card: &FlashCard) -> SaltResult<()> {
-        let (cards, logs) = {
-            let mut pages = self.pages.write();
-            let entry = pages
-                .get_mut(&card.page_id)
-                .ok_or_else(|| SaltError::PageNotFound(card.page_id.clone()))?;
-            let pre_vv = entry.doc.oplog_vv();
-
-            let cards_map = entry.doc.get_map("cards");
-            let encoded =
-                serde_json::to_string(card).map_err(|e| SaltError::Crdt(e.to_string()))?;
-            cards_map
-                .insert(&card.card_id, encoded)
-                .map_err(|e| SaltError::Crdt(e.to_string()))?;
-            touch_updated_at(&entry.doc)?;
-            entry.doc.commit();
-
-            let bytes = entry
-                .doc
-                .export(ExportMode::updates(&pre_vv))
-                .map_err(|e| SaltError::Crdt(e.to_string()))?;
-            self.append_wal(&card.page_id, &bytes)?;
-            entry.dirty_since_export = true;
-            (
-                read_cards_from_doc(&entry.doc),
-                read_review_logs_from_doc(&entry.doc),
-            )
-        };
-        let _ = self.events_tx.send(DocChangeEvent::CardsUpdated {
-            page_id: card.page_id.clone(),
-            cards,
-            review_logs: logs,
-        });
-        Ok(())
+        let mut pages = self.pages.write();
+        let entry = pages
+            .get_mut(&card.page_id)
+            .ok_or_else(|| SaltError::PageNotFound(card.page_id.clone()))?;
+        self.commit_learning_cards(&card.page_id, entry, std::slice::from_ref(card))
     }
 
     /// Updates front/back text of an existing flashcard while preserving its `card_id`, anchor, and FSRS review logs.
@@ -1893,8 +1879,11 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         }
         let mut pages = self.pages.write();
         let entry = pages
-            .get_mut(page_id)
+            .get(page_id)
             .ok_or_else(|| SaltError::PageNotFound(page_id.into()))?;
+        if read_meta_from_doc(&entry.doc, page_id)?.is_deleted {
+            return Err(SaltError::PageNotFound(page_id.into()));
+        }
         let mut original = read_cards_from_doc(&entry.doc)
             .into_iter()
             .find(|card| card.card_id == original_card_id && !card.archived)
@@ -1902,7 +1891,7 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
                 SaltError::InvalidInput(format!("Active flashcard {original_card_id} not found"))
             })?;
         let created_at_utc = now_utc_ms();
-        let mut updates: Vec<_> = drafts
+        let updates: Vec<_> = drafts
             .iter()
             .map(|draft| FlashCard {
                 card_id: new_ulid(),
@@ -1917,10 +1906,25 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
                 misconception_note: misconception_note.clone(),
             })
             .collect();
+        let ref_ids: Vec<_> =
+            reading::resolved_card_sources(&pages, page_id, &entry.doc, original_card_id)
+                .into_iter()
+                .map(|(anchor, _)| anchor.source_ref.ref_id)
+                .collect();
+        let entry = pages
+            .get_mut(page_id)
+            .expect("page exists under write lock");
         original.archived = true;
-        updates.push(original);
-        self.commit_learning_cards(page_id, entry, &updates)?;
-        updates.pop();
+        self.commit_page_edit(page_id, entry, |doc| {
+            for card in &updates {
+                workflow::write_study_card(doc, card)?;
+                if !ref_ids.is_empty() {
+                    workflow::write_card_source_refs(doc, &card.card_id, &ref_ids)?;
+                }
+            }
+            workflow::write_study_card(doc, &original)
+        })?;
+        self.emit_cards_updated(page_id, entry);
         Ok(updates)
     }
 
@@ -1931,22 +1935,21 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         updates: &[FlashCard],
     ) -> SaltResult<()> {
         self.commit_page_edit(page_id, entry, |doc| {
-            let cards = doc.get_map("cards");
             for card in updates {
-                let encoded =
-                    serde_json::to_string(card).map_err(|e| SaltError::Crdt(e.to_string()))?;
-                cards
-                    .insert(&card.card_id, encoded)
-                    .map_err(|e| SaltError::Crdt(e.to_string()))?;
+                workflow::write_study_card(doc, card)?;
             }
             Ok(())
         })?;
+        self.emit_cards_updated(page_id, entry);
+        Ok(())
+    }
+
+    fn emit_cards_updated(&self, page_id: &str, entry: &PageEntry) {
         let _ = self.events_tx.send(DocChangeEvent::CardsUpdated {
             page_id: page_id.into(),
             cards: read_cards_from_doc(&entry.doc),
             review_logs: read_review_logs_from_doc(&entry.doc),
         });
-        Ok(())
     }
 
     fn commit_page_edit<T>(
@@ -2531,6 +2534,13 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
         }
     }
 
+    pub fn get_local_material_binding(
+        &self,
+        material_id: &str,
+    ) -> SaltResult<Option<LocalMaterialBinding>> {
+        Ok(self.load_material_links()?.remove(material_id))
+    }
+
     fn load_material_links(&self) -> SaltResult<BTreeMap<String, LocalMaterialBinding>> {
         let _guard = self.material_links_lock.lock();
         self.load_material_links_unlocked()
@@ -2959,8 +2969,9 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
             workflow_receipts: read_json_map(doc, "workflow_receipts"),
         };
         let logs = read_review_logs_from_doc(doc);
+        let study = reading::canonical_study_state(doc)?;
         drop(pages);
-        let mut normalized = CanonicalPageState::from_snapshot(snap, logs);
+        let mut normalized = CanonicalPageState::from_snapshot(snap, logs, study);
         normalized.sort_deterministically();
         let bytes = serde_json::to_vec(&normalized).map_err(|e| SaltError::Crdt(e.to_string()))?;
         Ok(sha256_hex(&bytes))
@@ -3392,6 +3403,10 @@ SaltNote 是一款**永久免费开源、本地优先（Local-First）、零后�
             page_id: packet.page_id.clone(),
             cards,
             review_logs: logs,
+        });
+        let _ = self.events_tx.send(DocChangeEvent::MaterialStudyUpdated {
+            page_id: packet.page_id.clone(),
+            material_id: None,
         });
         Ok(packet.page_id)
     }
@@ -4592,10 +4607,16 @@ struct CanonicalPageState {
     card_source_refs: BTreeMap<String, Vec<String>>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     workflow_receipts: BTreeMap<String, WorkflowCommitReceipt>,
+    #[serde(flatten)]
+    study: BTreeMap<&'static str, serde_json::Value>,
 }
 
 impl CanonicalPageState {
-    fn from_snapshot(snap: PageSnapshot, review_logs: Vec<ReviewLog>) -> Self {
+    fn from_snapshot(
+        snap: PageSnapshot,
+        review_logs: Vec<ReviewLog>,
+        study: BTreeMap<&'static str, serde_json::Value>,
+    ) -> Self {
         Self {
             meta: snap.meta,
             body_markdown: snap.body_markdown,
@@ -4608,6 +4629,7 @@ impl CanonicalPageState {
             material_source_refs: snap.material_source_refs,
             card_source_refs: snap.card_source_refs,
             workflow_receipts: snap.workflow_receipts,
+            study,
         }
     }
 

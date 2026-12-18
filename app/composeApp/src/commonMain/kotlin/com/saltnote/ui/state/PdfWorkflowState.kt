@@ -68,6 +68,7 @@ class PdfWorkflowState internal constructor(
     private var listing: Job? = null
     private var operationJob: Job? = null
     private val activeRuns = mutableSetOf<String>()
+    private var readerSourceHash: String? = null
 
     val sourcePreview = PdfSourcePreviewState(scope)
     val draftPreview = PdfSourcePreviewState(scope)
@@ -95,6 +96,8 @@ class PdfWorkflowState internal constructor(
     var extractedPages by mutableStateOf<List<PdfPageText>>(emptyList())
         private set
     var review by mutableStateOf<StudyDraftBundle?>(null)
+        private set
+    var choosingReaderRun by mutableStateOf(false)
         private set
     var availableRuns by mutableStateOf<List<WorkflowRun>>(emptyList())
         private set
@@ -164,6 +167,8 @@ class PdfWorkflowState internal constructor(
         extractedPages = emptyList()
         review = null
         availableRuns = emptyList()
+        readerSourceHash = null
+        choosingReaderRun = false
         busy = false
         committing = false
         errorCode = null
@@ -186,15 +191,22 @@ class PdfWorkflowState internal constructor(
         val recoverable = runs.filter { it.status.isRecoverable }
         val currentId = material?.material?.materialId
         pendingMaterialIds = recoverable.mapTo(mutableSetOf()) { it.materialId }
-        availableRuns = recoverable.filter { it.materialId == currentId }
+        val hash = readerSourceHash
+        availableRuns = recoverable.filter { it.materialId == currentId && (hash == null || it.sourceHash == hash) }
     }
 
-    fun open(item: MaterialItemViewDto, resumeLatest: Boolean = false) {
+    fun open(
+        item: MaterialItemViewDto,
+        resumeLatest: Boolean = false,
+        initialPageRange: String? = null,
+        readerSourceHash: String? = null,
+    ) {
         if (client == null || item.material.kind != "pdf" || busy || committing) return
         if (isOpen && material?.material?.materialId == item.material.materialId) return
         monitor?.cancel()
         clearWorkspace()
         material = item
+        this.readerSourceHash = readerSourceHash
         isOpen = true
         operation { source, generation ->
             val (saved, config, runs) = withContext(Dispatchers.IO) {
@@ -205,6 +217,10 @@ class PdfWorkflowState internal constructor(
             providers = config.providers.filter { it.model.isNotBlank() }
             providerId = providers.firstOrNull { it.id == config.defaultTextProvider }?.id ?: providers.firstOrNull()?.id
             applyRunList(runs)
+            if (initialPageRange != null) {
+                pageRange = initialPageRange
+                choosingReaderRun = availableRuns.isNotEmpty()
+            }
             if (resumeLatest) {
                 val savedRun = availableRuns.firstOrNull { it.status == WorkflowRunStatus.ReadyForReview }
                     ?: availableRuns.firstOrNull()
@@ -212,6 +228,8 @@ class PdfWorkflowState internal constructor(
             }
         }
     }
+
+    fun startNewReaderRun() { choosingReaderRun = false }
 
     fun close() {
         if (busy || committing) return
@@ -235,8 +253,10 @@ class PdfWorkflowState internal constructor(
         templateName = template.name.takeUnless { template.isBuiltin }.orEmpty()
         val settings = template.nodes.first { it.nodeType == DraftNode }.params
         params = workflowConfigJson.decodeFromJsonElement(StudyDraftParams.serializer(), settings)
-        pageRange = template.nodes.first { it.nodeType == ExtractNode }.params.jsonObject["page_range"]
-            ?.jsonPrimitive?.contentOrNull.orEmpty()
+        if (readerSourceHash == null) {
+            pageRange = template.nodes.first { it.nodeType == ExtractNode }.params.jsonObject["page_range"]
+                ?.jsonPrimitive?.contentOrNull.orEmpty()
+        }
     }
 
     fun saveTemplate(clone: Boolean) {
@@ -318,6 +338,7 @@ class PdfWorkflowState internal constructor(
 
     private suspend fun loadSavedRun(source: SaltNoteClient, generation: Long, id: String) {
         val (resumed, pages) = withContext(Dispatchers.IO) { readRun(source, id) }
+        choosingReaderRun = false
         monitor?.cancel()
         runId = id
         receipt = null

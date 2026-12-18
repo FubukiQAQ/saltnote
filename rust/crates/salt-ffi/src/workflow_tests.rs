@@ -1370,3 +1370,270 @@ fn retry_after_extraction_interruption_reuses_cached_pages() {
     assert!(accessed > 0);
     assert_eq!(first.extracted_pages, second.extracted_pages);
 }
+
+struct SearchProgress<F>(F);
+
+impl<F: Fn(String, String) + Send + Sync> crate::StudyProgressListener for SearchProgress<F> {
+    fn on_search_progress(&self, request_id: String, progress_json: String) {
+        (self.0)(request_id, progress_json);
+    }
+}
+
+#[test]
+fn reader_search_cancels_over_ffi_and_engine_drop_releases_snapshots() {
+    let dir = TestDir::new();
+    let (engine, secrets) = open_engine(&dir.0.join("vault"));
+    let page = create_page(&engine, false);
+    let pdf = dir.0.join("reader.pdf");
+    fixture_pdf(&pdf, None);
+    let material = add_local(&engine, &page, &pdf);
+    let session: salt_types::ReaderSession = serde_json::from_str(
+        &engine
+            .open_pdf_reader_json(material.material_id, None, None)
+            .unwrap(),
+    )
+    .unwrap();
+    let session_id = session.session_id.clone();
+    let reader_path = Path::new(&session.render_path);
+    assert!(reader_path.is_file());
+    let scan: salt_types::PdfPageReadResult =
+        serde_json::from_str(&engine.read_pdf_page_json(session_id.clone(), 4).unwrap()).unwrap();
+    assert_eq!(scan.page_text.status, PdfPageStatus::NoTextLayer);
+
+    let (tx, events) = mpsc::channel();
+    let cancel = Arc::clone(&engine);
+    let listener = SearchProgress(move |id: String, json: String| {
+        tx.send((id.clone(), json)).unwrap();
+        cancel.cancel_study_task(id).unwrap();
+    });
+    let result = engine.search_pdf_text_json(
+        session_id.clone(),
+        "search-1".into(),
+        "中文😀".into(),
+        Some(2),
+        None,
+        Box::new(listener),
+    );
+    assert!(matches!(result, Err(FfiError::Cancelled)));
+    let (request, json) = events.recv_timeout(Duration::from_secs(1)).unwrap();
+    let progress: salt_types::PdfSearchProgress = serde_json::from_str(&json).unwrap();
+    assert_eq!(
+        (request.as_str(), progress.page_index, progress.hit_count),
+        ("search-1", 2, 1)
+    );
+    assert!(!json.contains("中文😀"));
+
+    // The request ID is available again after the cancelled call.
+    assert!(engine
+        .search_pdf_text_json(
+            session_id,
+            "search-1".into(),
+            "leaf".into(),
+            None,
+            None,
+            Box::new(SearchProgress(|_, _| {})),
+        )
+        .is_ok());
+    assert_eq!(secrets.load(Ordering::SeqCst), 0);
+    drop(engine);
+    assert!(!reader_path.exists());
+    assert!(pdf.exists());
+}
+
+#[test]
+fn changing_a_material_source_invalidates_only_its_reader_sessions() {
+    let dir = TestDir::new();
+    let engine = engine(&dir.0.join("vault"));
+    let page = create_page(&engine, false);
+    let pdf = dir.0.join("original.pdf");
+    let rebound = dir.0.join("rebound.pdf");
+    fixture_pdf(&pdf, None);
+    fs::copy(&pdf, &rebound).unwrap();
+    let first = add_local(&engine, &page, &pdf);
+    let second = add_local(&engine, &page, &pdf);
+    let open = |material: &PageMaterial| -> salt_types::ReaderSession {
+        serde_json::from_str(
+            &engine
+                .open_pdf_reader_json(material.material_id.clone(), None, None)
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let original = open(&first);
+    let untouched = open(&second);
+    assert_eq!(original.render_path, untouched.render_path);
+    engine
+        .rebind_local_material_link(first.material_id.clone(), rebound.to_str().unwrap().into())
+        .unwrap();
+    assert!(matches!(
+        engine.read_pdf_page_json(original.session_id, 0),
+        Err(FfiError::PdfExtraction { code, .. }) if code == "session_invalid",
+    ));
+    assert!(engine
+        .read_pdf_page_json(untouched.session_id.clone(), 0)
+        .is_ok());
+    let local = open(&first);
+    engine
+        .convert_material_to_vault_asset_json(
+            page,
+            first.material_id.clone(),
+            rebound.to_str().unwrap().into(),
+        )
+        .unwrap();
+    assert!(matches!(
+        engine.get_reader_prefs_json(local.session_id),
+        Err(FfiError::PdfExtraction { code, .. }) if code == "session_invalid",
+    ));
+    let asset = open(&first);
+    assert_ne!(asset.render_path, untouched.render_path);
+    engine.close_pdf_reader(untouched.session_id).unwrap();
+    assert!(!Path::new(&untouched.render_path).exists());
+    assert!(Path::new(&asset.render_path).exists());
+}
+
+#[test]
+fn study_ffi_commits_outputs_once_when_the_index_fails_and_after_reopen() {
+    use salt_types::{MaterialCitationResult, MaterialLinkedCounts, ReaderSession, StudyCommitResult};
+    let temp = TestDir::new();
+    let salt = engine(&temp.0);
+    let page = create_page(&salt, false);
+    let path = temp.0.join("lecture.pdf");
+    fixture_pdf(&path, None);
+    let material = add_local(&salt, &page, &path);
+    let open = |salt: &SaltEngine| -> ReaderSession {
+        parse_json(&salt.open_pdf_reader_json(material.material_id.clone(), None, None).unwrap()).unwrap()
+    };
+    let session = open(&salt);
+    let cite = |payload: Value| salt.create_material_citation_json(
+        session.session_id.clone(), "citation".into(), payload.to_string(), None,
+    );
+    let invalid = json!({"anchor":{"kind":"page","page_index":1,"session_id":session.session_id}});
+    assert!(matches!(cite(invalid), Err(FfiError::InvalidInput { .. })));
+    let invalid = json!({"anchor":{"kind":"page","page_index":1,"render_path":session.render_path}});
+    assert!(matches!(cite(invalid), Err(FfiError::InvalidInput { .. })));
+    let response = cite(json!({"anchor":{"kind":"page","page_index":1,"label":"Source page"}})).unwrap();
+    assert!(!response.contains(&session.session_id));
+    assert!(!response.contains(&session.render_path));
+    let citation: MaterialCitationResult = parse_json(&response).unwrap();
+    assert_eq!(citation.markdown_link, format!("[p.2](salt-material://{}?ref={})", material.material_id, citation.ref_id));
+    assert!(citation.source_ref.paragraph_id.is_empty());
+    let resolved: ResolvedMaterialSource = parse_json(&salt.resolve_material_source_json(
+        material.material_id.clone(), citation.ref_id.clone(), None,
+    ).unwrap()).unwrap();
+    assert_eq!(resolved.page_index, Some(1));
+    assert_eq!(resolved.excerpt.as_deref(), Some("Source page"));
+    assert!(resolved.paragraphs.is_empty());
+    assert!(resolved.anchor_fallback_reason.is_none());
+
+    let payload = json!({
+        "anchor":{"kind":"existing_ref","ref_id": citation.ref_id},
+        "create_excerpt_doc":true,
+        "excerpt_title":"Source excerpt",
+        "excerpt_body_markdown":"My reading notes",
+        "flashcards":[{"front":"What was the source?","back":"The lecture."}]
+    });
+    let commit = |salt: &SaltEngine, session: &ReaderSession, payload: &Value| {
+        salt.commit_material_excerpt_json(session.session_id.clone(), "excerpt".into(), payload.to_string(), None)
+    };
+    let wal = salt.vault.paths().wal_path();
+    let backup = wal.with_extension("backup");
+    fs::rename(&wal, &backup).unwrap();
+    fs::create_dir(&wal).unwrap();
+    assert!(matches!(commit(&salt, &session, &payload), Err(FfiError::Internal { .. })));
+    let snapshot = salt.vault.get_page_snapshot(&page).unwrap();
+    assert!(snapshot.cards.is_empty());
+    assert_eq!(snapshot.documents.len(), 1);
+    fs::remove_dir(&wal).unwrap();
+    fs::rename(backup, wal).unwrap();
+
+    let db = rusqlite::Connection::open(salt.vault.paths().sqlite_path()).unwrap();
+    db.execute_batch("DROP TABLE pages_fts").unwrap();
+    let committed: StudyCommitResult = parse_json(&commit(&salt, &session, &payload).unwrap()).unwrap();
+    assert!(committed.index_refresh_pending);
+    assert_eq!(committed.index_refresh_error.as_deref(), Some("Study index refresh failed"));
+    let mut changed = payload.clone();
+    changed["flashcards"][0]["back"] = json!("Different");
+    assert!(matches!(commit(&salt, &session, &changed), Err(FfiError::Conflict { .. })));
+    let replay: StudyCommitResult = parse_json(&commit(&salt, &session, &payload).unwrap()).unwrap();
+    assert_eq!(replay.receipt, committed.receipt);
+    drop(db);
+    drop(salt);
+
+    let salt = engine(&temp.0);
+    let session = open(&salt);
+    let replay: StudyCommitResult = parse_json(&commit(&salt, &session, &payload).unwrap()).unwrap();
+    assert_eq!(replay.receipt, committed.receipt);
+    assert!(!replay.index_refresh_pending);
+    let snapshot = salt.vault.get_page_snapshot(&page).unwrap();
+    let excerpt = snapshot.documents.iter().find(|doc| Some(&doc.doc_id) == committed.receipt.doc_id.as_ref()).unwrap();
+    assert!(excerpt.body_markdown.contains(&citation.markdown_link));
+    assert_eq!(snapshot.material_source_refs.len(), 1);
+    assert_eq!(snapshot.cards.len(), 1);
+    let refs = salt.vault.get_card_source_refs(&page, &snapshot.cards[0].card_id);
+    assert_eq!(refs, vec![citation.source_ref]);
+    let counts: MaterialLinkedCounts = parse_json(&salt.get_material_linked_counts_json(material.material_id).unwrap()).unwrap();
+    assert_eq!((counts.note_count, counts.card_count), (1, 1));
+}
+
+#[test]
+fn study_index_json_hides_private_sources_and_rebuilds_backlinks() {
+    use salt_types::{CardMaterialSourceSummary, ListMaterialBacklinksResult};
+
+    let directory = TestDir::new();
+    let (engine, _) = open_engine(&directory.0);
+    let owner = engine
+        .vault
+        .create_page("Owner", PageMode::Study, false, vec![], "")
+        .unwrap();
+    let material = engine
+        .vault
+        .add_page_material_local_link(
+            &owner.page_id,
+            None,
+            "Lecture.pptx",
+            "pptx",
+            None,
+            1,
+            "content://test/ppt",
+            "",
+        )
+        .unwrap();
+    let linked = engine
+        .vault
+        .create_page(
+            "Hidden text",
+            PageMode::Study,
+            true,
+            vec![],
+            &format!(
+                "[source](salt-material://{}?ref=stale)",
+                material.material_id
+            ),
+        )
+        .unwrap();
+    engine.rebuild_study_index().unwrap();
+    let list = |include_private| {
+        let request =
+            json!({ "material_id": material.material_id, "include_private": include_private });
+        let json = engine
+            .list_material_backlinks_json(request.to_string())
+            .unwrap();
+        serde_json::from_str::<ListMaterialBacklinksResult>(&json).unwrap()
+    };
+    assert_eq!(list(false), ListMaterialBacklinksResult::default());
+    let private = list(true);
+    assert_eq!(private.stale_count, 1);
+    assert_eq!(private.items[0].from_page_id, linked.page_id);
+    assert!(private.items[0].has_stale_ref);
+    engine.rebuild_study_index().unwrap();
+    assert_eq!(list(true), private);
+    let previous: CardMaterialSourceSummary = serde_json::from_value(json!({
+        "material_id": material.material_id, "ref_id": "legacy", "page_index": 1,
+        "paragraph_id": "old", "excerpt": "Excerpt"
+    }))
+    .unwrap();
+    assert!(previous.source_hash.is_empty());
+    assert!(previous.owner_page_id.is_empty());
+    assert_eq!(previous.anchor_kind, None);
+    assert_eq!(previous.material_title, None);
+}

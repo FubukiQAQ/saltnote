@@ -78,6 +78,9 @@ val buildRustDesktop by tasks.registering(Exec::class) {
     environment("PATH", resolvePathWithCargo())
     commandLine(resolveCargoExecutable(), "build", "--release", "-p", "salt-ffi")
 
+    inputs.files(fileTree(rustRootDir) {
+        include("Cargo.toml", "Cargo.lock", "crates/**/*.toml", "crates/**/*.rs", "crates/**/*.udl")
+    })
     outputs.dir(generatedDesktopNativeResDir)
 
     doLast {
@@ -101,6 +104,10 @@ val generateUniFFIBindings by tasks.registering(Exec::class) {
 
     val libPath = file("$rustRootDir/target/release/${desktopNativeLibFilename()}").absolutePath
     val outDir = generatedUniffiDir.get().asFile
+    inputs.dir(generatedDesktopNativeResDir)
+    inputs.files(fileTree(rustRootDir.resolve("uniffi-bindgen")) {
+        include("Cargo.toml", "src/**/*.rs")
+    })
     outputs.dir(generatedUniffiDir)
     doFirst {
         outDir.mkdirs()

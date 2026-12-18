@@ -2740,9 +2740,11 @@ dependencies = [
 name = "salt-crdt"
 version = "0.1.0"
 dependencies = [
+ "bincode",
  "chrono",
  "loro",
  "parking_lot",
+ "salt-canvas",
  "salt-types",
  "serde",
  "serde_json",
@@ -2784,6 +2786,8 @@ dependencies = [
  "salt-canvas",
  "salt-crdt",
  "salt-types",
+ "serde",
+ "serde_json",
  "tokio",
 ]
 

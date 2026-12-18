@@ -93,6 +93,12 @@ enum class PdfErrorCode {
     @SerialName("budget_exceeded") BudgetExceeded,
     @SerialName("file_missing") FileMissing,
     @SerialName("source_version_changed") SourceVersionChanged,
+    @SerialName("session_invalid") SessionInvalid,
+    @SerialName("vision_unsupported") VisionUnsupported,
+    @SerialName("input_limit_exceeded") InputLimitExceeded,
+    @SerialName("permission_denied") PermissionDenied,
+    @SerialName("page_count_mismatch") PageCountMismatch,
+    @SerialName("vault_asset_pending") VaultAssetPending,
 }
 
 @Serializable
@@ -154,6 +160,10 @@ data class CardMaterialSourceSummary(
     @SerialName("page_index") val pageIndex: Int,
     @SerialName("paragraph_id") val paragraphId: String,
     val excerpt: String,
+    @SerialName("source_hash") val sourceHash: String = "",
+    @SerialName("owner_page_id") val ownerPageId: String = "",
+    @SerialName("anchor_kind") val anchorKind: AnchorKindDto? = null,
+    @SerialName("material_title") val materialTitle: String? = null,
 )
 
 @Serializable
@@ -176,6 +186,9 @@ data class ResolvedMaterialSource(
     @SerialName("file_path") val filePath: String? = null,
     @SerialName("snapshot_file_path") val snapshotFilePath: String? = null,
     val paragraphs: List<PdfParagraph> = emptyList(),
+    @SerialName("anchor_detail") val anchorDetail: MaterialAnchorDetailDto? = null,
+    @SerialName("anchor_fallback_reason") val anchorFallbackReason: String? = null,
+    @SerialName("annotation_note") val annotationNote: String? = null,
 )
 
 @OptIn(ExperimentalSerializationApi::class)

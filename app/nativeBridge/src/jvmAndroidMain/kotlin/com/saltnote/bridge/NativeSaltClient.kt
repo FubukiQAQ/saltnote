@@ -1,6 +1,7 @@
 package com.saltnote.bridge
 
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import uniffi.saltnote_ffi.FfiException
@@ -15,6 +16,7 @@ import uniffi.saltnote_ffi.MicroSessionPlan
 import uniffi.saltnote_ffi.PlatformSecretStore
 import uniffi.saltnote_ffi.ReviewCardView
 import uniffi.saltnote_ffi.SaltEngine
+import uniffi.saltnote_ffi.StudyProgressListener as NativeStudyProgressListener
 import uniffi.saltnote_ffi.WorkflowProgressListener as NativeWorkflowProgressListener
 
 private val saltJson = Json {
@@ -51,7 +53,11 @@ private class NativeSaltNoteClient(
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        engine.close()
+        try {
+            engine.shutdownPdfReaders()
+        } finally {
+            engine.close()
+        }
         inboxService.close()
         intelService.close()
     }
@@ -74,17 +80,26 @@ private class NativeSaltNoteClient(
         try {
             return action()
         } catch (error: FfiException) {
-            val code = when (error) {
-                is FfiException.PdfExtraction -> error.code
-                is FfiException.Conflict -> "conflict"
-                is FfiException.InvalidInput -> "invalid_input"
-                is FfiException.InvalidStudyDraft -> "invalid_study_draft"
-                is FfiException.PrivacyBlocked -> "privacy_blocked"
-                is FfiException.NotFound -> "not_found"
-                is FfiException.Cancelled -> "cancelled"
-                is FfiException.Internal -> "internal"
-            }
-            throw WorkflowException(code, error.message)
+            throw WorkflowException(error.wireCode(), error.message)
+        }
+    }
+
+    private fun FfiException.wireCode(): String = when (this) {
+        is FfiException.PdfExtraction -> code
+        is FfiException.Conflict -> "conflict"
+        is FfiException.InvalidInput -> "invalid_input"
+        is FfiException.InvalidStudyDraft -> "invalid_study_draft"
+        is FfiException.PrivacyBlocked -> "privacy_blocked"
+        is FfiException.NotFound -> "not_found"
+        is FfiException.Cancelled -> "cancelled"
+        is FfiException.Internal -> "internal"
+    }
+
+    private inline fun <T> reader(action: () -> T): T {
+        try {
+            return action()
+        } catch (error: FfiException) {
+            throw ReaderException(error.wireCode(), error.message)
         }
     }
 
@@ -157,9 +172,269 @@ private class NativeSaltNoteClient(
         saltJson.decodeFromString(engine.getCardMaterialSourcesJson(pageId, cardId))
     }
 
+    override fun listMaterialBacklinks(request: ListMaterialBacklinksRequest): ListMaterialBacklinksResult = workflow {
+        saltJson.decodeFromString(engine.listMaterialBacklinksJson(saltJson.encodeToString(request)))
+    }
+
+    override fun getMaterialAtlas(request: MaterialAtlasRequestDto): MaterialAtlasSummaryDto = workflow {
+        saltJson.decodeFromString(engine.getMaterialAtlasJson(saltJson.encodeToString(request)))
+    }
+
+    override fun getMaterialAtlasPageDetail(
+        materialId: String,
+        sourceHash: String,
+        pageIndex: Int,
+        asOfUtcMs: Long?,
+        includePrivate: Boolean,
+    ): AtlasPageDetailDto = workflow {
+        saltJson.decodeFromString(
+            engine.getMaterialAtlasPageDetailJson(
+                materialId,
+                sourceHash,
+                pageIndex.toUInt(),
+                asOfUtcMs,
+                includePrivate,
+            ),
+        )
+    }
+
+    override fun attachCardMaterialSources(
+        pageId: String,
+        cardId: String,
+        refIds: List<String>,
+    ): List<CardMaterialSourceSummary> = workflow {
+        saltJson.decodeFromString(engine.attachCardMaterialSources(pageId, cardId, refIds))
+    }
+
+    override fun rebuildStudyIndex() = workflow { engine.rebuildStudyIndex() }
+
     private fun workflowPageIndex(index: Int): UInt {
         require(index >= 0)
         return index.toUInt()
+    }
+
+    override fun openPdfReader(materialId: String, expectedHash: String?, stagedPath: String?): ReaderSessionDto = reader {
+        saltJson.decodeFromString(engine.openPdfReaderJson(materialId, expectedHash, stagedPath))
+    }
+
+    override fun closePdfReader(sessionId: String) = reader { engine.closePdfReader(sessionId) }
+
+    override fun preparePdfReaderStage(materialId: String, boundUri: String): String = reader {
+        engine.preparePdfReaderStage(materialId, boundUri)
+    }
+
+    override fun discardPdfReaderStage(stagedPath: String) {
+        if (!closed.get()) reader { engine.discardPdfReaderStage(stagedPath) }
+    }
+
+    override fun readPdfPage(sessionId: String, pageIndex: Int): PdfPageReadResultDto = reader {
+        saltJson.decodeFromString(engine.readPdfPageJson(sessionId, pageIndex.readerPageIndex()))
+    }
+
+    override fun getPdfPageOverlay(sessionId: String, pageIndex: Int): PdfPageOverlayDto = reader {
+        saltJson.decodeFromString(engine.getPdfPageOverlayJson(sessionId, pageIndex.readerPageIndex()))
+    }
+
+    override fun applyPdfAnnotation(
+        sessionId: String, pageIndex: Int, operationId: String, request: ApplyPdfAnnotationRequest,
+    ): StudyCommitReceipt = reader {
+        saltJson.decodeFromString(engine.applyPdfAnnotationJson(
+            sessionId, pageIndex.readerPageIndex(), operationId, encodeStudyRequest(request),
+        ))
+    }
+
+    override fun appendPdfInk(
+        sessionId: String, pageIndex: Int, operationId: String, strokes: List<PdfInkStrokeInput>,
+    ): StudyCommitReceipt = reader {
+        saltJson.decodeFromString(engine.appendPdfInkJson(
+            sessionId, pageIndex.readerPageIndex(), operationId, encodeStudyRequest(strokes),
+        ))
+    }
+
+    override fun erasePdfInk(
+        sessionId: String, pageIndex: Int, operationId: String, request: ErasePdfInkRequest,
+    ): StudyCommitReceipt = reader {
+        saltJson.decodeFromString(engine.erasePdfInkJson(
+            sessionId, pageIndex.readerPageIndex(), operationId, encodeStudyRequest(request),
+        ))
+    }
+
+    override fun createMaterialCitation(
+        sessionId: String, operationId: String, request: CreateMaterialCitationRequest, recheckStagedPath: String?,
+    ): MaterialCitationResult = reader {
+        saltJson.decodeFromString(engine.createMaterialCitationJson(
+            sessionId, operationId, encodeStudyRequest(request), recheckStagedPath,
+        ))
+    }
+
+    override fun commitMaterialExcerpt(
+        sessionId: String, operationId: String, request: CommitMaterialExcerptRequest, recheckStagedPath: String?,
+    ): StudyCommitResult = reader {
+        saltJson.decodeFromString(engine.commitMaterialExcerptJson(
+            sessionId, operationId, encodeStudyRequest(request), recheckStagedPath,
+        ))
+    }
+
+    override fun getMaterialLinkedCounts(materialId: String): MaterialLinkedCounts = reader {
+        saltJson.decodeFromString(engine.getMaterialLinkedCountsJson(materialId))
+    }
+
+    private inline fun <reified T> encodeStudyRequest(request: T): String = try {
+        saltJson.encodeToString(request)
+    } catch (_: SerializationException) {
+        throw ReaderException("invalid_input", "Invalid PDF study request")
+    }
+
+    override fun searchPdfText(
+        sessionId: String,
+        requestId: String,
+        query: String,
+        currentPageIndex: Int?,
+        startPageIndex: Int?,
+        listener: StudyProgressListener,
+    ): PdfSearchResultDto = reader {
+        val nativeListener = object : NativeStudyProgressListener {
+            override fun onSearchProgress(requestId: String, progressJson: String) {
+                if (closed.get()) return
+                try {
+                    listener.onSearchProgress(requestId, saltJson.decodeFromString(progressJson))
+                } catch (_: Exception) {
+                    // Progress is advisory.
+                }
+            }
+        }
+        saltJson.decodeFromString(engine.searchPdfTextJson(
+            sessionId, requestId, query, currentPageIndex?.readerPageIndex(),
+            startPageIndex?.readerPageIndex(), nativeListener,
+        ))
+    }
+
+    override fun cancelStudyTask(requestId: String) = reader { engine.cancelStudyTask(requestId) }
+
+    override fun getReaderPrefs(sessionId: String): ReaderPrefsDto = reader {
+        saltJson.decodeFromString(engine.getReaderPrefsJson(sessionId))
+    }
+
+    override fun saveReaderPrefs(sessionId: String, prefs: ReaderPrefsDto): ReaderPrefsDto = reader {
+        if (prefs.viewport.pageIndex < 0 || prefs.bookmarks.any { it.pageIndex < 0 } ||
+            prefs.namedRanges.any { range -> range.ranges.any { it.startPage < 0 || it.endPage < 0 } }
+        ) {
+            throw ReaderException("invalid_input", "PDF page indices must be nonnegative")
+        }
+        if (listOf(prefs.viewport.zoom, prefs.viewport.centerX, prefs.viewport.centerY).any { !it.isFinite() }) {
+            throw ReaderException("invalid_input", "Invalid reader viewport")
+        }
+        saltJson.decodeFromString(engine.saveReaderPrefsJson(sessionId, saltJson.encodeToString(prefs)))
+    }
+
+    override fun parseMaterialLinks(markdown: String): List<ParsedMaterialLinkDto> = reader {
+        saltJson.decodeFromString(engine.parseMaterialLinksJson(markdown))
+    }
+
+    override fun startRecall(request: StartRecallRequestDto): RecallAttemptDto = reader {
+        saltJson.decodeFromString(engine.startRecallJson(encodeStudyRequest(request)))
+    }
+
+    override fun loadRecall(attemptId: String, includeInk: Boolean): RecallAttemptDto = reader {
+        saltJson.decodeFromString(engine.loadRecallJson(attemptId, includeInk))
+    }
+
+    override fun listRecalls(request: ListRecallsRequestDto): ListRecallsResultDto = reader {
+        saltJson.decodeFromString(engine.listRecallsJson(encodeStudyRequest(request)))
+    }
+
+    override fun saveRecallAnswer(
+        attemptId: String,
+        request: SaveRecallAnswerRequestDto,
+    ): RecallAttemptDto = reader {
+        saltJson.decodeFromString(engine.saveRecallAnswerJson(attemptId, encodeStudyRequest(request)))
+    }
+
+    override fun appendRecallInk(
+        attemptId: String,
+        request: AppendRecallInkRequestDto,
+    ): RecallAttemptDto = reader {
+        saltJson.decodeFromString(engine.appendRecallInkJson(attemptId, encodeStudyRequest(request)))
+    }
+
+    override fun eraseRecallInk(
+        attemptId: String,
+        request: EraseRecallInkRequestDto,
+    ): RecallAttemptDto = reader {
+        saltJson.decodeFromString(engine.eraseRecallInkJson(attemptId, encodeStudyRequest(request)))
+    }
+
+    override fun revealRecall(
+        attemptId: String,
+        request: RevealRecallRequestDto,
+    ): RecallAttemptDto = reader {
+        saltJson.decodeFromString(engine.revealRecallJson(attemptId, encodeStudyRequest(request)))
+    }
+
+    override fun updateRecallReview(
+        attemptId: String,
+        request: UpdateRecallReviewRequestDto,
+    ): RecallAttemptDto = reader {
+        saltJson.decodeFromString(engine.updateRecallReviewJson(attemptId, encodeStudyRequest(request)))
+    }
+
+    override fun commitRecallReview(
+        attemptId: String,
+        sessionId: String?,
+        request: CommitRecallReviewRequestDto,
+    ): RecallCommitResultDto = reader {
+        saltJson.decodeFromString(
+            engine.commitRecallReviewJson(attemptId, sessionId, encodeStudyRequest(request)),
+        )
+    }
+
+    override fun discardRecall(attemptId: String) = reader {
+        engine.discardRecall(attemptId)
+    }
+
+    override fun deleteRecallRecord(pageId: String, attemptId: String) = reader {
+        engine.deleteRecallRecord(pageId, attemptId)
+    }
+
+    override fun copyRecallInkToCanvas(
+        pageId: String,
+        attemptId: String,
+        title: String?,
+    ): CanvasSnapshotDto = reader {
+        saltJson.decodeFromString(engine.copyRecallInkToCanvasJson(pageId, attemptId, title))
+    }
+
+    override fun listRecallSimilarCards(
+        materialId: String,
+        sourceHash: String,
+        ranges: List<PageRangeDto>,
+        includePrivate: Boolean,
+    ): List<RecallSimilarCardHintDto> = reader {
+        saltJson.decodeFromString(
+            engine.listRecallSimilarCardsJson(
+                materialId,
+                sourceHash,
+                encodeStudyRequest(ranges),
+                includePrivate,
+            ),
+        )
+    }
+
+    override fun prepareRecallEvaluation(
+        request: PrepareRecallEvaluationRequestDto,
+    ): RecallEvaluationManifestDto = reader {
+        saltJson.decodeFromString(engine.prepareRecallEvaluationJson(encodeStudyRequest(request)))
+    }
+
+    override fun evaluateRecall(
+        request: ExecuteRecallEvaluationRequestDto,
+    ): RecallAttemptDto = reader {
+        saltJson.decodeFromString(engine.evaluateRecallJson(encodeStudyRequest(request)))
+    }
+
+    private fun Int.readerPageIndex(): UInt {
+        if (this < 0) throw ReaderException("invalid_input", "PDF page index must be nonnegative")
+        return toUInt()
     }
 
     override fun getSyncRevision(): Long = engine.getSyncRevision().toLong()
@@ -797,6 +1072,11 @@ private class NativeSaltNoteClient(
             focusPageId = focusPageId,
             focusTag = focusTag,
         ).toDto()
+
+    override suspend fun buildMaterialReviewSession(
+        request: MaterialReviewSessionRequestDto,
+    ): MicroSessionPlanDto =
+        intelService.buildMaterialReviewSession(saltJson.encodeToString(request)).toDto()
 
     override fun redactLogText(raw: String): String = engine.redactLogText(raw)
 

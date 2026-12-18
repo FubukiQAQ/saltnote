@@ -180,33 +180,16 @@ impl VaultStore {
 
         self.commit_page_edit(page_id, entry, |doc| {
             if let Some((doc_id, title, body)) = &note_output {
-                let sort_order = read_documents_from_doc(doc, &meta, true)
-                    .iter()
-                    .map(|document| document.sort_order)
-                    .max()
-                    .unwrap_or(0)
-                    .saturating_add(1);
-                let map = doc
-                    .get_map("doc_meta")
-                    .ensure_mergeable_map(doc_id)
-                    .map_err(crdt_error)?;
-                map.insert("title", title.trim()).map_err(crdt_error)?;
-                map.insert("sort_order", sort_order).map_err(crdt_error)?;
-                map.insert("created_at_utc", now).map_err(crdt_error)?;
-                map.insert("updated_at_utc", now).map_err(crdt_error)?;
-                map.insert("deleted", false).map_err(crdt_error)?;
-                doc.get_text(doc_text_container_name(doc_id))
-                    .insert(0, body)
-                    .map_err(crdt_error)?;
+                write_study_document(doc, &meta, doc_id, title, body, now)?;
             }
             for card in &cards {
-                write_json_entry(doc, "cards", &card.card_id, card)?;
+                write_study_card(doc, card)?;
             }
             for source in refs.values() {
-                write_json_entry(doc, "material_source_refs", &source.ref_id, source)?;
+                write_material_source_ref(doc, source)?;
             }
             for (card_id, ids) in &card_refs {
-                write_json_entry(doc, "card_source_refs", card_id, ids)?;
+                write_card_source_refs(doc, card_id, ids)?;
             }
             write_json_entry(doc, "workflow_receipts", request.run_id, &receipt)
         })?;
@@ -256,30 +239,23 @@ impl VaultStore {
         }
         Ok(None)
     }
-
-    pub fn get_card_source_refs(&self, page_id: &str, card_id: &str) -> Vec<MaterialSourceRef> {
-        let pages = self.pages.read();
-        let Some(entry) = pages.get(page_id) else {
-            return Vec::new();
-        };
-        let ids: Vec<String> =
-            read_json_entry(&entry.doc, "card_source_refs", card_id).unwrap_or_default();
-        ids.iter()
-            .filter_map(|id| read_json_entry(&entry.doc, "material_source_refs", id))
-            .collect()
-    }
 }
 
-fn crdt_error(error: impl std::fmt::Display) -> SaltError {
+pub(super) fn crdt_error(error: impl std::fmt::Display) -> SaltError {
     SaltError::Crdt(error.to_string())
 }
 
-fn write_json_entry(doc: &LoroDoc, map: &str, key: &str, value: &impl Serialize) -> SaltResult<()> {
+pub(super) fn write_json_entry(
+    doc: &LoroDoc,
+    map: &str,
+    key: &str,
+    value: &impl Serialize,
+) -> SaltResult<()> {
     let json = serde_json::to_string(value).map_err(crdt_error)?;
     doc.get_map(map).insert(key, json).map_err(crdt_error)
 }
 
-fn read_json_entry<T: serde::de::DeserializeOwned>(
+pub(super) fn read_json_entry<T: serde::de::DeserializeOwned>(
     doc: &LoroDoc,
     map: &str,
     key: &str,
@@ -306,4 +282,57 @@ pub(super) fn read_json_map<T: serde::de::DeserializeOwned>(
             Some((key.clone(), serde_json::from_str(json).ok()?))
         })
         .collect()
+}
+pub(super) fn write_study_document(
+    doc: &LoroDoc,
+    meta: &PageMeta,
+    doc_id: &str,
+    title: &str,
+    body: &str,
+    now: i64,
+) -> SaltResult<()> {
+    let sort_order = read_documents_from_doc(doc, meta, true)
+        .iter()
+        .map(|document| document.sort_order)
+        .max()
+        .unwrap_or(0)
+        .saturating_add(1);
+    let map = doc
+        .get_map("doc_meta")
+        .ensure_mergeable_map(doc_id)
+        .map_err(crdt_error)?;
+    map.insert("title", title.trim()).map_err(crdt_error)?;
+    map.insert("sort_order", sort_order).map_err(crdt_error)?;
+    map.insert("created_at_utc", now).map_err(crdt_error)?;
+    map.insert("updated_at_utc", now).map_err(crdt_error)?;
+    map.insert("deleted", false).map_err(crdt_error)?;
+    doc.get_text(doc_text_container_name(doc_id))
+        .insert(0, body)
+        .map_err(crdt_error)
+}
+
+pub(super) fn write_study_card(doc: &LoroDoc, card: &FlashCard) -> SaltResult<()> {
+    write_json_entry(doc, "cards", &card.card_id, card)?;
+    touch_card_updated_at(doc, &card.card_id)
+}
+
+pub(super) fn touch_card_updated_at(doc: &LoroDoc, card_id: &str) -> SaltResult<()> {
+    doc.get_map("card_updated_at")
+        .insert(card_id, now_utc_ms())
+        .map_err(crdt_error)
+}
+
+pub(super) fn write_material_source_ref(
+    doc: &LoroDoc,
+    source: &MaterialSourceRef,
+) -> SaltResult<()> {
+    write_json_entry(doc, "material_source_refs", &source.ref_id, source)
+}
+
+pub(super) fn write_card_source_refs(
+    doc: &LoroDoc,
+    card_id: &str,
+    ref_ids: &[String],
+) -> SaltResult<()> {
+    write_json_entry(doc, "card_source_refs", card_id, &ref_ids)
 }

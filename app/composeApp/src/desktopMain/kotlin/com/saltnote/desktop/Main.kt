@@ -1,6 +1,16 @@
 package com.saltnote.desktop
 
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import java.awt.event.WindowAdapter
+import java.awt.event.WindowEvent
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.unit.DpSize
@@ -36,17 +46,35 @@ fun main() = application {
         SaltAppState(initialClient = client, deviceName = deviceName)
     }
 
+    val scope = rememberCoroutineScope()
+    var closing by remember { mutableStateOf(false) }
     Window(
         onCloseRequest = {
-            appState.dispose()
-            runCatching { appState.client.flushDeltas() }
-            runCatching { appState.client.close() }
-            exitApplication()
+            if (!closing) appState.afterReaderWrites {
+                closing = true
+                val readerClose = appState.dispose()
+                scope.launch {
+                    readerClose?.join()
+                    withContext(Dispatchers.IO) {
+                        runCatching { appState.client.flushDeltas() }
+                        runCatching { appState.client.close() }
+                    }
+                    exitApplication()
+                }
+            }
         },
         state = windowState,
         title = "SaltNote",
         icon = windowIcon,
     ) {
+        DisposableEffect(window) {
+            val listener = object : WindowAdapter() {
+                override fun windowLostFocus(event: WindowEvent) = appState.onAppPaused()
+                override fun windowGainedFocus(event: WindowEvent) = appState.onAppResumed()
+            }
+            window.addWindowFocusListener(listener)
+            onDispose { window.removeWindowFocusListener(listener) }
+        }
         SaltNoteApp(state = appState)
     }
 }

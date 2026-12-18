@@ -62,7 +62,8 @@ import com.saltnote.ui.theme.SaltContours
 import com.saltnote.ui.theme.SaltEnergyPair
 import com.saltnote.ui.theme.saltTabularNums
 
-const val SALTNOTE_VERSION_LABEL = "v0.7.1-beta"
+const val SALTNOTE_VERSION_LABEL = "v0.8-beta"
+const val SALTNOTE_VERSION_NAME = "0.8.0-beta"
 
 @Composable
 internal fun GeneralSettingsSection(state: SaltAppState, energy: SaltEnergyPair) {
@@ -293,6 +294,7 @@ internal fun StorageAndEditorSettingsSection(state: SaltAppState, energy: SaltEn
                 shape = SaltContours.Pill,
             ) { Text(strings.exportMarkdownBackup) }
         }
+        SettingsSubtitle(strings.v08BetaStrings.markdownExportStudyNotice)
     }
 
     SaltTonalSection {
@@ -383,7 +385,7 @@ internal fun AboutSettingsSection(state: SaltAppState, energy: SaltEnergyPair) {
                 SaltSpectrumAccentBar(width = 60.dp, height = 4.dp)
             }
         }
-        AboutValue(labels.aboutVersionLabel, "$SALTNOTE_VERSION_LABEL (${SALTNOTE_VERSION_LABEL.removePrefix("v")})")
+        AboutValue(labels.aboutVersionLabel, "$SALTNOTE_VERSION_LABEL ($SALTNOTE_VERSION_NAME)")
         AboutValue(labels.aboutLicenseLabel, "Apache-2.0")
         SettingsSubtitle(labels.aboutArchitectureSummary)
     }

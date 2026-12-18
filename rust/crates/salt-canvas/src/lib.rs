@@ -1,4 +1,4 @@
-use image::{imageops, DynamicImage, ImageFormat, Rgba, RgbaImage};
+use image::{imageops, DynamicImage, GenericImageView, ImageFormat, Rgba, RgbaImage};
 use rstar::{RTree, RTreeObject, AABB};
 use salt_types::{
     decode_raw_points_le, new_ulid, now_utc_ms, sha256_hex, BrushKind,
@@ -672,6 +672,137 @@ pub fn render_canvas_slice_webp(
     Ok(buf.into_inner())
 }
 
+#[derive(Debug, Clone)]
+pub struct RecallAnswerSlice {
+    pub part_id: String,
+    pub width_px: u32,
+    pub height_px: u32,
+    pub webp_bytes: Vec<u8>,
+}
+
+/// Renders active recall strokes into bounded in-memory WebP slices (`<= 1280px` long edge)
+/// tiling only content-bearing regions up to `max_slices`. Never writes to `assets/`.
+pub fn render_recall_answer_slices(
+    strokes: &[salt_types::PdfInkStrokeDto],
+    max_slices: usize,
+) -> SaltResult<Vec<RecallAnswerSlice>> {
+    if strokes.is_empty() {
+        return Ok(Vec::new());
+    }
+    if max_slices == 0 {
+        return Err(salt_types::PdfErrorCode::InputLimitExceeded
+            .error("Recall answer image slice limit reached"));
+    }
+
+    let mut delta_strokes = Vec::with_capacity(strokes.len());
+    let mut union: Option<RectF> = None;
+    for s in strokes {
+        if s.points.is_empty() {
+            continue;
+        }
+        let raw: Vec<RawStrokePoint> = s
+            .points
+            .iter()
+            .map(|p| RawStrokePoint {
+                x: p.x,
+                y: p.y,
+                pressure: p.pressure,
+                dt_ms: u32::from(p.dt_ms),
+            })
+            .collect();
+        let brush = match s.brush_kind.as_str() {
+            "highlighter" => BrushKind::Highlighter,
+            "eraser" => BrushKind::Eraser,
+            _ => BrushKind::Pen,
+        };
+        let delta = compress_stroke(
+            &raw,
+            brush,
+            s.color_argb,
+            s.base_width,
+            Some(s.stroke_id.clone()),
+        )?;
+        union = Some(match union {
+            None => delta.bbox,
+            Some(acc) => RectF {
+                min_x: acc.min_x.min(delta.bbox.min_x),
+                min_y: acc.min_y.min(delta.bbox.min_y),
+                max_x: acc.max_x.max(delta.bbox.max_x),
+                max_y: acc.max_y.max(delta.bbox.max_y),
+            },
+        });
+        delta_strokes.push(delta);
+    }
+
+    let Some(tight) = union else {
+        return Ok(Vec::new());
+    };
+    let padded = RectF {
+        min_x: tight.min_x - 24.0,
+        min_y: tight.min_y - 24.0,
+        max_x: tight.max_x + 24.0,
+        max_y: tight.max_y + 24.0,
+    };
+    let snapshot = CanvasSnapshot {
+        canvas_id: "recall_ephemeral".into(),
+        title: "Recall".into(),
+        sort_order: 0,
+        created_at_utc: 0,
+        is_inline: false,
+        deleted: false,
+        strokes: delta_strokes,
+        transforms: Vec::new(),
+        images: Vec::new(),
+    };
+
+    const TILE_SPAN: f32 = 1280.0;
+    let tiles: Vec<RectF> = if padded.width() <= TILE_SPAN && padded.height() <= TILE_SPAN {
+        vec![padded]
+    } else {
+        let cols = (padded.width() / TILE_SPAN).ceil().max(1.0) as usize;
+        let rows = (padded.height() / TILE_SPAN).ceil().max(1.0) as usize;
+        let tile_w = padded.width() / cols as f32;
+        let tile_h = padded.height() / rows as f32;
+        let mut active_tiles = Vec::new();
+        for r in 0..rows {
+            for c in 0..cols {
+                let tile = RectF {
+                    min_x: padded.min_x + c as f32 * tile_w,
+                    min_y: padded.min_y + r as f32 * tile_h,
+                    max_x: padded.min_x + (c + 1) as f32 * tile_w,
+                    max_y: padded.min_y + (r + 1) as f32 * tile_h,
+                };
+                if snapshot.strokes.iter().any(|st| st.bbox.intersects(&tile)) {
+                    active_tiles.push(tile);
+                }
+            }
+        }
+        active_tiles
+    };
+
+    if tiles.len() > max_slices {
+        return Err(salt_types::PdfErrorCode::InputLimitExceeded.error(format!(
+            "Handwritten answer requires {} image slices (maximum allowed is {max_slices}); narrow scope or split recall",
+            tiles.len()
+        )));
+    }
+
+    let mut out = Vec::with_capacity(tiles.len());
+    for (idx, tile) in tiles.into_iter().enumerate() {
+        let webp_bytes = render_canvas_slice_webp(&snapshot, tile, None, true)?;
+        let decoded = image::load_from_memory(&webp_bytes)
+            .map_err(|e| SaltError::Io(format!("Failed to inspect recall slice: {e}")))?;
+        let (width_px, height_px) = decoded.dimensions();
+        out.push(RecallAnswerSlice {
+            part_id: format!("ink_{}", idx + 1),
+            width_px,
+            height_px,
+            webp_bytes,
+        });
+    }
+    Ok(out)
+}
+
 fn is_safe_canvas_asset_rel_path(rel: &str) -> bool {
     let trimmed = rel.trim();
     if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.contains('\\') {
@@ -903,5 +1034,56 @@ mod tests {
         assert!(!visible.is_empty());
         assert!(visible.len() < 300, "R-Tree must cull strokes outside viewport");
         assert!(query_ms < 16.0, "R-Tree viewport query took {query_ms:.2}ms (>16ms 60fps frame budget)");
+    }
+
+    #[test]
+    fn recall_answer_slicing_bounds_dimensions_skips_empty_tiles_and_rejects_overflow() {
+        use salt_types::{PdfInkPoint, PdfInkStrokeDto};
+        let make_stroke = |id: &str, x: f32, y: f32| PdfInkStrokeDto {
+            stroke_id: id.into(),
+            brush_kind: "pen".into(),
+            color_argb: 0xFF1F2430,
+            base_width: 4.0,
+            coord_version: 1,
+            points: vec![
+                PdfInkPoint { x, y, pressure: 0.7, dt_ms: 0 },
+                PdfInkPoint { x: x + 120.0, y: y + 40.0, pressure: 0.8, dt_ms: 16 },
+            ],
+            created_at_utc: 1,
+        };
+
+        let single = render_recall_answer_slices(&[make_stroke("s1", 50.0, 50.0)], 4).unwrap();
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].part_id, "ink_1");
+        assert!(single[0].width_px <= 1280 && single[0].height_px <= 1280);
+        assert_eq!(&single[0].webp_bytes[0..4], b"RIFF");
+
+        let multi = render_recall_answer_slices(
+            &[make_stroke("s1", 50.0, 50.0), make_stroke("s2", 50.0, 1900.0)],
+            4,
+        )
+        .unwrap();
+        assert_eq!(multi.len(), 2);
+        assert_eq!(multi[0].part_id, "ink_1");
+        assert_eq!(multi[1].part_id, "ink_2");
+        assert!(multi.iter().all(|s| s.width_px <= 1280 && s.height_px <= 1280));
+
+        let too_many = render_recall_answer_slices(
+            &[
+                make_stroke("a", 50.0, 50.0),
+                make_stroke("b", 50.0, 1500.0),
+                make_stroke("c", 50.0, 3000.0),
+                make_stroke("d", 50.0, 4500.0),
+                make_stroke("e", 50.0, 6000.0),
+            ],
+            4,
+        );
+        assert!(matches!(
+            too_many,
+            Err(SaltError::PdfExtraction {
+                code: salt_types::PdfErrorCode::InputLimitExceeded,
+                ..
+            })
+        ));
     }
 }

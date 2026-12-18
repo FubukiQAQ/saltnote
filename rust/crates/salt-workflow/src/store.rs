@@ -1,4 +1,5 @@
 use crate::pdf::{MeasuredPage, EXTRACTOR_VERSION};
+use crate::reader::ReaderFiles;
 use crate::{
     builtin_templates, validate_workflow, CacheCleanup, GenerationOverride, RunStatus,
     WorkflowDefinition, WorkflowReviewUpdate, WorkflowRun,
@@ -6,7 +7,7 @@ use crate::{
 use parking_lot::Mutex;
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 use salt_crdt::VaultStore;
-use salt_types::{now_utc_ms, PdfPageText, SaltError, SaltResult, WorkflowCommitReceipt};
+use salt_types::{now_utc_ms, PdfPageText, ReaderPrefs, SaltError, SaltResult, WorkflowCommitReceipt};
 use serde::{de::DeserializeOwned, Serialize};
 use std::{
     collections::HashSet,
@@ -20,6 +21,7 @@ pub const DEFAULT_CACHE_BYTES: u64 = 64 * 1024 * 1024;
 pub struct WorkflowStore {
     conn: Mutex<Connection>,
     snapshot_dir: PathBuf,
+    pub(crate) reader_files: ReaderFiles,
     pub(crate) commit_lock: Mutex<()>,
 }
 
@@ -57,6 +59,12 @@ impl WorkflowStore {
                 pdf_sha256 TEXT NOT NULL,
                 PRIMARY KEY (material_id, pdf_sha256)
             );
+            CREATE TABLE IF NOT EXISTS reader_prefs (
+                material_id TEXT NOT NULL,
+                source_hash TEXT NOT NULL,
+                prefs_json TEXT NOT NULL,
+                PRIMARY KEY (material_id, source_hash)
+            );
             CREATE TABLE IF NOT EXISTS workflow_templates (
                 template_id TEXT PRIMARY KEY,
                 definition_json TEXT NOT NULL
@@ -88,12 +96,16 @@ impl WorkflowStore {
             );
             CREATE INDEX IF NOT EXISTS workflow_runs_material ON workflow_runs(material_id, created_at_utc);
         ").map_err(db_error)?;
+        conn.execute_batch(crate::recall::RECALL_SCHEMA_SQL)
+            .map_err(db_error)?;
         let store = Self {
             conn: Mutex::new(conn),
             snapshot_dir,
+            reader_files: ReaderFiles::open(&local)?,
             commit_lock: Mutex::new(()),
         };
         store.recover(vault)?;
+        store.recover_recalls(vault)?;
         store.cleanup_material_cache(None, None)?;
         Ok(store)
     }
@@ -121,6 +133,13 @@ impl WorkflowStore {
             }
             Ok(())
         })
+    }
+
+    pub(crate) fn recall_tx<T>(
+        &self,
+        operation: impl FnOnce(&Transaction<'_>) -> SaltResult<T>,
+    ) -> SaltResult<T> {
+        self.transaction(operation)
     }
 
     fn transaction<T>(
@@ -393,6 +412,39 @@ impl WorkflowStore {
         Ok(())
     }
 
+    pub fn reader_prefs_for_source(
+        &self,
+        material_id: &str,
+        source_hash: &str,
+    ) -> SaltResult<Option<ReaderPrefs>> {
+        self.conn
+            .lock()
+            .query_row(
+                "SELECT prefs_json FROM reader_prefs WHERE material_id=?1 AND source_hash=?2",
+                params![material_id, source_hash],
+                |row| decode(row, 0),
+            )
+            .optional()
+            .map_err(db_error)
+    }
+
+    pub(crate) fn save_reader_prefs_for_source(
+        &self,
+        material_id: &str,
+        source_hash: &str,
+        prefs: &ReaderPrefs,
+    ) -> SaltResult<()> {
+        self.conn
+            .lock()
+            .execute(
+                "INSERT INTO reader_prefs VALUES (?1,?2,?3)
+             ON CONFLICT(material_id,source_hash) DO UPDATE SET prefs_json=excluded.prefs_json",
+                params![material_id, source_hash, encode(prefs)?],
+            )
+            .map_err(db_error)?;
+        Ok(())
+    }
+
     pub(crate) fn cached_page(
         &self,
         material: &str,
@@ -460,12 +512,12 @@ impl WorkflowStore {
         })
     }
 
-    pub fn cleanup_material_cache(
+    pub(crate) fn trim_page_cache(
         &self,
         material_id: Option<&str>,
         max_cache_bytes: Option<u64>,
-    ) -> SaltResult<CacheCleanup> {
-        let (removed_pages, remaining_bytes) = self.transaction(|tx| {
+    ) -> SaltResult<(u64, u64)> {
+        self.transaction(|tx| {
             let mut removed = 0;
             if let Some(id) = material_id {
                 removed += tx.execute("DELETE FROM pdf_page_cache WHERE pdf_sha256 IN (
@@ -490,7 +542,15 @@ impl WorkflowStore {
             tx.execute("DELETE FROM pdf_cache_materials WHERE NOT EXISTS (
                 SELECT 1 FROM pdf_page_cache WHERE pdf_page_cache.pdf_sha256=pdf_cache_materials.pdf_sha256)", []).map_err(db_error)?;
             Ok((removed as u64, bytes))
-        })?;
+        })
+    }
+
+    pub fn cleanup_material_cache(
+        &self,
+        material_id: Option<&str>,
+        max_cache_bytes: Option<u64>,
+    ) -> SaltResult<CacheCleanup> {
+        let (removed_pages, remaining_bytes) = self.trim_page_cache(material_id, max_cache_bytes)?;
 
         // Serialize the live-set check with run insertion so GC cannot remove a
         // snapshot whose creator has just registered its run.
@@ -588,7 +648,7 @@ fn write_run(tx: &Transaction<'_>, run: &WorkflowRun) -> SaltResult<()> {
     Ok(())
 }
 
-fn remove_file(path: &Path) -> SaltResult<bool> {
+pub(crate) fn remove_file(path: &Path) -> SaltResult<bool> {
     #[cfg(windows)]
     if let Ok(metadata) = fs::symlink_metadata(path) {
         let mut permissions = metadata.permissions();
@@ -607,7 +667,7 @@ fn remove_file(path: &Path) -> SaltResult<bool> {
 pub(crate) fn io_error(error: std::io::Error) -> SaltError {
     SaltError::Io(error.to_string())
 }
-fn db_error(error: rusqlite::Error) -> SaltError {
+pub(crate) fn db_error(error: rusqlite::Error) -> SaltError {
     SaltError::Database(error.to_string())
 }
 fn encode<T: Serialize>(value: &T) -> SaltResult<String> {

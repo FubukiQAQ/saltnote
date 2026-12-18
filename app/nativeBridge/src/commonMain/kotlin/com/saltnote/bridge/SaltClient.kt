@@ -108,6 +108,86 @@ interface SaltNoteClient : AutoCloseable {
     fun commitWorkflowReview(runId: String, expectedDraftRevision: UInt): WorkflowCommitResult
     fun resolveMaterialSource(materialId: String, refId: String, stagedLocalPath: String? = null): ResolvedMaterialSource
     fun getCardMaterialSources(pageId: String, cardId: String): List<CardMaterialSourceSummary>
+    fun listMaterialBacklinks(request: ListMaterialBacklinksRequest): ListMaterialBacklinksResult
+    fun getMaterialAtlas(request: MaterialAtlasRequestDto): MaterialAtlasSummaryDto
+    fun getMaterialAtlasPageDetail(
+        materialId: String,
+        sourceHash: String,
+        pageIndex: Int,
+        asOfUtcMs: Long? = null,
+        includePrivate: Boolean = false,
+    ): AtlasPageDetailDto
+    fun attachCardMaterialSources(pageId: String, cardId: String, refIds: List<String>): List<CardMaterialSourceSummary>
+    fun rebuildStudyIndex()
+
+    /** Open and read operations perform blocking I/O. Use a worker thread. */
+    fun openPdfReader(
+        materialId: String,
+        expectedHash: String? = null,
+        stagedPath: String? = null,
+    ): ReaderSessionDto
+    fun closePdfReader(sessionId: String)
+    fun preparePdfReaderStage(materialId: String, boundUri: String): String
+    fun discardPdfReaderStage(stagedPath: String)
+    fun readPdfPage(sessionId: String, pageIndex: Int): PdfPageReadResultDto
+    fun getPdfPageOverlay(sessionId: String, pageIndex: Int): PdfPageOverlayDto
+    fun applyPdfAnnotation(
+        sessionId: String, pageIndex: Int, operationId: String, request: ApplyPdfAnnotationRequest,
+    ): StudyCommitReceipt
+    fun appendPdfInk(
+        sessionId: String, pageIndex: Int, operationId: String, strokes: List<PdfInkStrokeInput>,
+    ): StudyCommitReceipt
+    fun erasePdfInk(
+        sessionId: String, pageIndex: Int, operationId: String, request: ErasePdfInkRequest,
+    ): StudyCommitReceipt
+    fun createMaterialCitation(
+        sessionId: String, operationId: String, request: CreateMaterialCitationRequest,
+        recheckStagedPath: String? = null,
+    ): MaterialCitationResult
+    fun commitMaterialExcerpt(
+        sessionId: String, operationId: String, request: CommitMaterialExcerptRequest,
+        recheckStagedPath: String? = null,
+    ): StudyCommitResult
+    fun getMaterialLinkedCounts(materialId: String): MaterialLinkedCounts
+    /** Resume with the same current page and the previous result's next page index. */
+    fun searchPdfText(
+        sessionId: String,
+        requestId: String,
+        query: String,
+        currentPageIndex: Int? = null,
+        startPageIndex: Int? = null,
+        listener: StudyProgressListener,
+    ): PdfSearchResultDto
+    fun cancelStudyTask(requestId: String)
+    fun getReaderPrefs(sessionId: String): ReaderPrefsDto
+    fun saveReaderPrefs(sessionId: String, prefs: ReaderPrefsDto): ReaderPrefsDto
+    fun parseMaterialLinks(markdown: String): List<ParsedMaterialLinkDto>
+
+    // Blank Canvas Active Recall (v0.8-beta Section 7)
+    fun startRecall(request: StartRecallRequestDto): RecallAttemptDto
+    fun loadRecall(attemptId: String, includeInk: Boolean = true): RecallAttemptDto
+    fun listRecalls(request: ListRecallsRequestDto): ListRecallsResultDto
+    fun saveRecallAnswer(attemptId: String, request: SaveRecallAnswerRequestDto): RecallAttemptDto
+    fun appendRecallInk(attemptId: String, request: AppendRecallInkRequestDto): RecallAttemptDto
+    fun eraseRecallInk(attemptId: String, request: EraseRecallInkRequestDto): RecallAttemptDto
+    fun revealRecall(attemptId: String, request: RevealRecallRequestDto): RecallAttemptDto
+    fun updateRecallReview(attemptId: String, request: UpdateRecallReviewRequestDto): RecallAttemptDto
+    fun commitRecallReview(
+        attemptId: String,
+        sessionId: String? = null,
+        request: CommitRecallReviewRequestDto,
+    ): RecallCommitResultDto
+    fun discardRecall(attemptId: String)
+    fun deleteRecallRecord(pageId: String, attemptId: String)
+    fun copyRecallInkToCanvas(pageId: String, attemptId: String, title: String? = null): CanvasSnapshotDto
+    fun listRecallSimilarCards(
+        materialId: String,
+        sourceHash: String,
+        ranges: List<PageRangeDto>,
+        includePrivate: Boolean = false,
+    ): List<RecallSimilarCardHintDto>
+    fun prepareRecallEvaluation(request: PrepareRecallEvaluationRequestDto): RecallEvaluationManifestDto
+    fun evaluateRecall(request: ExecuteRecallEvaluationRequestDto): RecallAttemptDto
 
     fun getUiPrefs(): LocalUiPrefsDto
     fun saveUiPrefs(prefs: LocalUiPrefsDto)
@@ -385,6 +465,10 @@ interface SaltNoteClient : AutoCloseable {
         rescueMode: Boolean = true,
         focusPageId: String? = null,
         focusTag: String? = null,
+    ): MicroSessionPlanDto
+
+    suspend fun buildMaterialReviewSession(
+        request: MaterialReviewSessionRequestDto,
     ): MicroSessionPlanDto
 
     fun redactLogText(raw: String): String

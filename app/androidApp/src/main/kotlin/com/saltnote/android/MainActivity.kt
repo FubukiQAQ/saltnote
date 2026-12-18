@@ -162,6 +162,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         SaltClientRegistry.isMainActivityActive.set(false)
+        appState?.onAppPaused()
         super.onPause()
         runCatching { appState?.flushPendingDraftsBlocking() }
         runCatching { appState?.client?.flushDeltas() }

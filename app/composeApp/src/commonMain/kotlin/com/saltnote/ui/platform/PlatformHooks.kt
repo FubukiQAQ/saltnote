@@ -2,10 +2,23 @@ package com.saltnote.ui.platform
 
 import kotlin.math.sqrt
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import com.saltnote.bridge.MaterialItemViewDto
+import com.saltnote.bridge.ReaderSessionDto
+import com.saltnote.bridge.SaltNoteClient
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import com.saltnote.bridge.StrokeSample
 import com.saltnote.ui.i18n.SaltStrings
 import com.saltnote.ui.theme.SaltFontFamilies
@@ -57,6 +70,122 @@ expect suspend fun renderPdfPageBitmap(
     targetWidthPx: Int,
     maxPixels: Int = MAX_PDF_PREVIEW_PIXELS,
 ): PdfPageRenderResult
+
+data class PdfRenderedPage(val bitmap: ImageBitmap, val byteCount: Long)
+
+interface PdfRenderSession {
+    val pageCount: Int
+    suspend fun renderPage(pageIndex: Int, targetWidthPx: Int): PdfRenderedPage?
+    suspend fun renderThumbnail(pageIndex: Int, targetWidthPx: Int): PdfRenderedPage?
+    fun setVisiblePage(pageIndex: Int) {}
+    fun trimPrefetchCache(keepPageIndex: Int)
+    suspend fun close()
+}
+
+/** Open on an I/O dispatcher. The caller owns the returned handle. */
+expect fun openPdfRenderSession(renderPath: String): PdfRenderSession?
+
+/** Open on an I/O dispatcher. Android resolves local content URI bindings here. */
+internal expect fun openPlatformPdfReader(
+    client: SaltNoteClient,
+    material: MaterialItemViewDto,
+    expectedHash: String?,
+): ReaderSessionDto
+
+internal const val MAX_READER_PAGE_PIXELS = 2_000_000
+
+internal class CachedPdfRenderSession(
+    override val pageCount: Int,
+    private val byteBudget: Long,
+    private val drawPage: (Int, Int) -> PdfRenderedPage?,
+    private val closeRenderer: () -> Unit,
+) : PdfRenderSession {
+    private data class Key(val index: Int, val width: Int, val thumbnail: Boolean)
+
+    private val rendererLock = Mutex()
+    private val pendingTrim = MutableStateFlow<Int?>(null)
+    private val cache = linkedMapOf<Key, PdfRenderedPage>()
+    private var bytes = 0L
+    private val focusPage = MutableStateFlow(0)
+    private var closed = false
+
+    internal fun cachedByteCount(): Long = bytes
+
+    override suspend fun renderPage(pageIndex: Int, targetWidthPx: Int) =
+        render(Key(pageIndex, targetWidthPx, false))
+
+    override suspend fun renderThumbnail(pageIndex: Int, targetWidthPx: Int) =
+        render(Key(pageIndex, targetWidthPx, true))
+
+    private suspend fun render(key: Key): PdfRenderedPage? = withContext(Dispatchers.IO) {
+        rendererLock.withLock {
+            if (closed || key.index !in 0 until pageCount || key.width <= 0) return@withLock null
+            try {
+                val existing = cache.remove(key)
+                if (existing != null) {
+                    cache[key] = existing
+                    return@withLock existing
+                }
+                val rendered = drawPage(key.index, key.width) ?: return@withLock null
+                cache[key] = rendered
+                bytes += rendered.byteCount
+                while (bytes > byteBudget) {
+                    // Map order is least to most recently used. Prefer evicting distant pages.
+                    val victim = cache.keys.maxBy { kotlin.math.abs(it.index - focusPage.value) }
+                    bytes -= cache.remove(victim)!!.byteCount
+                }
+                rendered
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            } finally {
+                applyPendingTrim()
+            }
+        }
+    }
+
+    override fun setVisiblePage(pageIndex: Int) {
+        focusPage.value = pageIndex
+    }
+
+    override fun trimPrefetchCache(keepPageIndex: Int) {
+        pendingTrim.value = keepPageIndex
+        if (!rendererLock.tryLock()) {
+            CoroutineScope(Dispatchers.IO).launch { rendererLock.withLock { applyPendingTrim() } }
+            return
+        }
+        try {
+            applyPendingTrim()
+        } finally {
+            rendererLock.unlock()
+        }
+    }
+
+    private fun applyPendingTrim() {
+        val keep = pendingTrim.getAndUpdate { null } ?: return
+        focusPage.value = keep
+        val entries = cache.iterator()
+        while (entries.hasNext()) {
+            val (key, page) = entries.next()
+            if (key.index != keep) {
+                bytes -= page.byteCount
+                entries.remove()
+            }
+        }
+    }
+
+    override suspend fun close() = withContext(Dispatchers.IO + NonCancellable) {
+        rendererLock.withLock {
+            if (!closed) {
+                closed = true
+                cache.clear()
+                bytes = 0
+                closeRenderer()
+            }
+        }
+    }
+}
 
 internal fun pdfPreviewScale(width: Double, height: Double, targetWidth: Int, maxPixels: Int): Double? {
     if (!width.isFinite() || !height.isFinite() || width <= 0 || height <= 0 || targetWidth <= 0 || maxPixels <= 0) {
@@ -206,8 +335,33 @@ expect fun PlatformInkSurface(
     zoom: Float,
     stylusOnlyMode: Boolean = false,
     allowTouchScrollPassThrough: Boolean = false,
+    inkBounds: Rect? = null,
     onPanZoom: (dx: Float, dy: Float, zoomFactor: Float, pivotX: Float, pivotY: Float) -> Unit,
     onStrokeCompleted: (worldPoints: List<StrokeSample>) -> Unit,
     onEraserMove: (worldX: Float, worldY: Float) -> Unit,
     onInkingStateChanged: (Boolean) -> Unit = {},
 )
+
+/** Run a source-verified write with a fresh controlled stage for content URIs. Call on IO. */
+internal expect fun <T> withLivePdfSource(
+    client: SaltNoteClient,
+    material: MaterialItemViewDto,
+    action: (String?) -> T,
+): T
+
+internal data class CroppedImagePayload(
+    val widthPx: Int,
+    val heightPx: Int,
+    val mimeType: String,
+    val imageBase64: String,
+)
+
+/** Crops a normalized rectangle directly from a rendered original PDF page bitmap (excluding UI/ink overlays). */
+internal expect fun cropPdfBitmapToPngBase64(
+    bitmap: ImageBitmap,
+    rect: com.saltnote.bridge.NormalizedRectDto,
+    maxLongEdge: Int = 1280,
+): CroppedImagePayload?
+
+/** Decodes a base64 PNG/WebP preview slice returned by Rust into an ImageBitmap. */
+internal expect fun decodeBase64ImageBitmap(base64: String): ImageBitmap?

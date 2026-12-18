@@ -755,6 +755,11 @@ fun SyncScreen(state: SaltAppState) {
                         ) { Text(strings.exportLabel) }
                     },
                 )
+                Text(
+                    text = strings.v08BetaStrings.markdownExportStudyNotice,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }

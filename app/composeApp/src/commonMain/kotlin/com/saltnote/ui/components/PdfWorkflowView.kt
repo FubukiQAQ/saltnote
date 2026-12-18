@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -131,6 +132,16 @@ internal fun PdfWorkflowWorkspace(state: PdfWorkflowState, splitReview: Boolean)
                         }
                     }
                     TextButton(onClick = state::cancel, enabled = state.runId != null && !state.busy) { Text(labels.cancel) }
+                }
+            }
+            state.choosingReaderRun -> Column(
+                Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(labels.priorRuns, style = MaterialTheme.typography.titleSmall)
+                SavedWorkflowRuns(state, labels, enabled = !state.busy)
+                Button(onClick = state::startNewReaderRun, modifier = Modifier.heightIn(min = 48.dp), enabled = !state.busy) {
+                    Text(LocalSaltStrings.current.v08BetaStrings.newWorkflowRun)
                 }
             }
             state.configuring -> Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
@@ -256,12 +267,17 @@ private fun WorkflowConfig(state: PdfWorkflowState, labels: SaltV07BetaStrings) 
         }
         if (state.availableRuns.isNotEmpty()) {
             Text(labels.priorRuns, style = MaterialTheme.typography.titleSmall)
-            state.availableRuns.forEach { run ->
-                TextButton(onClick = { state.resume(run.runId) }, enabled = enabled) {
-                    val range = run.input.pageRange ?: labels.allPages
-                    Text("${labels.runStatus(run.status)} · $range · ${run.input.providerId}")
-                }
-            }
+            SavedWorkflowRuns(state, labels, enabled)
+        }
+    }
+}
+
+@Composable
+private fun SavedWorkflowRuns(state: PdfWorkflowState, labels: SaltV07BetaStrings, enabled: Boolean) {
+    state.availableRuns.forEach { run ->
+        TextButton(onClick = { state.resume(run.runId) }, modifier = Modifier.heightIn(min = 48.dp), enabled = enabled) {
+            val range = run.input.pageRange ?: labels.allPages
+            Text("${labels.resume} · ${labels.runStatus(run.status)} · $range · ${run.input.providerId}")
         }
     }
 }

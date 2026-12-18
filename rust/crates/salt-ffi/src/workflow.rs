@@ -2,7 +2,7 @@ use super::{FfiError, SaltEngine, GLOBAL_RUNTIME};
 use parking_lot::Mutex;
 use salt_crdt::VaultStore;
 use salt_router::SaltRouter;
-use salt_types::{redact_sensitive_text, CardMaterialSourceSummary, SaltError, SaltResult};
+use salt_types::{redact_sensitive_text, ListMaterialBacklinksRequest, SaltError, SaltResult};
 use salt_workflow::{node_descriptors, validate_workflow, RunStatus, WorkflowRun, WorkflowStore};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::json;
@@ -331,13 +331,30 @@ impl SaltEngine {
         page_id: String,
         card_id: String,
     ) -> Result<String, FfiError> {
-        let sources: Vec<_> = self
+        encode_json(&self.vault.get_card_material_sources(&page_id, &card_id))
+    }
+
+    pub fn list_material_backlinks_json(&self, request_json: String) -> Result<String, FfiError> {
+        let request: ListMaterialBacklinksRequest = parse_json(&request_json)?;
+        encode_json(&self.intel.list_material_backlinks(&self.vault, &request)?)
+    }
+
+    pub fn attach_card_material_sources(
+        &self,
+        page_id: String,
+        card_id: String,
+        ref_ids: Vec<String>,
+    ) -> Result<String, FfiError> {
+        let sources = self
             .vault
-            .get_card_source_refs(&page_id, &card_id)
-            .into_iter()
-            .map(CardMaterialSourceSummary::from)
-            .collect();
+            .attach_card_material_sources(&page_id, &card_id, &ref_ids)?;
+        let _ = self.intel.refresh_card_outputs(&self.vault, &page_id);
         encode_json(&sources)
+    }
+
+    pub fn rebuild_study_index(&self) -> Result<(), FfiError> {
+        self.intel.rebuild_from_vault(&self.vault)?;
+        Ok(())
     }
 }
 

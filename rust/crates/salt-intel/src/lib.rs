@@ -1,16 +1,21 @@
+mod atlas;
+mod material_links;
+
 use fsrs::{MemoryState, DEFAULT_PARAMETERS, FSRS};
 use parking_lot::Mutex;
 use rusqlite::{params, Connection};
 use salt_canvas::extract_markdown_context;
 use salt_crdt::{combine_documents_for_search, DocChangeEvent, VaultStore, MAIN_DOC_ID};
 use salt_types::{
-    decode_page_tags, encode_page_tags, new_ulid, now_utc_ms, sha256_hex, FlashCard, FsrsCardState,
-    GroundingChunk, InboxPageSuggestion, LearningInsightsSummary, MicroSessionPlan, PageMeta,
-    PageSnapshot, RelatedNoteSpark, ReviewCardView, ReviewLog, ReviewRating, SaltError, SaltResult,
-    SearchHit, TopicMasteryStat,
+    decode_page_tags, encode_page_tags, new_ulid, now_utc_ms, sha256_hex,
+    CardMaterialSourceSummary, FlashCard, FsrsCardState, GroundingChunk, InboxPageSuggestion,
+    LearningInsightsSummary, MicroSessionPlan, PageMeta, PageSnapshot, RelatedNoteSpark,
+    ReviewCardView, ReviewLog, ReviewRating, ReviewScope, SaltError, SaltResult, SearchHit,
+    TopicMasteryStat,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 /// Deduplication window for concurrent cross-device reviews of the same card (15 minutes).
@@ -24,6 +29,7 @@ pub struct IntelEngine {
     conn: Mutex<Connection>,
     vault: Mutex<Option<Weak<VaultStore>>>,
     refresh_lock: Mutex<()>,
+    index_needs_rebuild: AtomicBool,
 }
 
 impl IntelEngine {
@@ -121,57 +127,68 @@ impl IntelEngine {
             )
             .map_err(db_error)?;
         }
+        material_links::init_schema(&tx)?;
         tx.commit().map_err(db_error)?;
 
         Ok(Self {
             conn: Mutex::new(conn),
             vault: Mutex::new(None),
             refresh_lock: Mutex::new(()),
+            index_needs_rebuild: AtomicBool::new(false),
         })
     }
 
-    /// Rebuilds the entire local FTS5 index and FSRS derived state from `VaultStore`.
+    /// Rebuilds the local search, FSRS and material backlinks indexes from Vault state.
     pub fn rebuild_from_vault(&self, vault: &VaultStore) -> SaltResult<()> {
-        {
-            let mut conn = self.conn.lock();
-            let tx = conn.transaction().map_err(db_error)?;
-            tx.execute_batch(
-                "DELETE FROM pages_meta; DELETE FROM pages_fts;
-                DELETE FROM page_chunks; DELETE FROM chunks_fts; DELETE FROM fsrs_card_state;",
-            )
-            .map_err(db_error)?;
-            for snap in vault
-                .list_pages()
-                .into_iter()
-                .filter_map(|page| vault.get_page_snapshot(&page.meta.page_id).ok())
-                .filter(|snap| !snap.meta.is_deleted)
-            {
-                let (body, chunks) = snapshot_index_content(&snap);
-                write_page_index(&tx, &snap.meta, &body, &chunks)?;
-            }
-            prune_embeddings(&tx)?;
-            tx.commit().map_err(db_error)?;
-        }
-        let (cards, logs) = vault.get_all_cards_and_logs();
-        self.replay_and_store_fsrs(&cards, &logs)?;
-        Ok(())
+        let _refresh = self.refresh_lock.lock();
+        let result = self.rebuild_indexes(vault);
+        self.index_needs_rebuild
+            .store(result.is_err(), Ordering::Release);
+        result
     }
 
-    /// Removes a deleted page from FTS5 search index and removes its flashcards from FSRS state.
-    pub fn remove_page(&self, page_id: &str) -> SaltResult<()> {
+    fn rebuild_indexes(&self, vault: &VaultStore) -> SaltResult<()> {
         let mut conn = self.conn.lock();
         let tx = conn.transaction().map_err(db_error)?;
-        for sql in [
-            "DELETE FROM pages_meta WHERE page_id = ?1",
-            "DELETE FROM pages_fts WHERE page_id = ?1",
-            "DELETE FROM fsrs_card_state WHERE page_id = ?1",
-            "DELETE FROM page_chunks WHERE page_id = ?1",
-            "DELETE FROM chunks_fts WHERE page_id = ?1",
-        ] {
-            tx.execute(sql, [page_id]).map_err(db_error)?;
+        tx.execute_batch(
+            "DELETE FROM pages_meta; DELETE FROM pages_fts;
+             DELETE FROM page_chunks; DELETE FROM chunks_fts; DELETE FROM fsrs_card_state;",
+        )
+        .map_err(db_error)?;
+        material_links::clear(&tx)?;
+        let page_ids: Vec<_> = vault
+            .study_projection_reader()
+            .page_ids()
+            .map(str::to_owned)
+            .collect();
+        for page_id in page_ids {
+            let projection = vault.get_page_study_projection(&page_id)?;
+            if projection.deleted {
+                continue;
+            }
+            let snap = vault.get_page_snapshot(&page_id)?;
+            if !snap.meta.is_deleted {
+                let (body, chunks) = snapshot_index_content(&snap);
+                write_page_index(&tx, &snap.meta, &body, &chunks)?;
+                material_links::write_page(&tx, &projection)?;
+            }
         }
+        let (cards, logs) = vault.get_all_cards_and_logs();
+        Self::store_fsrs(&tx, &cards, &logs)?;
         prune_embeddings(&tx)?;
         tx.commit().map_err(db_error)
+    }
+
+    /// Removes a deleted page from all local derived indexes.
+    pub fn remove_page(&self, page_id: &str) -> SaltResult<()> {
+        let _refresh = self.refresh_lock.lock();
+        let result = (|| {
+            let mut conn = self.conn.lock();
+            let tx = conn.transaction().map_err(db_error)?;
+            remove_indexed_page(&tx, page_id)?;
+            tx.commit().map_err(db_error)
+        })();
+        self.record_refresh_result(result)
     }
 
     /// Subscribes to `salt-crdt` `DocChangeEvent` broadcast in a background Tokio task.
@@ -187,20 +204,18 @@ impl IntelEngine {
                 else {
                     break;
                 };
-                let _refresh = engine.refresh_lock.lock();
                 match event {
-                    Ok(DocChangeEvent::PageUpdated { page_id, .. }) => {
-                        if let Ok(snap) = vault.get_page_snapshot(&page_id) {
-                            let _ = engine.index_page_snapshot(&snap);
-                        }
-                    }
-                    Ok(DocChangeEvent::PageDeleted { page_id }) => {
-                        let _ = engine.remove_page(&page_id);
+                    Ok(
+                        DocChangeEvent::PageUpdated { page_id, .. }
+                        | DocChangeEvent::PageDeleted { page_id },
+                    ) => {
+                        let _ = engine.refresh_page_index(&vault, &page_id);
                     }
                     Ok(DocChangeEvent::CardsUpdated { page_id, .. }) => {
-                        if let Ok((cards, logs)) = vault.get_page_cards_and_logs(&page_id) {
-                            let _ = engine.replay_and_store_fsrs(&cards, &logs);
-                        }
+                        let _ = engine.refresh_card_outputs(&vault, &page_id);
+                    }
+                    Ok(DocChangeEvent::MaterialStudyUpdated { page_id, .. }) => {
+                        let _ = engine.refresh_material_study(&vault, &page_id);
                     }
                     Ok(DocChangeEvent::InboxUpdated) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
@@ -221,13 +236,76 @@ impl IntelEngine {
         self.replace_page_index(meta, body_markdown, &chunks)
     }
 
+    /// Reads and indexes the latest snapshot in the same order as background refreshes.
+    pub fn refresh_page_index(&self, vault: &VaultStore, page_id: &str) -> SaltResult<()> {
+        self.refresh_vault_page(vault, page_id, true, false)
+            .map(drop)
+    }
+
     pub fn refresh_workflow_outputs(&self, vault: &VaultStore, page_id: &str) -> SaltResult<()> {
+        self.refresh_vault_page(vault, page_id, true, true)
+            .map(drop)
+    }
+
+    pub fn refresh_card_outputs(
+        &self,
+        vault: &VaultStore,
+        page_id: &str,
+    ) -> SaltResult<Vec<FsrsCardState>> {
+        self.refresh_vault_page(vault, page_id, false, true)
+    }
+
+    pub fn refresh_material_study(&self, vault: &VaultStore, page_id: &str) -> SaltResult<()> {
+        self.refresh_vault_page(vault, page_id, false, false)
+            .map(drop)
+    }
+
+    fn refresh_vault_page(
+        &self,
+        vault: &VaultStore,
+        page_id: &str,
+        update_search: bool,
+        update_cards: bool,
+    ) -> SaltResult<Vec<FsrsCardState>> {
         let _refresh = self.refresh_lock.lock();
-        let snapshot = vault.get_page_snapshot(page_id)?;
-        let index = self.index_page_snapshot(&snapshot);
-        let (cards, logs) = vault.get_page_cards_and_logs(page_id)?;
-        let fsrs = self.replay_and_store_fsrs(&cards, &logs);
-        index.and(fsrs.map(|_| ()))
+        let result = (|| {
+            let projection = vault.get_page_study_projection(page_id)?;
+            let mut conn = self.conn.lock();
+            let tx = conn.transaction().map_err(db_error)?;
+            let mut states = Vec::new();
+            if projection.deleted {
+                remove_indexed_page(&tx, page_id)?;
+            } else {
+                material_links::remove_page(&tx, page_id)?;
+                material_links::write_page(&tx, &projection)?;
+                if update_search {
+                    let snap = vault.get_page_snapshot(page_id)?;
+                    if snap.meta.is_deleted {
+                        remove_indexed_page(&tx, page_id)?;
+                    } else {
+                        let (body, chunks) = snapshot_index_content(&snap);
+                        replace_search_index(&tx, &snap.meta, &body, &chunks)?;
+                    }
+                }
+                if update_cards {
+                    match vault.get_page_cards_and_logs(page_id) {
+                        Ok((cards, logs)) => states = Self::store_fsrs(&tx, &cards, &logs)?,
+                        Err(SaltError::PageNotFound(_)) => remove_indexed_page(&tx, page_id)?,
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+            tx.commit().map_err(db_error)?;
+            Ok(states)
+        })();
+        self.record_refresh_result(result)
+    }
+
+    fn record_refresh_result<T>(&self, result: SaltResult<T>) -> SaltResult<T> {
+        if result.is_err() {
+            self.index_needs_rebuild.store(true, Ordering::Release);
+        }
+        result
     }
 
     pub fn index_page_snapshot(&self, snap: &PageSnapshot) -> SaltResult<()> {
@@ -246,17 +324,7 @@ impl IntelEngine {
         }
         let mut conn = self.conn.lock();
         let tx = conn.transaction().map_err(db_error)?;
-        tx.execute("DELETE FROM pages_fts WHERE page_id = ?1", [&meta.page_id])
-            .map_err(db_error)?;
-        tx.execute("DELETE FROM chunks_fts WHERE page_id = ?1", [&meta.page_id])
-            .map_err(db_error)?;
-        tx.execute(
-            "DELETE FROM page_chunks WHERE page_id = ?1",
-            [&meta.page_id],
-        )
-        .map_err(db_error)?;
-        write_page_index(&tx, meta, body, chunks)?;
-        prune_embeddings(&tx)?;
+        replace_search_index(&tx, meta, body, chunks)?;
         tx.commit().map_err(db_error)
     }
 
@@ -710,6 +778,18 @@ impl IntelEngine {
         cards: &[FlashCard],
         all_logs: &[ReviewLog],
     ) -> SaltResult<Vec<FsrsCardState>> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction().map_err(db_error)?;
+        let states = Self::store_fsrs(&tx, cards, all_logs)?;
+        tx.commit().map_err(db_error)?;
+        Ok(states)
+    }
+
+    fn store_fsrs(
+        conn: &Connection,
+        cards: &[FlashCard],
+        all_logs: &[ReviewLog],
+    ) -> SaltResult<Vec<FsrsCardState>> {
         let mut logs_by_card: HashMap<&str, Vec<&ReviewLog>> = HashMap::new();
         for log in all_logs {
             logs_by_card
@@ -728,12 +808,8 @@ impl IntelEngine {
             states.push(state);
         }
 
-        let conn = self.conn.lock();
-        let tx = conn
-            .unchecked_transaction()
-            .map_err(|e| SaltError::Database(e.to_string()))?;
         for (card, st) in cards.iter().zip(states.iter()) {
-            tx.execute(
+            conn.execute(
                 "INSERT INTO fsrs_card_state (
                     card_id, page_id, anchor_halo_id, front, back,
                     stability, difficulty, reps, lapses, state,
@@ -769,7 +845,6 @@ impl IntelEngine {
             )
             .map_err(|e| SaltError::Database(e.to_string()))?;
         }
-        tx.commit().map_err(|e| SaltError::Database(e.to_string()))?;
         Ok(states)
     }
 
@@ -892,7 +967,7 @@ impl IntelEngine {
             let snap = snapshots
                 .entry(card.page_id.clone())
                 .or_insert_with(|| vault.get_page_snapshot(&card.page_id).ok());
-            let sources = vault.get_card_source_refs(&card.page_id, &card.card_id);
+            let sources = vault.get_card_material_sources(&card.page_id, &card.card_id);
             summary
                 .leech_cards
                 .push(review_card_view(card, snap.as_ref(), now, sources.first()));
@@ -930,6 +1005,49 @@ impl IntelEngine {
         focus_tag: Option<&str>,
         as_of_utc_ms: Option<i64>,
     ) -> SaltResult<MicroSessionPlan> {
+        let scope = if let Some(page_id) = focus_page_id {
+            ReviewScope::Page {
+                page_id: page_id.to_owned(),
+            }
+        } else if let Some(tag) = focus_tag {
+            ReviewScope::Tag {
+                tag: tag.to_owned(),
+            }
+        } else {
+            ReviewScope::Normal
+        };
+        let mut plan = self.build_review_plan_for_scope(
+            vault,
+            &scope,
+            budget_seconds,
+            energy_level,
+            rescue_mode,
+            as_of_utc_ms,
+        )?;
+        // Preserve combined page+tag filter if both were ever passed simultaneously.
+        if let (Some(_), Some(tag)) = (focus_page_id, focus_tag) {
+            let tag = tag.trim().trim_start_matches('#').to_lowercase();
+            let matching_pages: HashSet<_> = vault
+                .list_pages()
+                .into_iter()
+                .filter(|page| tag_keys(&page.meta.tags).contains(&tag))
+                .map(|page| page.meta.page_id)
+                .collect();
+            plan.cards.retain(|card| matching_pages.contains(&card.page_id));
+            plan.total_due_count = plan.cards.len() as u32;
+        }
+        Ok(plan)
+    }
+
+    pub fn build_review_plan_for_scope(
+        &self,
+        vault: &VaultStore,
+        scope: &ReviewScope,
+        budget_seconds: u32,
+        energy_level: u8,
+        rescue_mode: bool,
+        as_of_utc_ms: Option<i64>,
+    ) -> SaltResult<MicroSessionPlan> {
         let now = as_of_utc_ms.unwrap_or_else(now_utc_ms);
         let budget = if budget_seconds == 0 {
             300
@@ -941,18 +1059,39 @@ impl IntelEngine {
         let target_count = (budget / avg_card_secs.max(1)).clamp(5, 30) as usize;
 
         let mut due = self.list_due_cards(Some(now))?;
-        if let Some(page_id) = focus_page_id {
-            due.retain(|card| card.page_id == page_id);
-        }
-        if let Some(tag) = focus_tag {
-            let tag = tag.trim().trim_start_matches('#').to_lowercase();
-            let matching_pages: HashSet<_> = vault
-                .list_pages()
-                .into_iter()
-                .filter(|page| tag_keys(&page.meta.tags).contains(&tag))
-                .map(|page| page.meta.page_id)
-                .collect();
-            due.retain(|card| matching_pages.contains(&card.page_id));
+        let mut preferred_refs_by_card: HashMap<String, Vec<String>> = HashMap::new();
+        match scope {
+            ReviewScope::Normal => {}
+            ReviewScope::Page { page_id } => {
+                due.retain(|card| card.page_id == *page_id);
+            }
+            ReviewScope::Tag { tag } => {
+                let tag = tag.trim().trim_start_matches('#').to_lowercase();
+                let matching_pages: HashSet<_> = vault
+                    .list_pages()
+                    .into_iter()
+                    .filter(|page| tag_keys(&page.meta.tags).contains(&tag))
+                    .map(|page| page.meta.page_id)
+                    .collect();
+                due.retain(|card| matching_pages.contains(&card.page_id));
+            }
+            ReviewScope::Material {
+                material_id,
+                source_hash,
+                page_ranges,
+            } => {
+                preferred_refs_by_card = self.select_scoped_material_card_ids(
+                    vault,
+                    material_id,
+                    source_hash,
+                    page_ranges,
+                )?;
+                let mut seen = HashSet::new();
+                due.retain(|card| {
+                    preferred_refs_by_card.contains_key(&card.card_id)
+                        && seen.insert(card.card_id.clone())
+                });
+            }
         }
         let total_due_count = due.len() as u32;
         if due.is_empty() {
@@ -972,8 +1111,12 @@ impl IntelEngine {
                 .entry(card.page_id.clone())
                 .or_insert_with(|| vault.get_page_snapshot(&card.page_id).ok())
                 .as_ref();
-            let source_refs = vault.get_card_source_refs(&card.page_id, &card.card_id);
-            views.push(review_card_view(card, snap_opt, now, source_refs.first()));
+            let source_refs = vault.get_card_material_sources(&card.page_id, &card.card_id);
+            let preferred = atlas::pick_preferred_source(
+                &source_refs,
+                preferred_refs_by_card.get(&card.card_id).map(Vec::as_slice),
+            );
+            views.push(review_card_view(card, snap_opt, now, preferred));
         }
 
         let mut critical_rescue: Vec<ReviewCardView> = Vec::new();
@@ -1169,7 +1312,7 @@ fn review_card_view(
     card: FsrsCardState,
     snap_opt: Option<&PageSnapshot>,
     now: i64,
-    material_source: Option<&salt_types::MaterialSourceRef>,
+    material_source: Option<&CardMaterialSourceSummary>,
 ) -> ReviewCardView {
     let source_page_title = snap_opt
         .map(|s| s.meta.title.clone())
@@ -1421,6 +1564,37 @@ fn snapshot_index_content(snap: &PageSnapshot) -> (String, Vec<ChunkRecord>) {
         }
     }
     (body, chunks)
+}
+
+fn remove_indexed_page(conn: &Connection, page_id: &str) -> SaltResult<()> {
+    for sql in [
+        "DELETE FROM pages_meta WHERE page_id = ?1",
+        "DELETE FROM pages_fts WHERE page_id = ?1",
+        "DELETE FROM fsrs_card_state WHERE page_id = ?1",
+        "DELETE FROM page_chunks WHERE page_id = ?1",
+        "DELETE FROM chunks_fts WHERE page_id = ?1",
+    ] {
+        conn.execute(sql, [page_id]).map_err(db_error)?;
+    }
+    material_links::remove_page(conn, page_id)?;
+    prune_embeddings(conn)
+}
+
+fn replace_search_index(
+    conn: &Connection,
+    meta: &PageMeta,
+    body: &str,
+    chunks: &[ChunkRecord],
+) -> SaltResult<()> {
+    for sql in [
+        "DELETE FROM pages_fts WHERE page_id = ?1",
+        "DELETE FROM chunks_fts WHERE page_id = ?1",
+        "DELETE FROM page_chunks WHERE page_id = ?1",
+    ] {
+        conn.execute(sql, [&meta.page_id]).map_err(db_error)?;
+    }
+    write_page_index(conn, meta, body, chunks)?;
+    prune_embeddings(conn)
 }
 
 fn write_page_index(

@@ -3,18 +3,21 @@ use lopdf::{
     ObjectId, Stream,
 };
 use salt_crdt::MAX_VAULT_MATERIAL_BYTES;
-use salt_types::{PdfErrorCode, PdfPageStatus, PdfPageText, PdfParagraph, SaltError, SaltResult};
+use salt_types::{
+    PageGeometry, PdfErrorCode, PdfPageStatus, PdfPageText, PdfParagraph, SaltError, SaltResult,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File},
-    io::{self, Read},
+    io::{self, Read, Write},
     path::Path,
 };
 use tokio_util::sync::CancellationToken;
 
 pub const EXTRACTOR_VERSION: u32 = 1;
+pub const MAX_PDF_FILE_BYTES: u64 = MAX_VAULT_MATERIAL_BYTES;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -103,34 +106,47 @@ pub(crate) fn read_pdf_file(
     retain_bytes: bool,
     cancel: &CancellationToken,
 ) -> SaltResult<(String, Vec<u8>)> {
-    let meta = file.metadata().map_err(file_error)?;
+    let mut bytes = Vec::new();
+    let hash = if retain_bytes {
+        stream_pdf_file(file, &mut bytes, cancel, file_error)?
+    } else {
+        stream_pdf_file(file, io::sink(), cancel, file_error)?
+    };
+    Ok((hash, bytes))
+}
+
+/// Hashes exactly the bytes written to the destination, even if a mutable source grows.
+pub(crate) fn stream_pdf_file(
+    file: File,
+    mut destination: impl Write,
+    cancel: &CancellationToken,
+    map_io: fn(io::Error) -> SaltError,
+) -> SaltResult<String> {
+    let meta = file.metadata().map_err(map_io)?;
     if !meta.is_file() {
         return Err(PdfErrorCode::FileMissing.error("The PDF source is not a regular file"));
     }
-    if meta.len() > MAX_VAULT_MATERIAL_BYTES {
+    if meta.len() > MAX_PDF_FILE_BYTES {
         return Err(budget_exceeded("file size (100 MiB)"));
     }
-    let mut reader = file.take(MAX_VAULT_MATERIAL_BYTES + 1);
+    let mut reader = file.take(MAX_PDF_FILE_BYTES + 1);
     let mut buffer = [0; 64 * 1024];
-    let mut bytes = Vec::new();
     let mut hasher = Sha256::new();
     let mut total = 0;
     loop {
         check_cancel(cancel)?;
-        let count = reader.read(&mut buffer).map_err(file_error)?;
+        let count = reader.read(&mut buffer).map_err(map_io)?;
         if count == 0 {
             break;
         }
         total += count as u64;
-        if total > MAX_VAULT_MATERIAL_BYTES {
+        if total > MAX_PDF_FILE_BYTES {
             return Err(budget_exceeded("file size (100 MiB)"));
         }
         hasher.update(&buffer[..count]);
-        if retain_bytes {
-            bytes.extend_from_slice(&buffer[..count]);
-        }
+        destination.write_all(&buffer[..count]).map_err(map_io)?;
     }
-    Ok((format!("{:x}", hasher.finalize()), bytes))
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 pub(crate) struct PdfDocument {
@@ -157,7 +173,11 @@ impl PdfDocument {
         if doc.is_encrypted() || doc.was_encrypted() {
             return Err(PdfErrorCode::Encrypted.error("Encrypted PDFs are not supported"));
         }
-        let pages: Vec<_> = doc.page_iter().collect();
+        let mut pages = Vec::new();
+        // The PDF's declared /Count is untrusted and feeds lopdf's iterator size hint.
+        for page in doc.page_iter() {
+            pages.push(page);
+        }
         if pages.is_empty() {
             return Err(PdfErrorCode::Corrupted.error("The PDF has no readable page tree"));
         }
@@ -166,6 +186,136 @@ impl PdfDocument {
 
     pub(crate) fn page_count(&self) -> u32 {
         self.pages.len() as u32
+    }
+
+    pub(crate) fn reader_geometries(&self) -> SaltResult<Vec<PageGeometry>> {
+        let corrupt = || PdfErrorCode::Corrupted.error("Invalid PDF page tree");
+        let root = self
+            .doc
+            .catalog()
+            .and_then(|catalog| catalog.get(b"Pages"))
+            .and_then(Object::as_reference)
+            .and_then(|id| self.doc.get_dictionary(id))
+            .map_err(|_| corrupt())?;
+        let count = root
+            .get_deref(b"Count", &self.doc)
+            .and_then(Object::as_i64)
+            .map_err(|_| corrupt())?;
+        let unique_pages: HashSet<_> = self.pages.iter().collect();
+        if unique_pages.len() != self.pages.len() {
+            return Err(corrupt());
+        }
+        if count != i64::from(self.page_count()) {
+            return Err(PdfErrorCode::PageCountMismatch
+                .error("The PDF page tree count does not match its pages"));
+        }
+        self.pages
+            .iter()
+            .map(|&page| self.page_geometry(page))
+            .collect()
+    }
+
+    pub(crate) fn geometry_at(&self, index: u32) -> SaltResult<PageGeometry> {
+        let id = self.pages.get(index as usize)
+            .ok_or_else(|| SaltError::InvalidInput("Physical page is outside the PDF".into()))?;
+        self.page_geometry(*id)
+    }
+
+    fn page_geometry(&self, id: ObjectId) -> SaltResult<PageGeometry> {
+        let corrupt = || PdfErrorCode::Corrupted.error("Invalid PDF page geometry");
+        let page = self.doc.get_dictionary(id).map_err(|_| corrupt())?;
+        let user_unit = self
+            .page_attribute(page, b"UserUnit")?
+            .map(Object::as_float)
+            .transpose()
+            .map_err(|_| corrupt())?
+            .unwrap_or(1.0);
+        let mut media = None;
+        let mut crop = None;
+        let mut rotation = None;
+        let mut node = page;
+        // PDF page attributes are inherited independently from the nearest ancestor.
+        let mut visited = HashSet::from([id]);
+        loop {
+            if media.is_none() {
+                media = self
+                    .page_attribute(node, b"MediaBox")?
+                    .map(|value| self.page_box(value))
+                    .transpose()?;
+            }
+            if crop.is_none() {
+                crop = self
+                    .page_attribute(node, b"CropBox")?
+                    .map(|value| self.page_box(value))
+                    .transpose()?;
+            }
+            if rotation.is_none() {
+                rotation = self
+                    .page_attribute(node, b"Rotate")?
+                    .map(Object::as_i64)
+                    .transpose()
+                    .map_err(|_| corrupt())?
+                    .map(|angle| angle.rem_euclid(360) as u16);
+            }
+            if !node.has(b"Parent") {
+                break;
+            }
+            let parent = node
+                .get(b"Parent")
+                .and_then(Object::as_reference)
+                .map_err(|_| corrupt())?;
+            if visited.len() >= 256 || !visited.insert(parent) {
+                return Err(corrupt());
+            }
+            node = self.doc.get_dictionary(parent).map_err(|_| corrupt())?;
+        }
+
+        let media = media.ok_or_else(corrupt)?;
+        let crop = crop.map_or(media, |crop| {
+            [
+                media[0].max(crop[0]),
+                media[1].max(crop[1]),
+                media[2].min(crop[2]),
+                media[3].min(crop[3]),
+            ]
+        });
+        PageGeometry::from_pdf_box(crop, rotation.unwrap_or(0), user_unit).map_err(|_| corrupt())
+    }
+
+    fn page_attribute<'a>(
+        &'a self,
+        node: &'a Dictionary,
+        key: &[u8],
+    ) -> SaltResult<Option<&'a Object>> {
+        let Some(value) = node.get(key).ok() else {
+            return Ok(None);
+        };
+        let (_, value) = self
+            .doc
+            .dereference(value)
+            .map_err(|_| PdfErrorCode::Corrupted.error("Invalid PDF page attribute"))?;
+        Ok((!matches!(value, Object::Null)).then_some(value))
+    }
+
+    fn page_box(&self, value: &Object) -> SaltResult<[f32; 4]> {
+        let corrupt = || PdfErrorCode::Corrupted.error("Invalid PDF page box");
+        let bounds = value.as_array().map_err(|_| corrupt())?;
+        let mut result = [0.0; 4];
+        if bounds.len() != result.len() {
+            return Err(corrupt());
+        }
+        for (coord, value) in result.iter_mut().zip(bounds) {
+            *coord = self
+                .doc
+                .dereference(value)
+                .and_then(|(_, value)| value.as_float())
+                .map_err(|_| corrupt())?;
+            if !coord.is_finite() {
+                return Err(corrupt());
+            }
+        }
+        let [x0, y0, x1, y1] = result;
+        Ok([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)])
     }
 
     pub(crate) fn extract(
@@ -231,14 +381,16 @@ pub(crate) struct MeasuredPage {
 
 impl MeasuredPage {
     pub(crate) fn charge(&self, remaining: &mut ExtractionBudget) -> SaltResult<()> {
-        remaining.max_decompressed_bytes = remaining
+        let decompressed = remaining
             .max_decompressed_bytes
             .checked_sub(self.decompressed_bytes)
             .ok_or_else(|| budget_exceeded("decompressed bytes"))?;
-        remaining.max_text_bytes = remaining
+        let text = remaining
             .max_text_bytes
             .checked_sub(self.text_bytes)
             .ok_or_else(|| budget_exceeded("extracted text bytes"))?;
+        remaining.max_decompressed_bytes = decompressed;
+        remaining.max_text_bytes = text;
         Ok(())
     }
 }

@@ -162,7 +162,10 @@ fun SaltCommandPaletteDialog(
                     CommandPaletteAction(
                         id = "material:${material.materialId}",
                         title = material.displayTitle(),
-                        subtitle = listOf(item.pageTitle, material.fileName).filter { it.isNotBlank() }.joinToString(" · "),
+                        subtitle = listOf(
+                            if (material.kind == "pdf") strings.v08BetaStrings.openReader else "",
+                            item.pageTitle, material.fileName,
+                        ).filter { it.isNotBlank() }.joinToString(" · "),
                     ),
                 )
             }

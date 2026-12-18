@@ -13,6 +13,12 @@ pub enum PdfErrorCode {
     BudgetExceeded,
     FileMissing,
     SourceVersionChanged,
+    SessionInvalid,
+    VisionUnsupported,
+    InputLimitExceeded,
+    PermissionDenied,
+    PageCountMismatch,
+    VaultAssetPending,
 }
 
 impl PdfErrorCode {
@@ -25,6 +31,12 @@ impl PdfErrorCode {
             Self::BudgetExceeded => "budget_exceeded",
             Self::FileMissing => "file_missing",
             Self::SourceVersionChanged => "source_version_changed",
+            Self::SessionInvalid => "session_invalid",
+            Self::VisionUnsupported => "vision_unsupported",
+            Self::InputLimitExceeded => "input_limit_exceeded",
+            Self::PermissionDenied => "permission_denied",
+            Self::PageCountMismatch => "page_count_mismatch",
+            Self::VaultAssetPending => "vault_asset_pending",
         }
     }
 
@@ -96,6 +108,14 @@ pub struct CardMaterialSourceSummary {
     pub page_index: u32,
     pub paragraph_id: String,
     pub excerpt: String,
+    #[serde(default)]
+    pub source_hash: String,
+    #[serde(default)]
+    pub owner_page_id: String,
+    #[serde(default)]
+    pub anchor_kind: Option<crate::AnchorKind>,
+    #[serde(default)]
+    pub material_title: Option<String>,
 }
 
 impl From<MaterialSourceRef> for CardMaterialSourceSummary {
@@ -106,6 +126,10 @@ impl From<MaterialSourceRef> for CardMaterialSourceSummary {
             page_index: source.page_index,
             paragraph_id: source.paragraph_id,
             excerpt: source.excerpt,
+            source_hash: source.source_hash,
+            owner_page_id: source.page_id,
+            anchor_kind: None,
+            material_title: None,
         }
     }
 }
@@ -131,6 +155,12 @@ pub struct ResolvedMaterialSource {
     pub file_path: Option<String>,
     pub snapshot_file_path: Option<String>,
     pub paragraphs: Vec<PdfParagraph>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_detail: Option<crate::MaterialAnchorDetail>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_fallback_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub annotation_note: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
