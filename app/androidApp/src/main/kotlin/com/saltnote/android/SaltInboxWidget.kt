@@ -67,14 +67,14 @@ class SaltInboxWidget : GlanceAppWidget() {
                 modifier = GlanceModifier
                     .fillMaxSize()
                     .background(WidgetBorder)
-                    .cornerRadius(26.dp)
+                    .cornerRadius(16.dp)
                     .padding(1.dp),
             ) {
                 Box(
                     modifier = GlanceModifier
                         .fillMaxSize()
                         .background(WidgetSurface)
-                        .cornerRadius(25.dp)
+                        .cornerRadius(15.dp)
                         .padding(horizontal = 9.dp, vertical = 6.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -147,25 +147,25 @@ private data class WidgetUiData(
     val reviewLabel: String,
 )
 
-private val WidgetBorder = ColorProvider(day = Color(0xFFE1DFDA), night = Color(0xFF343A44))
-private val WidgetSurface = ColorProvider(day = Color(0xFFFFFFFF), night = Color(0xFF17191D))
-private val DueReviewDot = ColorProvider(day = Color(0xFF097450), night = Color(0xFF2FD195))
+private val WidgetBorder = ColorProvider(day = Color(0xFFD8D8D1), night = Color(0xFF393E48))
+private val WidgetSurface = ColorProvider(day = Color(0xFFFFFDF8), night = Color(0xFF20242C))
+private val DueReviewDot = ColorProvider(day = Color(0xFF176357), night = Color(0xFF83CDB6))
 
 private data class CapsuleColors(val background: GlanceColorProvider, val foreground: GlanceColorProvider)
 
 private val CobaltCapsule = CapsuleColors(
-    background = ColorProvider(day = Color(0xFFE8EEFF), night = Color(0xFF222E50)),
-    foreground = ColorProvider(day = Color(0xFF243F89), night = Color(0xFFD6DFFF)),
+    background = ColorProvider(day = Color(0xFFE2EAF8), night = Color(0xFF25344F)),
+    foreground = ColorProvider(day = Color(0xFF184EA9), night = Color(0xFF92B6FF)),
 )
 
 private val EmeraldCapsule = CapsuleColors(
-    background = ColorProvider(day = Color(0xFFE1F6ED), night = Color(0xFF173831)),
-    foreground = ColorProvider(day = Color(0xFF0B563D), night = Color(0xFFA2F2D4)),
+    background = ColorProvider(day = Color(0xFFE5F3EC), night = Color(0xFF1C352F)),
+    foreground = ColorProvider(day = Color(0xFF1A6D57), night = Color(0xFF89D5BB)),
 )
 
 private val AmberCapsule = CapsuleColors(
-    background = ColorProvider(day = Color(0xFFFFEEE1), night = Color(0xFF3C2A22)),
-    foreground = ColorProvider(day = Color(0xFF83400D), night = Color(0xFFFFD3AC)),
+    background = ColorProvider(day = Color(0xFFFCF2DC), night = Color(0xFF372F22)),
+    foreground = ColorProvider(day = Color(0xFF78531D), night = Color(0xFFF0C985)),
 )
 
 @androidx.compose.runtime.Composable
@@ -179,7 +179,7 @@ private fun WidgetCapsuleButton(
     Row(
         modifier = modifier
             .background(colors.background)
-            .cornerRadius(22.dp)
+            .cornerRadius(10.dp)
             .padding(horizontal = 4.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalAlignment = Alignment.CenterHorizontally,

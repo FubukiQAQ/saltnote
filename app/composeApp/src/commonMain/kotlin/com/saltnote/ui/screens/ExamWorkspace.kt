@@ -498,13 +498,15 @@ private fun ExamAnsweringBody(
                 // Prompt card
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = SaltContours.Card,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = SaltContours.Block,
+                    color = SaltTheme.colors.card,
+                    border = BorderStroke(1.dp, SaltTheme.colors.divider),
                 ) {
                     Text(
                         text = item.prompt,
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.padding(14.dp),
+                        style = SaltTheme.textStyles.activeReading(SaltTheme.readingFace),
+                        color = SaltTheme.colors.title,
+                        modifier = Modifier.padding(16.dp),
                     )
                 }
 

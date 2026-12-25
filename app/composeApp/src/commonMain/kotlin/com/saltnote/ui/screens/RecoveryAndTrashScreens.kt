@@ -100,7 +100,7 @@ fun TrashDialog(
                 mState.lastTrashRestoreResult?.takeIf { it.needsLocalRebind }?.let {
                     Surface(
                         modifier = Modifier.fillMaxWidth().padding(12.dp),
-                        shape = SaltContours.Card,
+                        shape = SaltContours.Block,
                         color = SaltTheme.colors.energyAmber.soft,
                     ) {
                         Text(
@@ -137,8 +137,9 @@ fun TrashDialog(
                         items(mState.trashItems, key = { "${it.targetKind}:${it.pageId}:${it.objectId}" }) { item ->
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = SaltContours.Card,
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                shape = SaltContours.Block,
+                                color = SaltTheme.colors.card,
+                                border = BorderStroke(1.dp, SaltTheme.colors.divider),
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -154,8 +155,8 @@ fun TrashDialog(
                                         )
                                         Text(
                                             "${item.targetKind.name} · ${formatUtcTimestamp(item.deletedAtUtc)} · links: ${item.linkedCount}",
-                                            style = MaterialTheme.typography.labelSmall.saltTabularNums(),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            style = MaterialTheme.typography.labelSmall.saltTabularNums().copy(fontFamily = SaltTheme.fonts.mono),
+                                            color = SaltTheme.colors.secondary,
                                         )
                                         if (item.parentPageDeleted) {
                                             Text(
@@ -168,7 +169,7 @@ fun TrashDialog(
                                     FilledTonalButton(
                                         enabled = !mState.isBusy,
                                         onClick = { mState.restoreTrashItem(item, r.restoredRenamedToast) },
-                                        shape = SaltContours.Pill,
+                                        shape = SaltContours.Control,
                                     ) {
                                         Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.size(4.dp))
@@ -218,7 +219,7 @@ fun VersionHistoryDialog(
                             FilledTonalButton(
                                 enabled = !mState.isBusy,
                                 onClick = { mState.pinCurrentPageSnapshot(pageId) },
-                                shape = SaltContours.Pill,
+                                shape = SaltContours.Control,
                             ) {
                                 Icon(Icons.Rounded.PushPin, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.size(4.dp))
@@ -260,12 +261,20 @@ fun VersionHistoryDialog(
                             Surface(
                                 onClick = { mState.previewDiff(entry.versionId) },
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = SaltContours.Card,
+                                shape = SaltContours.Block,
                                 color = if (mState.selectedDiff?.versionId == entry.versionId) {
-                                    SaltTheme.colors.energyCobalt.soft
+                                    SaltTheme.colors.selected
                                 } else {
-                                    MaterialTheme.colorScheme.surfaceContainerLow
+                                    SaltTheme.colors.card
                                 },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (mState.selectedDiff?.versionId == entry.versionId) {
+                                        SaltTheme.colors.energyCobalt.border
+                                    } else {
+                                        SaltTheme.colors.divider
+                                    },
+                                ),
                             ) {
                                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -276,8 +285,8 @@ fun VersionHistoryDialog(
                                         )
                                         Text(
                                             formatUtcTimestamp(entry.createdAtUtc),
-                                            style = MaterialTheme.typography.labelSmall.saltTabularNums(),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            style = MaterialTheme.typography.labelSmall.saltTabularNums().copy(fontFamily = SaltTheme.fonts.mono),
+                                            color = SaltTheme.colors.secondary,
                                         )
                                         IconButton(onClick = { mState.togglePinVersion(entry.versionId, !entry.pinned) }) {
                                             Icon(
@@ -296,12 +305,12 @@ fun VersionHistoryDialog(
                                                     onDismiss()
                                                 }
                                             },
-                                            shape = SaltContours.Pill,
+                                            shape = SaltContours.Control,
                                         ) { Text(r.restoreAsCopyAction) }
                                         OutlinedButton(
                                             enabled = !mState.isBusy,
                                             onClick = { pendingInPlaceVersionId = entry.versionId },
-                                            shape = SaltContours.Pill,
+                                            shape = SaltContours.Control,
                                         ) { Text(r.restoreInPlaceAction) }
                                     }
                                 }
@@ -312,15 +321,15 @@ fun VersionHistoryDialog(
                         mState.selectedDiff?.let { diff ->
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = SaltContours.Card,
-                                color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                                border = BorderStroke(1.dp, SaltTheme.colors.cardBorderSubtle),
+                                shape = SaltContours.Block,
+                                color = SaltTheme.colors.card,
+                                border = BorderStroke(1.dp, SaltTheme.colors.divider),
                             ) {
                                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(
                                         "${diff.beforeSummary} -> ${diff.afterSummary}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography.labelMedium.saltTabularNums(),
+                                        color = SaltTheme.colors.secondary,
                                     )
                                     diff.lines.take(80).forEach { line ->
                                         val prefix = when (line.kind) {
@@ -331,9 +340,13 @@ fun VersionHistoryDialog(
                                         val tint = when (line.kind) {
                                             "added" -> SaltTheme.colors.energyEmerald.core
                                             "removed" -> SaltTheme.colors.energyCoral.core
-                                            else -> MaterialTheme.colorScheme.onSurface
+                                            else -> SaltTheme.colors.body
                                         }
-                                        Text("$prefix${line.text}", style = MaterialTheme.typography.bodySmall, color = tint)
+                                        Text(
+                                            "$prefix${line.text}",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = SaltTheme.fonts.mono),
+                                            color = tint,
+                                        )
                                     }
                                 }
                             }
@@ -362,11 +375,11 @@ fun VersionHistoryDialog(
                             onDismiss()
                         }
                     },
-                    shape = SaltContours.Pill,
+                    shape = SaltContours.Control,
                 ) { Text(r.restoreInPlaceAction) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingInPlaceVersionId = null }, shape = SaltContours.Pill) {
+                TextButton(onClick = { pendingInPlaceVersionId = null }, shape = SaltContours.Control) {
                     Text(strings.cancel)
                 }
             },
@@ -428,7 +441,7 @@ fun FullBackupDialog(
                     if (mismatch) {
                         Text(r.passphraseMismatchError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
                     }
-                    Surface(shape = SaltContours.Card, color = SaltTheme.colors.energyAmber.soft) {
+                    Surface(shape = SaltContours.Block, color = SaltTheme.colors.energyAmber.soft) {
                         Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Icons.Rounded.Warning, contentDescription = null, tint = SaltTheme.colors.energyAmber.core, modifier = Modifier.size(18.dp))
                             Text(r.passphraseWarning, style = MaterialTheme.typography.bodySmall, color = SaltTheme.colors.energyAmber.onSoft)
@@ -436,16 +449,16 @@ fun FullBackupDialog(
                     }
                 }
                 mState.lastBackupResult?.let { res ->
-                    Surface(shape = SaltContours.Card, color = SaltTheme.colors.energyEmerald.soft, modifier = Modifier.fillMaxWidth()) {
+                    Surface(shape = SaltContours.Block, color = SaltTheme.colors.energyEmerald.soft, modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 "${res.status.name} · ${res.manifest.pageCount} pages · ${res.manifest.assetCount} assets",
-                                style = MaterialTheme.typography.labelLarge.saltTabularNums(),
+                                style = MaterialTheme.typography.labelLarge.saltTabularNums().copy(fontFamily = SaltTheme.fonts.mono),
                                 color = SaltTheme.colors.energyEmerald.onSoft,
                             )
                             Text(
                                 "SHA-256: ${res.archiveSha256.take(16)}…",
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelSmall.saltTabularNums().copy(fontFamily = SaltTheme.fonts.mono),
                                 color = SaltTheme.colors.energyEmerald.onSoft,
                             )
                         }
@@ -459,7 +472,7 @@ fun FullBackupDialog(
         confirmButton = {
             Button(
                 enabled = canStart,
-                shape = SaltContours.Pill,
+                shape = SaltContours.Control,
                 onClick = {
                     pickBackupSavePath(
                         initialDir = state.client.vaultPath,
@@ -480,7 +493,7 @@ fun FullBackupDialog(
             ) { Text(r.createFullBackupAction) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, shape = SaltContours.Pill) { Text(strings.close) }
+            TextButton(onClick = onDismiss, shape = SaltContours.Control) { Text(strings.close) }
         },
     )
 }
@@ -519,7 +532,7 @@ fun StandaloneRecoveryDialog(
                             onError = state::notifyMessage,
                         )
                     },
-                    shape = SaltContours.Pill,
+                    shape = SaltContours.Control,
                 ) { Text(r.selectArchiveAction) }
                 mState.selectedArchivePath?.let { path ->
                     Text(path, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -538,27 +551,32 @@ fun StandaloneRecoveryDialog(
                         onClick = {
                             mState.verifyBackupArchive(mState.selectedArchivePath!!, passphrase, r.backupVerifiedToast)
                         },
-                        shape = SaltContours.Pill,
+                        shape = SaltContours.Control,
                     ) { Text(r.verifyBackupAction) }
                     FilledTonalButton(
                         enabled = !mState.isBusy && !mState.selectedArchivePath.isNullOrBlank(),
                         onClick = {
                             mState.stageRestoreArchive(mState.selectedArchivePath!!, passphrase)
                         },
-                        shape = SaltContours.Pill,
+                        shape = SaltContours.Control,
                     ) { Text(r.stageAndVerifyAction) }
                 }
                 mState.verifiedArchive?.let { verified ->
-                    Surface(shape = SaltContours.Card, color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
+                    Surface(
+                        shape = SaltContours.Block,
+                        color = SaltTheme.colors.card,
+                        border = BorderStroke(1.dp, SaltTheme.colors.divider),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Text(
                             "v${verified.manifest.formatVersion} · ${verified.manifest.pageCount} pages · ${verified.manifest.assetCount} assets · history ${verified.manifest.historyEntryCount}",
                             modifier = Modifier.padding(10.dp),
-                            style = MaterialTheme.typography.bodySmall.saltTabularNums(),
+                            style = MaterialTheme.typography.bodySmall.saltTabularNums().copy(fontFamily = SaltTheme.fonts.mono),
                         )
                     }
                 }
                 mState.stagedRestore?.let { staged ->
-                    Surface(shape = SaltContours.Card, color = SaltTheme.colors.energyEmerald.soft, modifier = Modifier.fillMaxWidth()) {
+                    Surface(shape = SaltContours.Block, color = SaltTheme.colors.energyEmerald.soft, modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = SaltTheme.colors.energyEmerald.core, modifier = Modifier.size(18.dp))
@@ -576,7 +594,7 @@ fun StandaloneRecoveryDialog(
                                 onError = state::notifyMessage,
                             )
                         },
-                        shape = SaltContours.Pill,
+                        shape = SaltContours.Control,
                     ) { Text(r.selectRestoreDirAction) }
                     mState.selectedRestoreTargetDir?.let { dir ->
                         Text(dir, style = MaterialTheme.typography.bodySmall)
@@ -591,7 +609,7 @@ fun StandaloneRecoveryDialog(
             if (mState.stagedRestore != null && !mState.selectedRestoreTargetDir.isNullOrBlank()) {
                 Button(
                     enabled = !mState.isBusy,
-                    shape = SaltContours.Pill,
+                    shape = SaltContours.Control,
                     onClick = {
                         mState.activateStagedRestore(
                             finalDir = mState.selectedRestoreTargetDir!!,
@@ -602,7 +620,7 @@ fun StandaloneRecoveryDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = handleDismiss, shape = SaltContours.Pill) { Text(strings.close) }
+            TextButton(onClick = handleDismiss, shape = SaltContours.Control) { Text(strings.close) }
         },
     )
 }
@@ -632,22 +650,22 @@ fun VaultCheckAndDiagnosticsDialog(
                     FilledTonalButton(
                         enabled = !mState.isBusy,
                         onClick = { mState.runVaultCheck(VaultCheckScopeDto.Quick) },
-                        shape = SaltContours.Pill,
+                        shape = SaltContours.Control,
                     ) { Text(r.runQuickCheckAction) }
                     FilledTonalButton(
                         enabled = !mState.isBusy,
                         onClick = { mState.runVaultCheck(VaultCheckScopeDto.Full) },
-                        shape = SaltContours.Pill,
+                        shape = SaltContours.Control,
                     ) { Text(r.runFullCheckAction) }
                     OutlinedButton(
                         enabled = !mState.isBusy,
                         onClick = mState::rebuildDerivedIndexes,
-                        shape = SaltContours.Pill,
+                        shape = SaltContours.Control,
                     ) { Text(r.rebuildIndexesAction) }
                     OutlinedButton(
                         enabled = !mState.isBusy,
                         onClick = mState::generateDiagnostics,
-                        shape = SaltContours.Pill,
+                        shape = SaltContours.Control,
                     ) { Text(r.diagnosticsAction) }
                 }
 
@@ -655,7 +673,7 @@ fun VaultCheckAndDiagnosticsDialog(
                     val healthy = report.issues.none { it.severity == VaultCheckSeverityDto.Error }
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = SaltContours.Card,
+                        shape = SaltContours.Block,
                         color = if (healthy) SaltTheme.colors.energyEmerald.soft else SaltTheme.colors.energyCoral.soft,
                     ) {
                         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -672,7 +690,7 @@ fun VaultCheckAndDiagnosticsDialog(
                             }
                             Text(
                                 "Format v${report.vaultFormatVersion} · Pending deltas: ${report.pendingSyncDeltas} · Missing assets: ${report.missingAssets.size}",
-                                style = MaterialTheme.typography.bodySmall.saltTabularNums(),
+                                style = MaterialTheme.typography.bodySmall.saltTabularNums().copy(fontFamily = SaltTheme.fonts.mono),
                             )
                             report.issues.forEach { issue ->
                                 Text("• [${issue.severity.name}] ${issue.code}: ${issue.message}", style = MaterialTheme.typography.bodySmall)
@@ -690,14 +708,22 @@ fun VaultCheckAndDiagnosticsDialog(
                         appendLine("cards=${diag.cardCount}, assets=${diag.assetCount}")
                         appendLine("error_codes=${diag.errorCodes.joinToString(",")}")
                     }
-                    Surface(shape = SaltContours.Card, color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
+                    Surface(
+                        shape = SaltContours.Block,
+                        color = SaltTheme.colors.card,
+                        border = BorderStroke(1.dp, SaltTheme.colors.divider),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Icon(Icons.Rounded.Security, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Text(r.diagnosticsTitle, style = MaterialTheme.typography.labelLarge)
                             }
-                            Text(r.diagnosticsPrivacyNotice, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(diagSummary.trim(), style = MaterialTheme.typography.bodySmall)
+                            Text(r.diagnosticsPrivacyNotice, style = MaterialTheme.typography.bodySmall, color = SaltTheme.colors.secondary)
+                            Text(
+                                diagSummary.trim(),
+                                style = MaterialTheme.typography.bodySmall.saltTabularNums().copy(fontFamily = SaltTheme.fonts.mono),
+                            )
                             TextButton(
                                 onClick = {
                                     copyTextToClipboard(diagSummary)
@@ -717,7 +743,7 @@ fun VaultCheckAndDiagnosticsDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss, shape = SaltContours.Pill) { Text(strings.close) }
+            TextButton(onClick = onDismiss, shape = SaltContours.Control) { Text(strings.close) }
         },
     )
 }

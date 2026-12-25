@@ -1,11 +1,11 @@
 package com.saltnote.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -21,36 +21,27 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.automirrored.rounded.NoteAdd
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Brush
+import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.EditNote
-import androidx.compose.material.icons.rounded.Flip
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.PhotoCamera
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Style
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Quiz
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,43 +50,42 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.saltnote.bridge.FsrsCardStateDto
 import com.saltnote.bridge.InboxItemViewDto
 import com.saltnote.bridge.InboxKindDto
 import com.saltnote.bridge.PageSummaryDto
+import com.saltnote.bridge.PlanEventKindDto
+import com.saltnote.bridge.PlannedTaskDto
+import com.saltnote.bridge.PlannedTaskKindDto
 import com.saltnote.ui.components.AutoSyncStatusPill
 import com.saltnote.ui.components.DemoOnboardingCard
 import com.saltnote.ui.components.LocalSaltCompactBottomBarInset
-import com.saltnote.ui.components.TodayStudyPlanCard
-import com.saltnote.ui.components.MasteryRadarSection
-import com.saltnote.ui.components.SaltEmptyState
-import com.saltnote.ui.components.SaltEnergySurface
-import com.saltnote.ui.components.SaltFacetIcon
+import com.saltnote.ui.components.SaltAction
+import com.saltnote.ui.components.SaltActionVariant
+import com.saltnote.ui.components.SaltCalloutTone
+import com.saltnote.ui.components.SaltFeedbackBanner
 import com.saltnote.ui.components.SaltHairlineDivider
-import com.saltnote.ui.components.SaltKeycapHint
-import com.saltnote.ui.components.SaltLuminousOrb
-import com.saltnote.ui.components.SaltRichInlineText
-import com.saltnote.ui.components.SaltSectionHeader
-import com.saltnote.ui.components.SaltSpectrumAccentBar
-import com.saltnote.ui.components.SaltTonalSection
+import com.saltnote.ui.components.SaltLinearProgress
+import com.saltnote.ui.components.SaltNoteRow
+import com.saltnote.ui.components.SaltSection
 import com.saltnote.ui.components.rememberVaultImageBitmap
 import com.saltnote.ui.i18n.LocalSaltStrings
-import com.saltnote.ui.platform.currentHourOfDay
+import com.saltnote.ui.platform.currentDayWindow
 import com.saltnote.ui.platform.formatUtcTimestamp
-import com.saltnote.ui.platform.isDesktopPlatform
+import com.saltnote.ui.state.HomeNextAction
+import com.saltnote.ui.state.HomePlanState
+import com.saltnote.ui.state.HomePlanSummary
+import com.saltnote.ui.state.HomeUiState
 import com.saltnote.ui.state.NavTab
 import com.saltnote.ui.state.SaltAppState
+import com.saltnote.ui.state.deriveHomeUiState
+import com.saltnote.ui.state.resolveHomeLayout
 import com.saltnote.ui.theme.SaltContours
-import com.saltnote.ui.theme.SaltEnergyPair
 import com.saltnote.ui.theme.SaltTheme
 import com.saltnote.ui.theme.saltTabularNums
 
@@ -107,441 +97,329 @@ fun WelcomeHomeScreen(
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalSaltStrings.current
+    val v4 = strings.v4Strings
+    val p = strings.v10RcStrings.plan
     val colors = SaltTheme.colors
     var showNewPageDialog by remember { mutableStateOf(false) }
 
-    val hour = remember { currentHourOfDay() }
-    val greeting = when {
-        hour < 12 -> strings.welcomeGreetingMorning
-        hour < 18 -> strings.welcomeGreetingAfternoon
-        else -> strings.welcomeGreetingEvening
+    val todayWindow = remember { currentDayWindow() }
+    val recentPages = remember(state.pages.toList(), state.uiPrefs.recentPages, isWideScreen) {
+        state.recentPagesForHome(if (isWideScreen) 6 else 3)
     }
+    val planState = state.studyPlanState
+    val homeState = deriveHomeUiState(
+        unfinishedExamAttempts = state.unfinishedExamAttempts,
+        dayPreview = planState.dayPreview,
+        activeGoals = planState.activeGoals,
+        conflictingGoals = planState.conflictingGoals,
+        isLoadingPlan = planState.isLoading,
+        planError = planState.errorMessage,
+        planLastUpdatedUtc = planState.lastUpdatedUtc,
+        goalSafeTitle = planState::safeGoalTitle,
+        isGoalPrivateOrUnknown = planState::isGoalPrivateOrUnknown,
+        dueCards = state.dueCards.toList(),
+        microSessionBudgetSecs = state.microSessionBudgetSecs,
+        recentNotes = recentPages,
+        inboxItems = state.inboxItems.toList(),
+        strings = strings,
+    )
 
     val startMicroReview = {
-        state.selectedTab = NavTab.Review
+        state.navigateToTab(NavTab.Review, isCompact = !isWideScreen)
         state.startMicroReviewSession(budgetSeconds = state.microSessionBudgetSecs)
     }
 
-    if (isWideScreen) {
-        val recentPages = remember(state.pages.toList(), state.uiPrefs.recentPages) {
-            state.recentPagesForHome(6)
-        }
-        val resumeTarget = recentPages.firstOrNull()
-        val unprocessedCount = state.inboxItems.count { it.state == "unprocessed" }
+    val openGoalCreator = {
+        state.editingGoalDraft = null
+        state.prefillGoalDraft = null
+        state.showGoalEditorDialog = true
+    }
 
+    val executeNextAction: () -> Unit = {
+        when (val next = homeState.nextAction) {
+            is HomeNextAction.ResumeExam -> state.openExamWorkspace(resumeAttemptId = next.attempt.attemptId)
+            is HomeNextAction.PlannedTask -> state.executePlannedTask(next.task)
+            is HomeNextAction.StartMicroReview -> startMicroReview()
+            is HomeNextAction.ContinueNote -> state.openPage(pageId = next.page.meta.pageId, switchToNotesTab = true)
+            HomeNextAction.CreateFirstNote -> showNewPageDialog = true
+        }
+    }
+
+    if (isWideScreen) {
         BoxWithConstraints(
-            modifier = modifier.fillMaxSize(),
+            modifier = modifier.fillMaxSize().background(colors.paper),
             contentAlignment = Alignment.TopCenter,
         ) {
-            val useTwoColumns = maxWidth >= 900.dp
+            val contentWidthDp = (maxWidth.value - 64f).coerceAtLeast(320f)
+            val layoutMetrics = resolveHomeLayout(contentWidthDp)
+
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 1120.dp)
+                    .widthIn(max = 1140.dp)
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 28.dp, vertical = 22.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
+                    .padding(horizontal = 32.dp, vertical = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(24.dp),
             ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    val greetingStyle = if (useTwoColumns) {
-                        MaterialTheme.typography.headlineLarge
-                    } else {
-                        MaterialTheme.typography.headlineMedium
-                    }
-                    Text(
-                        text = greeting,
-                        style = greetingStyle.copy(lineBreak = LineBreak.Heading),
-                    )
-                    SaltSpectrumAccentBar(width = 56.dp, height = 4.dp)
-                }
-
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    itemVerticalAlignment = Alignment.CenterVertically,
-                    maxItemsInEachRow = if (useTwoColumns) 2 else 1,
-                ) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        PulseStatChip(
-                            energy = colors.energyCobalt,
-                            label = "${state.pages.size} ${strings.todayPulseNotes}",
-                        )
-                        PulseStatChip(
-                            energy = colors.energyAmber,
-                            label = "$unprocessedCount ${strings.todayPulseInbox}",
-                        )
-                        PulseStatChip(
-                            energy = colors.energyEmerald,
-                            label = "${state.dueCards.size} ${strings.todayPulseDue}",
-                        )
-                    }
-
-                    FlowRow(
-                        modifier = Modifier.weight(1f),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        itemVerticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (isDesktopPlatform()) {
-                            SaltEnergySurface(
-                                energy = null,
-                                isHighlighted = true,
-                                shape = SaltContours.Pill,
-                                containerColor = colors.surfaceSection,
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .height(40.dp)
-                                        .clickable(role = Role.Button) { state.showCommandPalette = true }
-                                        .padding(horizontal = 14.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.Search,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    SaltKeycapHint(keys = "Ctrl+K")
-                                }
-                            }
-                        }
-
-                        if (resumeTarget != null) {
-                            FilledTonalButton(
-                                onClick = {
-                                    state.openPage(pageId = resumeTarget.meta.pageId, switchToNotesTab = true)
-                                },
-                                shape = SaltContours.Pill,
-                                colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = colors.energyCobalt.soft,
-                                    contentColor = colors.energyCobalt.onSoft,
-                                ),
-                            ) {
-                                Icon(Icons.AutoMirrored.Rounded.ArrowForward, null, modifier = Modifier.size(17.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(strings.continueLastNote)
-                            }
-                        }
-
-                        Button(onClick = { showNewPageDialog = true }, shape = SaltContours.Pill) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(strings.newNote)
-                        }
-
-                        if (state.dueCards.isNotEmpty()) {
-                            OutlinedButton(
-                                onClick = startMicroReview,
-                                shape = SaltContours.Pill,
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.energyEmerald.onSoft),
-                                border = BorderStroke(1.dp, colors.energyEmerald.border),
-                            ) {
-                                Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    "${strings.hubReadyStart} (${state.dueCards.size})",
-                                    style = MaterialTheme.typography.labelLarge.saltTabularNums(),
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (useTwoColumns) {
-                    DemoOnboardingCard(state = state)
-                    TodayStudyPlanCard(state = state)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(20.dp),
-                        verticalAlignment = Alignment.Top,
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1.15f),
-                            verticalArrangement = Arrangement.spacedBy(20.dp),
-                        ) {
-                            RecentNotesDashboardSection(
-                                state = state,
-                                recentPages = recentPages,
-                                onViewAll = { state.selectedTab = NavTab.Notes },
-                            )
-                            NewInboxDashboardSection(
-                                state = state,
-                                onViewAll = { state.selectedTab = NavTab.Hub },
-                            )
-                        }
-                        Column(
-                            modifier = Modifier.weight(0.85f),
-                            verticalArrangement = Arrangement.spacedBy(20.dp),
-                        ) {
-                            RecentCardsDashboardSection(
-                                state = state,
-                                maxItems = 5,
-                                onStartReview = startMicroReview,
-                                onViewAll = { state.selectedTab = NavTab.Review },
-                            )
-                            MasteryRadarSection(
-                                state = state,
-                                compactMode = false,
-                                onStartFocusedReview = state::startFocusedMicroReview,
-                                onOpenBriefing = state::startWeaknessBriefing,
-                            )
-                        }
-                    }
-                } else {
-                    DemoOnboardingCard(state = state)
-                    TodayStudyPlanCard(state = state)
-                    RecentNotesDashboardSection(
-                        state = state,
-                        recentPages = recentPages,
-                        onViewAll = { state.selectedTab = NavTab.Notes },
-                    )
-                    RecentCardsDashboardSection(
-                        state = state,
-                        maxItems = 5,
-                        onStartReview = startMicroReview,
-                        onViewAll = { state.selectedTab = NavTab.Review },
-                    )
-                    MasteryRadarSection(
-                        state = state,
-                        compactMode = false,
-                        onStartFocusedReview = state::startFocusedMicroReview,
-                        onOpenBriefing = state::startWeaknessBriefing,
-                    )
-                    NewInboxDashboardSection(
-                        state = state,
-                        onViewAll = { state.selectedTab = NavTab.Hub },
-                    )
-                }
-            }
-        }
-    } else {
-        // Mobile Compact: Unified Today Hub (Greeting + Single Capture Strip + Micro Review + Recent Notes Carousel + Salt Inbox Stream)
-        var previewPhotoItem by remember { mutableStateOf<InboxItemViewDto?>(null) }
-        var kindFilter by remember { mutableStateOf(InboxKindFilter.All) }
-        val recentPages = remember(state.pages.toList(), state.uiPrefs.recentPages) {
-            state.recentPagesForHome(8)
-        }
-        val filteredInbox = remember(state.inboxItems.toList(), kindFilter) {
-            filterInboxByKind(state.inboxItems, kindFilter)
-        }
-
-        LazyColumn(
-            modifier = modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
-                top = 14.dp,
-                bottom = 16.dp + LocalSaltCompactBottomBarInset.current,
-            ),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            item(key = "mobile-greeting") {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = greeting,
-                        style = MaterialTheme.typography.headlineMedium,
-                    )
-                    SaltSpectrumAccentBar(width = 44.dp, height = 3.5.dp)
-                    Text(
-                        text = strings.welcomeSubtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            // Single Unified Quick Capture Strip
-            item(key = "mobile-capture-strip") {
+                // Header row: Today Serif title + subtle ink underline + Date + Quick actions
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    CompactCaptureActionTile(
-                        icon = Icons.Rounded.PhotoCamera,
-                        label = strings.capturePhoto,
-                        energy = colors.energyCobalt,
-                        modifier = Modifier.weight(1f),
-                        onClick = { state.showCameraCaptureModal = true },
-                    )
-                    CompactCaptureActionTile(
-                        icon = Icons.Rounded.Mic,
-                        label = strings.captureVoice,
-                        energy = colors.energyEmerald,
-                        modifier = Modifier.weight(1f),
-                        onClick = { state.showVoiceCaptureModal = true },
-                    )
-                    CompactCaptureActionTile(
-                        icon = Icons.Rounded.Edit,
-                        label = strings.captureText,
-                        energy = colors.energyAmber,
-                        modifier = Modifier.weight(1f),
-                        onClick = { state.showQuickTextCaptureModal = true },
-                    )
-                    CompactCaptureActionTile(
-                        icon = Icons.AutoMirrored.Rounded.NoteAdd,
-                        label = strings.newNote,
-                        energy = colors.energyMineral,
-                        modifier = Modifier.weight(1f),
-                        onClick = { showNewPageDialog = true },
-                    )
-                }
-            }
-
-            item(key = "mobile-demo-onboarding") {
-                DemoOnboardingCard(state = state)
-            }
-
-            item(key = "mobile-today-plan") {
-                TodayStudyPlanCard(state = state)
-            }
-
-            item(key = "mobile-micro-review") {
-                MicroReviewEntryCard(
-                    state = state,
-                    onStartReview = startMicroReview,
-                )
-            }
-
-            item(key = "mobile-mastery-radar") {
-                MasteryRadarSection(
-                    state = state,
-                    compactMode = true,
-                    onStartFocusedReview = state::startFocusedMicroReview,
-                    onOpenBriefing = state::startWeaknessBriefing,
-                )
-            }
-
-            if (recentPages.isNotEmpty()) {
-                item(key = "mobile-recent-notes-header") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(strings.recentNotesTitle, style = MaterialTheme.typography.titleMedium)
-                        TextButton(onClick = { state.selectedTab = NavTab.Notes }) {
-                            Text(strings.viewAllNotes)
-                        }
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = v4.navToday,
+                            style = SaltTheme.textStyles.todayTitle,
+                            color = colors.title,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(44.dp)
+                                .height(3.dp)
+                                .background(colors.primary, SaltContours.Micro)
+                                .clearAndSetSemantics {},
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = todayWindow.localDate,
+                            style = SaltTheme.textStyles.meta.saltTabularNums(),
+                            color = colors.tertiary,
+                        )
                     }
-                }
-                item(key = "mobile-recent-notes-carousel") {
-                    LazyRow(
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        items(recentPages, key = { it.meta.pageId }) { page ->
-                            val isJournal = page.meta.mode == "journal"
-                            val energy = if (isJournal) colors.energyAmber else colors.energyCobalt
-                            Surface(
-                                onClick = { state.openPage(page.meta.pageId, switchToNotesTab = true) },
-                                shape = SaltContours.Card,
-                                color = energy.soft,
-                                contentColor = energy.onSoft,
-                                modifier = Modifier.width(172.dp),
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isJournal) Icons.Rounded.Brush else Icons.Rounded.Description,
-                                            contentDescription = null,
-                                            tint = energy.core,
-                                            modifier = Modifier.size(15.dp),
-                                        )
-                                        Text(
-                                            text = page.meta.title.ifBlank {
-                                                if (isJournal) strings.journalCanvas else strings.studyNote
-                                            },
-                                            style = MaterialTheme.typography.titleSmall,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                    }
-                                    Text(
-                                        text = page.snippet.ifBlank { formatUtcTimestamp(page.meta.updatedAtUtc) },
-                                        style = MaterialTheme.typography.bodySmall.saltTabularNums(),
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            item(key = "mobile-inbox-header") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = "${strings.inboxTitle} (${state.inboxItems.size})",
-                            style = MaterialTheme.typography.titleMedium.saltTabularNums(),
-                        )
                         AutoSyncStatusPill(
                             status = state.autoSyncStatus,
                             onClick = { state.triggerManualAutoSync() },
                         )
+                        SaltAction(
+                            label = strings.captureText,
+                            variant = SaltActionVariant.Secondary,
+                            icon = Icons.Rounded.Edit,
+                            onClick = { state.showQuickTextCaptureModal = true },
+                        )
+                        SaltAction(
+                            label = strings.newNote,
+                            variant = SaltActionVariant.Secondary,
+                            icon = Icons.Rounded.Add,
+                            onClick = { showNewPageDialog = true },
+                        )
                     }
-                    InboxKindFilterBar(
-                        selectedFilter = kindFilter,
-                        onSelectFilter = { kindFilter = it },
-                        showArchived = state.showArchivedInbox,
-                        onToggleArchived = { state.toggleShowArchivedInbox(it) },
-                    )
                 }
-            }
 
-            if (filteredInbox.isEmpty()) {
-                item(key = "mobile-inbox-empty") {
-                    SaltEmptyState(
-                        icon = Icons.Rounded.Inbox,
-                        message = strings.inboxEmptyHint,
-                    )
-                }
-            } else {
-                items(filteredInbox, key = { it.inboxId }) { item ->
-                    InboxTimelineCard(
-                        item = item,
-                        vaultPath = state.client.vaultPath,
-                        isEnriching = item.inboxId in state.enrichingInboxIds,
-                        isPlaying = state.playingAudioInboxId == item.inboxId,
-                        onTogglePrivate = { state.toggleInboxItemPrivate(item) },
-                        onEnrich = { state.enrichInboxItem(item.inboxId) },
-                        onTogglePlayAudio = { state.togglePlayInboxAudio(item) },
-                        onPreviewImage = { previewPhotoItem = item },
-                        onConsumeIntoPage = { state.consumeInboxIntoActivePage(item) },
-                        onDelete = { state.deleteInboxItem(item.inboxId) },
-                    )
+                DemoOnboardingCard(state = state)
+
+                if (layoutMetrics.showSidePlanRail) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(layoutMetrics.columnGapDp.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        // Main left column: Next Action + Recent Notes
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(28.dp),
+                        ) {
+                            HomeNextActionHero(
+                                homeState = homeState,
+                                compact = false,
+                                onPrimaryClick = executeNextAction,
+                                onConfirmReading = { task ->
+                                    planState.recordTaskOutcome(task, PlanEventKindDto.ManualReadingConfirmed)
+                                },
+                            )
+                            SaltHairlineDivider()
+                            HomeRecentNotesSection(
+                                notes = homeState.recentNotes,
+                                compact = false,
+                                onOpenNote = { pageId -> state.openPage(pageId, switchToNotesTab = true) },
+                                onViewAll = { state.navigateToTab(NavTab.Notes, isCompact = false) },
+                            )
+                        }
+
+                        // Right side column: Study Plan Rail + Salt Hub Preview + Review Shortcut
+                        Column(
+                            modifier = Modifier.width(layoutMetrics.sidePlanWidthDp.dp),
+                            verticalArrangement = Arrangement.spacedBy(22.dp),
+                        ) {
+                            HomePlanRailCard(
+                                state = state,
+                                homeState = homeState,
+                                todayDate = todayWindow.localDate,
+                                compact = false,
+                                onOpenPlanDetail = { state.showPlanDetailSheet = true },
+                                onCreateGoal = openGoalCreator,
+                                onExecuteTask = { state.executePlannedTask(it) },
+                                onRetryPlan = { planState.refresh() },
+                            )
+
+                            HomeInboxPreviewSection(
+                                state = state,
+                                homeState = homeState,
+                                onViewAll = { state.navigateToTab(NavTab.Hub, isCompact = false) },
+                            )
+
+                            if (homeState.dueCount > 0) {
+                                Surface(
+                                    onClick = startMicroReview,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = SaltContours.Block,
+                                    color = colors.subtle,
+                                    border = BorderStroke(1.dp, colors.divider),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = strings.navReview,
+                                                style = SaltTheme.textStyles.uiTitle,
+                                                color = colors.title,
+                                            )
+                                            Text(
+                                                text = "${homeState.dueCount} ${strings.todayPulseDue}",
+                                                style = SaltTheme.textStyles.meta.saltTabularNums(),
+                                                color = colors.secondary,
+                                            )
+                                        }
+                                        Icon(
+                                            Icons.AutoMirrored.Rounded.ArrowForward,
+                                            contentDescription = v4.startReviewAction,
+                                            tint = colors.link,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // Medium single-column layout (600..887dp content width)
+                    Column(
+                        modifier = Modifier.fillMaxWidth().widthIn(max = 720.dp),
+                        verticalArrangement = Arrangement.spacedBy(24.dp),
+                    ) {
+                        HomeNextActionHero(
+                            homeState = homeState,
+                            compact = false,
+                            onPrimaryClick = executeNextAction,
+                            onConfirmReading = { task ->
+                                planState.recordTaskOutcome(task, PlanEventKindDto.ManualReadingConfirmed)
+                            },
+                        )
+
+                        HomePlanSummaryStrip(
+                            homeState = homeState,
+                            compact = false,
+                            onOpenPlanDetail = { state.showPlanDetailSheet = true },
+                            onCreateGoal = openGoalCreator,
+                            onRetryPlan = { planState.refresh() },
+                        )
+
+                        HomeRecentNotesSection(
+                            notes = homeState.recentNotes,
+                            compact = false,
+                            onOpenNote = { pageId -> state.openPage(pageId, switchToNotesTab = true) },
+                            onViewAll = { state.navigateToTab(NavTab.Notes, isCompact = false) },
+                        )
+
+                        HomeInboxPreviewSection(
+                            state = state,
+                            homeState = homeState,
+                            onViewAll = { state.navigateToTab(NavTab.Hub, isCompact = false) },
+                        )
+                    }
                 }
             }
         }
+    } else {
+        // Mobile Compact: Clean single-column task-first Today screen
+        // First screen at 360x800 cleanly shows: Today + Date, Next Action + Primary CTA, Plan summary strip
+        LazyColumn(
+            modifier = modifier.fillMaxSize().background(colors.paper),
+            contentPadding = PaddingValues(
+                start = 18.dp,
+                end = 18.dp,
+                top = 14.dp,
+                bottom = 20.dp + LocalSaltCompactBottomBarInset.current,
+            ),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            item(key = "compact-today-header") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = v4.navToday,
+                            style = SaltTheme.textStyles.todayTitle,
+                            color = colors.title,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(36.dp)
+                                .height(2.5.dp)
+                                .background(colors.primary, SaltContours.Micro)
+                                .clearAndSetSemantics {},
+                        )
+                    }
+                    Text(
+                        text = todayWindow.localDate,
+                        style = SaltTheme.textStyles.meta.saltTabularNums(),
+                        color = colors.tertiary,
+                        modifier = Modifier.padding(bottom = 4.dp),
+                    )
+                }
+            }
 
-        previewPhotoItem?.let { item ->
-            val rel = item.primaryAssetPath ?: item.thumbAssetPath
-            if (rel != null) {
-                InboxImageLightboxDialog(
-                    vaultPath = state.client.vaultPath,
-                    relPath = rel,
-                    caption = item.textNote ?: item.summaryText,
-                    onDismiss = { previewPhotoItem = null },
+            if (state.hasDemoVaultContent || (state.showDemoOnboardingBanner && planState.goals.isEmpty() && state.pages.size <= 2)) {
+                item(key = "compact-demo-banner") {
+                    DemoOnboardingCard(state = state)
+                }
+            }
+
+            item(key = "compact-next-action") {
+                HomeNextActionHero(
+                    homeState = homeState,
+                    compact = true,
+                    onPrimaryClick = executeNextAction,
+                    onConfirmReading = { task ->
+                        planState.recordTaskOutcome(task, PlanEventKindDto.ManualReadingConfirmed)
+                    },
+                )
+            }
+
+            item(key = "compact-plan-summary") {
+                HomePlanSummaryStrip(
+                    homeState = homeState,
+                    compact = true,
+                    onOpenPlanDetail = { state.showPlanDetailSheet = true },
+                    onCreateGoal = openGoalCreator,
+                    onRetryPlan = { planState.refresh() },
+                )
+            }
+
+            item(key = "compact-recent-notes") {
+                HomeRecentNotesSection(
+                    notes = homeState.recentNotes,
+                    compact = true,
+                    onOpenNote = { pageId -> state.openPage(pageId, switchToNotesTab = true) },
+                    onViewAll = { state.navigateToTab(NavTab.Notes, isCompact = true) },
+                )
+            }
+
+            item(key = "compact-hub-entry") {
+                HomeInboxCompactEntry(
+                    homeState = homeState,
+                    onOpenHub = { state.navigateToTab(NavTab.Hub, isCompact = true) },
                 )
             }
         }
@@ -558,232 +436,327 @@ fun WelcomeHomeScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PulseStatChip(
-    energy: SaltEnergyPair,
-    label: String,
-) {
-    Surface(
-        shape = SaltContours.Pill,
-        color = SaltTheme.colors.surfaceSubtle,
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            SaltLuminousOrb(
-                color = energy.core,
-                luminousColor = energy.luminous,
-                pulsing = false,
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall.saltTabularNums(),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-@Composable
-private fun CompactCaptureActionTile(
-    icon: ImageVector,
-    label: String,
-    energy: SaltEnergyPair,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier.height(72.dp),
-        shape = SaltContours.Card,
-        color = energy.soft,
-        contentColor = energy.onSoft,
-    ) {
-        Column(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
-            horizontalAlignment = Alignment.Start,
-        ) {
-            SaltFacetIcon(
-                icon = icon,
-                energy = energy,
-                containerSize = 30.dp,
-                iconSize = 17.dp,
-                modifier = Modifier.semantics { contentDescription = label },
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-@Composable
-private fun RecentNotesDashboardSection(
-    state: SaltAppState,
-    recentPages: List<PageSummaryDto>,
-    onViewAll: () -> Unit,
+private fun HomeNextActionHero(
+    homeState: HomeUiState,
+    compact: Boolean,
+    onPrimaryClick: () -> Unit,
+    onConfirmReading: (PlannedTaskDto) -> Unit,
 ) {
     val strings = LocalSaltStrings.current
-
-    SaltTonalSection {
-        SaltSectionHeader(
-            icon = Icons.Rounded.Description,
-            title = strings.recentNotesTitle,
-            energy = SaltTheme.colors.energyCobalt,
-            trailing = {
-                TextButton(onClick = onViewAll) {
-                    Text(strings.viewAllNotes)
-                }
-            },
-        )
-        if (recentPages.isEmpty()) {
-            SaltEmptyState(icon = Icons.Rounded.EditNote, message = strings.recentNotesEmpty)
-        } else {
-            Column {
-                recentPages.forEachIndexed { idx, page ->
-                    if (idx > 0) SaltHairlineDivider()
-                    RecentNoteFlatRow(
-                        page = page,
-                        onClick = {
-                            state.openPage(pageId = page.meta.pageId, switchToNotesTab = true)
-                        },
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun RecentNoteFlatRow(
-    page: PageSummaryDto,
-    onClick: () -> Unit,
-) {
-    val strings = LocalSaltStrings.current
+    val v4 = strings.v4Strings
+    val p = strings.v10RcStrings.plan
+    val e = strings.v10RcStrings.exam
     val colors = SaltTheme.colors
-    val isJournal = page.meta.mode == "journal"
+
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(SaltContours.Card)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 12.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(
-                imageVector = if (isJournal) Icons.Rounded.Brush else Icons.Rounded.Description,
-                contentDescription = null,
-                tint = colors.energyCobalt.core,
-                modifier = Modifier.size(16.dp),
-            )
-            Text(
-                text = page.meta.title.ifBlank { if (isJournal) strings.journalCanvas else strings.studyNote },
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            if (page.meta.isPrivate) {
-                Icon(
-                    imageVector = Icons.Rounded.Lock,
-                    contentDescription = strings.privateLabel,
-                    tint = colors.energyCoral.core,
-                    modifier = Modifier.size(14.dp),
+        Text(
+            text = v4.nextStepEyebrow,
+            style = SaltTheme.textStyles.meta.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.link,
+        )
+
+        when (val next = homeState.nextAction) {
+            is HomeNextAction.ResumeExam -> {
+                Text(
+                    text = next.title,
+                    style = SaltTheme.textStyles.taskTitle,
+                    color = colors.title,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = next.meta,
+                    style = SaltTheme.textStyles.meta,
+                    color = colors.secondary,
+                )
+                Spacer(Modifier.height(2.dp))
+                SaltAction(
+                    label = e.resumeAttemptAction,
+                    icon = Icons.Rounded.Quiz,
+                    variant = SaltActionVariant.Primary,
+                    compact = compact,
+                    modifier = if (compact) Modifier.fillMaxWidth() else Modifier,
+                    onClick = onPrimaryClick,
                 )
             }
-            if (page.canvases.size > 1) {
-                MiniCountPill(label = "${page.canvases.size}C")
+            is HomeNextAction.PlannedTask -> {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = next.safeTitle,
+                        style = SaltTheme.textStyles.taskTitle,
+                        color = colors.title,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (next.isPrivate) {
+                        Icon(
+                            Icons.Rounded.Lock,
+                            contentDescription = strings.privateLabel,
+                            tint = colors.caution,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                if (next.meta.isNotBlank()) {
+                    Text(
+                        text = next.meta,
+                        style = SaltTheme.textStyles.meta.saltTabularNums(),
+                        color = colors.secondary,
+                    )
+                }
+                Spacer(Modifier.height(2.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SaltAction(
+                        label = p.startTaskAction,
+                        icon = Icons.Rounded.PlayArrow,
+                        variant = SaltActionVariant.Primary,
+                        compact = compact,
+                        modifier = if (compact) Modifier.fillMaxWidth() else Modifier,
+                        onClick = onPrimaryClick,
+                    )
+                    if (next.task.kind == PlannedTaskKindDto.Reading) {
+                        SaltAction(
+                            label = p.completeReadingAction,
+                            icon = Icons.Rounded.CheckCircleOutline,
+                            variant = SaltActionVariant.Secondary,
+                            compact = compact,
+                            onClick = { onConfirmReading(next.task) },
+                        )
+                    }
+                }
             }
-            if (page.documents.size > 1) {
-                MiniCountPill(label = "${page.documents.size}D")
+            is HomeNextAction.StartMicroReview -> {
+                Text(
+                    text = strings.hubMicroReviewTitle,
+                    style = SaltTheme.textStyles.taskTitle,
+                    color = colors.title,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val metaParts = buildList {
+                    add("${next.dueCount} ${strings.todayPulseDue}")
+                    next.estimatedMinutes?.let {
+                        add(v4.reviewApproxMinFormat.replace("%d", it.toString()))
+                    }
+                }
+                Text(
+                    text = metaParts.joinToString(" · "),
+                    style = SaltTheme.textStyles.meta.saltTabularNums(),
+                    color = colors.secondary,
+                )
+                Spacer(Modifier.height(2.dp))
+                SaltAction(
+                    label = v4.startReviewAction,
+                    icon = Icons.Rounded.Bolt,
+                    variant = SaltActionVariant.Primary,
+                    compact = compact,
+                    modifier = if (compact) Modifier.fillMaxWidth() else Modifier,
+                    onClick = onPrimaryClick,
+                )
             }
-            Text(
-                text = formatUtcTimestamp(page.meta.updatedAtUtc),
-                style = MaterialTheme.typography.labelSmall.saltTabularNums(),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        if (page.snippet.isNotBlank()) {
-            Text(
-                text = page.snippet.replace('\n', ' ').trim(),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 24.dp),
-            )
+            is HomeNextAction.ContinueNote -> {
+                Text(
+                    text = next.displayTitle,
+                    style = SaltTheme.textStyles.taskTitle,
+                    color = colors.title,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "${next.meta} · ${formatUtcTimestamp(next.page.meta.updatedAtUtc)}",
+                    style = SaltTheme.textStyles.meta.saltTabularNums(),
+                    color = colors.secondary,
+                )
+                Spacer(Modifier.height(2.dp))
+                SaltAction(
+                    label = v4.continueNoteAction,
+                    icon = Icons.AutoMirrored.Rounded.ArrowForward,
+                    variant = SaltActionVariant.Primary,
+                    compact = compact,
+                    modifier = if (compact) Modifier.fillMaxWidth() else Modifier,
+                    onClick = onPrimaryClick,
+                )
+            }
+            HomeNextAction.CreateFirstNote -> {
+                Text(
+                    text = strings.welcomeSubtitle,
+                    style = SaltTheme.textStyles.taskTitle,
+                    color = colors.title,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = v4.todayNoTaskSubtitle,
+                    style = SaltTheme.textStyles.uiBody,
+                    color = colors.secondary,
+                )
+                Spacer(Modifier.height(2.dp))
+                SaltAction(
+                    label = strings.newNote,
+                    icon = Icons.Rounded.Add,
+                    variant = SaltActionVariant.Primary,
+                    compact = compact,
+                    modifier = if (compact) Modifier.fillMaxWidth() else Modifier,
+                    onClick = onPrimaryClick,
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun RecentCardsDashboardSection(
+private fun HomePlanRailCard(
     state: SaltAppState,
-    maxItems: Int,
-    onStartReview: () -> Unit,
-    onViewAll: () -> Unit,
+    homeState: HomeUiState,
+    todayDate: String,
+    compact: Boolean,
+    onOpenPlanDetail: () -> Unit,
+    onCreateGoal: () -> Unit,
+    onExecuteTask: (PlannedTaskDto) -> Unit,
+    onRetryPlan: () -> Unit,
 ) {
     val strings = LocalSaltStrings.current
-    val energy = SaltTheme.colors.energyEmerald
-    val cards = remember(state.dueCards.toList(), state.allCards.toList(), state.uiPrefs.recentCards) {
-        state.recentCardsForHome(maxItems)
-    }
-    val pageTitles = remember(state.pages.toList()) {
-        state.pages.associate { it.meta.pageId to it.meta.title }
-    }
+    val v4 = strings.v4Strings
+    val p = strings.v10RcStrings.plan
+    val colors = SaltTheme.colors
 
-    SaltTonalSection {
-        SaltSectionHeader(
-            icon = Icons.Rounded.Style,
-            title = strings.recentCardsTitle,
-            badgeText = "${state.dueCards.size} ${strings.dueTodayLabel}",
-            energy = energy,
-            trailing = {
-                TextButton(onClick = onViewAll) {
-                    Text(strings.viewAllCards)
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = SaltContours.Block,
+        color = colors.subtle,
+        border = BorderStroke(1.dp, colors.divider),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = p.todayPlanTitle,
+                    style = SaltTheme.textStyles.uiTitle,
+                    color = colors.title,
+                )
+                SaltAction(
+                    label = p.allPlanDetailAction,
+                    variant = SaltActionVariant.Text,
+                    onClick = onOpenPlanDetail,
+                )
+            }
+
+            when (val ps = homeState.planState) {
+                HomePlanState.Loading -> {
+                    Text(
+                        text = strings.v08BetaStrings.loading,
+                        style = SaltTheme.textStyles.meta,
+                        color = colors.tertiary,
+                    )
+                    SaltLinearProgress(progress = 0.25f, fillColor = colors.track)
                 }
-            },
-        )
-        if (cards.isEmpty()) {
-            SaltEmptyState(icon = Icons.Rounded.Style, message = strings.recentCardsEmpty)
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                cards.forEach { card ->
-                    HomeFlipCardItem(
-                        card = card,
-                        pageTitle = pageTitles[card.pageId].orEmpty().ifBlank { strings.studyNote },
-                        onFlipped = { state.recordCardVisit(card.cardId, card.pageId) },
+                is HomePlanState.Error -> {
+                    SaltFeedbackBanner(
+                        message = p.planLoadErrorRetry,
+                        detail = ps.lastUpdatedUtc?.let { formatUtcTimestamp(it) } ?: ps.message,
+                        tone = SaltCalloutTone.Error,
+                        actionLabel = v4.retryAction,
+                        onAction = onRetryPlan,
+                    )
+                    ps.cachedSummary?.let { cached ->
+                        PlanProgressBlock(summary = cached)
+                    }
+                }
+                HomePlanState.NoGoals -> {
+                    Text(
+                        text = p.noActiveGoalHint,
+                        style = SaltTheme.textStyles.uiBody,
+                        color = colors.secondary,
+                    )
+                    SaltAction(
+                        label = v4.createFirstGoalAction,
+                        icon = Icons.Rounded.Add,
+                        variant = SaltActionVariant.Secondary,
+                        compact = compact,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onCreateGoal,
                     )
                 }
-                if (state.dueCards.isNotEmpty()) {
-                    FilledTonalButton(
-                        onClick = onStartReview,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = SaltContours.Pill,
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = energy.soft,
-                            contentColor = energy.onSoft,
-                        ),
-                    ) {
-                        Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "${strings.hubReadyStart} (${state.dueCards.size})",
-                            style = MaterialTheme.typography.labelLarge.saltTabularNums(),
+                is HomePlanState.Active -> {
+                    val summary = ps.summary
+                    PlanProgressBlock(summary = summary)
+                    if (summary.hasConflict) {
+                        SaltFeedbackBanner(
+                            message = "${p.goalConflictTitle} · ${summary.conflictTitle ?: p.hiddenStudyGoalLabel}",
+                            tone = SaltCalloutTone.Warning,
+                            actionLabel = p.allPlanDetailAction,
+                            onAction = onOpenPlanDetail,
                         )
+                    }
+                    if (summary.allDone) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.CheckCircleOutline,
+                                contentDescription = null,
+                                tint = colors.success,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = v4.todayAllDoneTitle,
+                                style = SaltTheme.textStyles.uiBody,
+                                color = colors.success,
+                            )
+                        }
+                    } else if (summary.pendingTasks.isNotEmpty()) {
+                        SaltHairlineDivider()
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            summary.pendingTasks.take(3).forEach { task ->
+                                val masked = task.isPrivate || task.goalIds.any { state.studyPlanState.isGoalPrivateOrUnknown(it) }
+                                val safeTitle = if (masked) p.privateGoalFoldedLabel else task.title
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(SaltContours.Control)
+                                        .clickable(role = Role.Button) { onExecuteTask(task) }
+                                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = safeTitle,
+                                        style = SaltTheme.textStyles.uiBody,
+                                        color = colors.body,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (task.estimatedSeconds > 0) {
+                                        Text(
+                                            text = "~${(task.estimatedSeconds / 60).coerceAtLeast(1)}m",
+                                            style = SaltTheme.textStyles.meta.saltTabularNums(),
+                                            color = colors.tertiary,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -792,87 +765,115 @@ private fun RecentCardsDashboardSection(
 }
 
 @Composable
-private fun HomeFlipCardItem(
-    card: FsrsCardStateDto,
-    pageTitle: String,
-    onFlipped: () -> Unit,
+private fun HomePlanSummaryStrip(
+    homeState: HomeUiState,
+    compact: Boolean,
+    onOpenPlanDetail: () -> Unit,
+    onCreateGoal: () -> Unit,
+    onRetryPlan: () -> Unit,
 ) {
     val strings = LocalSaltStrings.current
+    val v4 = strings.v4Strings
+    val p = strings.v10RcStrings.plan
     val colors = SaltTheme.colors
-    val energy = colors.energyEmerald
-    var revealed by remember(card.cardId) { mutableStateOf(false) }
 
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .animateContentSize()
-            .clip(SaltContours.Card)
-            .clickable {
-                revealed = !revealed
-                onFlipped()
-            },
-        shape = SaltContours.Card,
-        color = if (revealed) energy.soft else colors.surfaceSubtle,
+        onClick = onOpenPlanDetail,
+        modifier = Modifier.fillMaxWidth(),
+        shape = SaltContours.Block,
+        color = colors.subtle,
+        border = BorderStroke(1.dp, colors.divider),
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = pageTitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = energy.onSoft,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                    text = p.todayPlanTitle,
+                    style = SaltTheme.textStyles.uiTitle,
+                    color = colors.title,
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Flip,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(14.dp),
+                when (val ps = homeState.planState) {
+                    is HomePlanState.Active -> {
+                        val s = ps.summary
+                        val text = if (s.hasScheduledBudget) {
+                            "${s.doneMinutes}m / ${s.totalBudgetMinutes}m"
+                        } else {
+                            p.unscheduledBudgetLabel
+                        }
+                        Text(
+                            text = text,
+                            style = SaltTheme.textStyles.meta.saltTabularNums(),
+                            color = colors.secondary,
+                        )
+                    }
+                    HomePlanState.Loading -> Text(
+                        text = strings.v08BetaStrings.loading,
+                        style = SaltTheme.textStyles.meta,
+                        color = colors.tertiary,
                     )
-                    Text(
-                        text = strings.flipCardHint,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    is HomePlanState.Error -> Icon(
+                        Icons.Rounded.Refresh,
+                        contentDescription = v4.retryAction,
+                        tint = colors.error,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clickable(role = Role.Button, onClick = onRetryPlan),
+                    )
+                    HomePlanState.NoGoals -> Text(
+                        text = v4.createFirstGoalAction,
+                        style = SaltTheme.textStyles.meta.copy(fontWeight = FontWeight.Medium),
+                        color = colors.link,
+                        modifier = Modifier.clickable(role = Role.Button, onClick = onCreateGoal),
                     )
                 }
             }
 
-            SaltRichInlineText(
-                input = card.front,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                codeBg = MaterialTheme.colorScheme.surfaceContainerHighest,
-                codeFg = MaterialTheme.colorScheme.onSurface,
-                linkColor = MaterialTheme.colorScheme.primary,
-            )
-
-            AnimatedVisibility(visible = revealed) {
-                Surface(
-                    color = colors.surfaceSection,
-                    shape = SaltContours.Badge,
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                ) {
-                    SaltRichInlineText(
-                        input = card.back,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        codeBg = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        codeFg = MaterialTheme.colorScheme.onSurface,
-                        linkColor = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.fillMaxWidth().padding(10.dp),
+            when (val ps = homeState.planState) {
+                is HomePlanState.Active -> {
+                    SaltLinearProgress(
+                        progress = ps.summary.clampedProgress,
+                        fillColor = if (ps.summary.allDone) colors.success else colors.primary,
                     )
+                    if (ps.summary.hasConflict) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(Icons.Rounded.WarningAmber, null, tint = colors.caution, modifier = Modifier.size(15.dp))
+                            Text(
+                                text = "${p.goalConflictTitle} · ${ps.summary.conflictTitle ?: p.hiddenStudyGoalLabel}",
+                                style = SaltTheme.textStyles.meta,
+                                color = colors.caution,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                is HomePlanState.Error -> {
+                    Text(
+                        text = p.planLoadErrorRetry,
+                        style = SaltTheme.textStyles.meta,
+                        color = colors.error,
+                    )
+                }
+                HomePlanState.NoGoals -> {
+                    Text(
+                        text = p.noActiveGoalHint,
+                        style = SaltTheme.textStyles.meta,
+                        color = colors.secondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                HomePlanState.Loading -> {
+                    SaltLinearProgress(progress = 0.2f, fillColor = colors.track)
                 }
             }
         }
@@ -880,41 +881,96 @@ private fun HomeFlipCardItem(
 }
 
 @Composable
-private fun NewInboxDashboardSection(
-    state: SaltAppState,
+private fun PlanProgressBlock(summary: HomePlanSummary) {
+    val p = LocalSaltStrings.current.v10RcStrings.plan
+    val colors = SaltTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            val budgetText = if (summary.hasScheduledBudget) {
+                "${summary.doneMinutes}m / ${summary.totalBudgetMinutes}m"
+            } else {
+                p.unscheduledBudgetLabel
+            }
+            Text(
+                text = budgetText,
+                style = SaltTheme.textStyles.meta.saltTabularNums(),
+                color = colors.secondary,
+            )
+            summary.daysRemainingMin?.let { days ->
+                val badge = if (days <= 0L) p.targetDatePassed else p.daysRemainingFormat.replace("%d", days.toString())
+                Text(
+                    text = badge,
+                    style = SaltTheme.textStyles.meta.saltTabularNums(),
+                    color = colors.link,
+                )
+            }
+        }
+        SaltLinearProgress(
+            progress = summary.clampedProgress,
+            fillColor = if (summary.allDone) colors.success else colors.primary,
+        )
+    }
+}
+
+@Composable
+private fun HomeRecentNotesSection(
+    notes: List<PageSummaryDto>,
+    compact: Boolean,
+    onOpenNote: (String) -> Unit,
     onViewAll: () -> Unit,
 ) {
     val strings = LocalSaltStrings.current
-    val unprocessed = remember(state.inboxItems.toList()) {
-        state.inboxItems.filter { it.state == "unprocessed" }.take(6)
-    }
-
-    SaltTonalSection {
-        SaltSectionHeader(
-            icon = Icons.Rounded.Inbox,
-            title = strings.newInboxTitle,
-            badgeText = if (unprocessed.isNotEmpty()) "${unprocessed.size}" else null,
-            energy = SaltTheme.colors.energyAmber,
-            trailing = {
-                TextButton(onClick = onViewAll) {
-                    Text(strings.viewAllInbox)
-                }
-            },
-        )
-        if (unprocessed.isEmpty()) {
-            SaltEmptyState(icon = Icons.Rounded.Inbox, message = strings.newInboxEmpty)
+    val colors = SaltTheme.colors
+    SaltSection(
+        title = strings.recentNotesTitle,
+        trailing = {
+            SaltAction(
+                label = strings.viewAllNotes,
+                variant = SaltActionVariant.Text,
+                onClick = onViewAll,
+            )
+        },
+    ) {
+        if (notes.isEmpty()) {
+            Text(
+                text = strings.recentNotesEmpty,
+                style = SaltTheme.textStyles.uiBody,
+                color = colors.tertiary,
+                modifier = Modifier.padding(vertical = 10.dp),
+            )
         } else {
             Column {
-                unprocessed.forEachIndexed { idx, item ->
-                    if (idx > 0) SaltHairlineDivider()
-                    HomeInboxFlatRow(
-                        item = item,
-                        vaultPath = state.client.vaultPath,
-                        onOpenPhoto = { rel ->
-                            state.lightboxImageRequest = rel to item.textNote
-                        },
-                        onConsumeIntoNote = {
-                            state.consumeInboxIntoRecentOrActivePage(item)
+                notes.forEach { page ->
+                    val isJournal = page.meta.mode == "journal"
+                    val title = page.meta.title.ifBlank {
+                        if (isJournal) strings.journalCanvas else strings.studyNote
+                    }
+                    val typeLabel = if (isJournal) strings.filterJournal else strings.filterStudy
+                    val subtitle = if (page.meta.isPrivate) {
+                        strings.privateLabel
+                    } else {
+                        page.meta.tags.take(2).joinToString(" ") { "#$it" }
+                            .ifBlank { page.snippet.replace('\n', ' ').trim() }
+                    }
+                    SaltNoteRow(
+                        title = title,
+                        typeLabel = typeLabel,
+                        subtitle = subtitle.takeIf { it.isNotBlank() },
+                        timestamp = formatUtcTimestamp(page.meta.updatedAtUtc),
+                        isPrivate = page.meta.isPrivate,
+                        compact = compact,
+                        onClick = { onOpenNote(page.meta.pageId) },
+                        previewContent = {
+                            Icon(
+                                imageVector = if (isJournal) Icons.Rounded.Brush else Icons.Rounded.Description,
+                                contentDescription = null,
+                                tint = colors.secondary,
+                                modifier = Modifier.size(20.dp),
+                            )
                         },
                     )
                 }
@@ -924,110 +980,182 @@ private fun NewInboxDashboardSection(
 }
 
 @Composable
-private fun HomeInboxFlatRow(
+private fun HomeInboxPreviewSection(
+    state: SaltAppState,
+    homeState: HomeUiState,
+    onViewAll: () -> Unit,
+) {
+    val strings = LocalSaltStrings.current
+    val colors = SaltTheme.colors
+    SaltSection(
+        title = "${strings.navInbox}${if (homeState.unprocessedInboxCount > 0) " (${homeState.unprocessedInboxCount})" else ""}",
+        trailing = {
+            SaltAction(
+                label = strings.viewAllInbox,
+                variant = SaltActionVariant.Text,
+                onClick = onViewAll,
+            )
+        },
+    ) {
+        if (homeState.inboxPreview.isEmpty()) {
+            Text(
+                text = strings.newInboxEmpty,
+                style = SaltTheme.textStyles.meta,
+                color = colors.tertiary,
+                modifier = Modifier.padding(vertical = 6.dp),
+            )
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                homeState.inboxPreview.forEach { item ->
+                    HomeInboxPreviewRow(
+                        item = item,
+                        vaultPath = state.client.vaultPath,
+                        onOpenPhoto = { rel -> state.lightboxImageRequest = rel to item.textNote },
+                        onConsume = { state.consumeInboxIntoRecentOrActivePage(item) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeInboxPreviewRow(
     item: InboxItemViewDto,
     vaultPath: String,
     onOpenPhoto: (String) -> Unit,
-    onConsumeIntoNote: () -> Unit,
+    onConsume: () -> Unit,
 ) {
     val strings = LocalSaltStrings.current
-    val energy = SaltTheme.colors.energyAmber
+    val colors = SaltTheme.colors
     val relPath = item.thumbAssetPath ?: item.primaryAssetPath
     val previewBmp = rememberVaultImageBitmap(
         vaultPath = vaultPath,
-        primaryRelPath = if (item.kind == InboxKindDto.PhotoNote) relPath else null,
-        fallbackRelPath = if (item.kind == InboxKindDto.PhotoNote) item.primaryAssetPath else null,
+        primaryRelPath = if (item.kind == InboxKindDto.PhotoNote && !item.isPrivate) relPath else null,
+        fallbackRelPath = if (item.kind == InboxKindDto.PhotoNote && !item.isPrivate) item.primaryAssetPath else null,
     )
-
-    val titleText = when (item.kind) {
-        InboxKindDto.PhotoNote -> item.textNote?.takeIf { it.isNotBlank() }
-            ?: item.transcriptText?.takeIf { it.isNotBlank() }
-            ?: strings.capturePhoto
-        InboxKindDto.VoiceMemo -> {
+    val titleText = when {
+        item.isPrivate -> strings.privateLabel
+        item.kind == InboxKindDto.PhotoNote ->
+            item.textNote?.takeIf { it.isNotBlank() } ?: item.transcriptText?.takeIf { it.isNotBlank() } ?: strings.capturePhoto
+        item.kind == InboxKindDto.VoiceMemo -> {
             val secs = (item.audioDurationMs / 1000).coerceAtLeast(1)
             val snippet = item.summaryText?.takeIf { it.isNotBlank() }
                 ?: item.transcriptText?.takeIf { it.isNotBlank() }
                 ?: item.textNote.orEmpty()
             if (snippet.isNotBlank()) "${secs}s · $snippet" else "${strings.captureVoice} (${secs}s)"
         }
-        InboxKindDto.QuickText, InboxKindDto.WebClip ->
-            item.textNote?.takeIf { it.isNotBlank() }
-                ?: item.summaryText?.takeIf { it.isNotBlank() }
-                ?: strings.captureText
+        else -> item.textNote?.takeIf { it.isNotBlank() } ?: item.summaryText?.takeIf { it.isNotBlank() } ?: strings.captureText
     }
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = SaltContours.Control,
+        color = colors.card,
+        border = BorderStroke(1.dp, colors.divider),
     ) {
-        if (item.kind == InboxKindDto.PhotoNote && previewBmp != null) {
-            val clickPath = item.primaryAssetPath ?: relPath
-            Image(
-                bitmap = previewBmp,
-                contentDescription = item.textNote,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(SaltContours.Badge)
-                    .clickable {
-                        if (!clickPath.isNullOrBlank()) onOpenPhoto(clickPath)
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (previewBmp != null) {
+                Image(
+                    bitmap = previewBmp,
+                    contentDescription = titleText,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(SaltContours.Micro)
+                        .clickable {
+                            val clickPath = item.primaryAssetPath ?: relPath
+                            if (!clickPath.isNullOrBlank()) onOpenPhoto(clickPath)
+                        },
+                )
+            } else {
+                Icon(
+                    imageVector = when {
+                        item.isPrivate -> Icons.Rounded.Lock
+                        item.kind == InboxKindDto.PhotoNote -> Icons.Rounded.Image
+                        item.kind == InboxKindDto.VoiceMemo -> Icons.Rounded.Mic
+                        else -> Icons.Rounded.Edit
                     },
+                    contentDescription = null,
+                    tint = colors.secondary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = titleText,
+                    style = SaltTheme.textStyles.uiBody,
+                    color = colors.body,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = formatUtcTimestamp(item.createdAtUtc),
+                    style = SaltTheme.textStyles.meta.saltTabularNums(),
+                    color = colors.tertiary,
+                )
+            }
+            SaltAction(
+                label = strings.insertIntoPage,
+                variant = SaltActionVariant.Text,
+                onClick = onConsume,
             )
-        } else {
-            SaltFacetIcon(
-                icon = when (item.kind) {
-                    InboxKindDto.PhotoNote -> Icons.Rounded.Image
-                    InboxKindDto.VoiceMemo -> Icons.Rounded.Mic
-                    InboxKindDto.QuickText, InboxKindDto.WebClip -> Icons.Rounded.Edit
-                },
-                energy = energy,
-                containerSize = 38.dp,
-                iconSize = 18.dp,
-            )
-        }
-
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = titleText,
-                style = MaterialTheme.typography.bodyMedium.saltTabularNums(),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = formatUtcTimestamp(item.createdAtUtc),
-                style = MaterialTheme.typography.labelSmall.saltTabularNums(),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-
-        FilledTonalButton(
-            onClick = onConsumeIntoNote,
-            shape = SaltContours.Pill,
-            colors = ButtonDefaults.filledTonalButtonColors(containerColor = energy.soft, contentColor = energy.onSoft),
-        ) {
-            Text(strings.consumeIntoRecentNote, style = MaterialTheme.typography.labelMedium)
         }
     }
 }
 
 @Composable
-private fun MiniCountPill(label: String) {
-    val energy = SaltTheme.colors.energyCobalt
+private fun HomeInboxCompactEntry(
+    homeState: HomeUiState,
+    onOpenHub: () -> Unit,
+) {
+    val strings = LocalSaltStrings.current
+    val v4 = strings.v4Strings
+    val colors = SaltTheme.colors
     Surface(
-        shape = SaltContours.Badge,
-        color = energy.soft,
-        contentColor = energy.onSoft,
+        onClick = onOpenHub,
+        modifier = Modifier.fillMaxWidth(),
+        shape = SaltContours.Block,
+        color = colors.subtle,
+        border = BorderStroke(1.dp, colors.divider),
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall.saltTabularNums(),
-            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(
+                Icons.Rounded.Inbox,
+                contentDescription = null,
+                tint = colors.secondary,
+                modifier = Modifier.size(20.dp),
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = strings.navInbox,
+                    style = SaltTheme.textStyles.uiTitle,
+                    color = colors.title,
+                )
+                Text(
+                    text = if (homeState.unprocessedInboxCount > 0) {
+                        "${homeState.unprocessedInboxCount} ${v4.inboxPendingSuffix}"
+                    } else {
+                        strings.newInboxEmpty
+                    },
+                    style = SaltTheme.textStyles.meta.saltTabularNums(),
+                    color = colors.secondary,
+                )
+            }
+            Icon(
+                Icons.AutoMirrored.Rounded.ArrowForward,
+                contentDescription = strings.viewAllInbox,
+                tint = colors.link,
+                modifier = Modifier.size(18.dp),
+            )
+        }
     }
 }

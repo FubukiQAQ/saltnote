@@ -137,20 +137,20 @@ fun <T> SettingsSelectRow(
     Box(modifier.fillMaxWidth()) {
         val borderColor = when {
             isError -> colors.error
-            triggerFocused || expanded -> colors.primary
-            else -> saltColors.cardBorderSubtle
+            triggerFocused || expanded -> saltColors.link
+            else -> saltColors.controlLine
         }
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = SaltContours.Chip,
-            color = saltColors.surfaceSubtle,
+            shape = SaltContours.Control,
+            color = saltColors.paper,
             border = BorderStroke(1.dp, borderColor),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
-                    .clip(SaltContours.Chip)
+                    .clip(SaltContours.Control)
                     .semantics { stateDescription = selectedLabel }
                     .focusRequester(triggerFocusRequester)
                     .onFocusChanged { triggerFocused = it.isFocused }
@@ -347,9 +347,10 @@ fun SettingsRadioOptionRow(
     enabled: Boolean = true,
 ) {
     Surface(
-        shape = SaltContours.Chip,
-        color = if (selected) energy.soft else SaltTheme.colors.surfaceSubtle,
-        contentColor = if (selected) energy.onSoft else MaterialTheme.colorScheme.onSurface,
+        shape = SaltContours.Control,
+        color = if (selected) SaltTheme.colors.selected else SaltTheme.colors.subtle,
+        contentColor = if (selected) SaltTheme.colors.onSelected else SaltTheme.colors.body,
+        border = BorderStroke(1.dp, if (selected) SaltTheme.colors.link else SaltTheme.colors.divider),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
@@ -399,14 +400,14 @@ fun UnsavedSettingsBanner(
                     onClick = onDiscard,
                     modifier = Modifier.heightIn(min = 48.dp),
                     enabled = !isSaving,
-                    shape = SaltContours.Pill,
+                    shape = SaltContours.Control,
                     colors = ButtonDefaults.textButtonColors(contentColor = energy.onSoft),
                 ) { Text(discardLabel) }
                 Button(
                     onClick = onSave,
                     modifier = Modifier.heightIn(min = 48.dp),
                     enabled = !isSaving,
-                    shape = SaltContours.Pill,
+                    shape = SaltContours.Control,
                     colors = ButtonDefaults.buttonColors(containerColor = energy.onSoft, contentColor = energy.soft),
                 ) { Text(saveLabel) }
             }

@@ -14,8 +14,8 @@ android {
         applicationId = "com.saltnote.alpha"
         minSdk = 29
         targetSdk = 36
-        versionCode = 10
-        versionName = "1.0.0-rc.1"
+        versionCode = 11
+        versionName = "1.0.1-RC"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {

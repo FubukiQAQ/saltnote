@@ -12,6 +12,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -41,7 +42,9 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Quiz
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Style
 import androidx.compose.material.icons.rounded.Tune
@@ -49,7 +52,9 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Icon
@@ -81,12 +86,19 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -99,6 +111,8 @@ import com.saltnote.ui.components.LearningCitationChips
 import com.saltnote.ui.components.LocalSaltCompactBottomBarInset
 import com.saltnote.ui.components.RelatedSparkChip
 import com.saltnote.bridge.RelatedNoteSparkDto
+import com.saltnote.ui.components.SaltAction
+import com.saltnote.ui.components.SaltActionVariant
 import com.saltnote.ui.components.SaltAssistChip
 import com.saltnote.ui.components.SaltEmptyState
 import com.saltnote.ui.components.SaltEnergyProgressBar
@@ -107,7 +121,11 @@ import com.saltnote.ui.components.SaltFacetIcon
 import com.saltnote.ui.components.SaltFilterChip
 import com.saltnote.ui.components.SaltFloatingPill
 import com.saltnote.ui.components.SaltHairlineDivider
+import com.saltnote.ui.components.SaltIconAction
+import com.saltnote.ui.components.SaltKeycapHint
+import com.saltnote.ui.components.SaltSegment
 import com.saltnote.ui.components.SaltSegmentedPill
+import com.saltnote.ui.components.SaltSegmentedReviewProgress
 import com.saltnote.ui.components.SaltSpectrumAccentBar
 import com.saltnote.ui.components.SaltTonalSection
 import com.saltnote.ui.components.rememberVaultImageBitmap
@@ -123,15 +141,39 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
+/**
+ * Single density-aware swipe rating resolver shared by border tint, hover preview badge, and onDragEnd commit.
+ * Mapping follows Section 04/09: Left = 1 (Again), Right = 3 (Good), Up = 4 (Easy).
+ */
+internal fun resolveSwipeRating(
+    dragXDp: Float,
+    dragYDp: Float,
+    revealed: Boolean,
+    enabled: Boolean,
+): Int? {
+    if (!enabled || !revealed) return null
+    val upThresholdDp = 84f
+    val horizontalThresholdDp = 96f
+    return when {
+        dragYDp < -upThresholdDp && abs(dragYDp) > abs(dragXDp) -> 4
+        dragXDp > horizontalThresholdDp -> 3
+        dragXDp < -horizontalThresholdDp -> 1
+        else -> null
+    }
+}
+
 @Composable
 fun FsrsReviewScreen(
     state: SaltAppState,
     isCompact: Boolean = false,
 ) {
     val strings = LocalSaltStrings.current
+    val v4 = strings.v4Strings
+    val colors = SaltTheme.colors
     val compactBottomInset = LocalSaltCompactBottomBarInset.current
     var showAllCards by remember { mutableStateOf(false) }
     var showSessionSettings by remember { mutableStateOf(false) }
+    var showMoreStudyMenu by remember { mutableStateOf(false) }
     var showCreateCardDialog by remember { mutableStateOf(false) }
     var editingCard by remember { mutableStateOf<FsrsCardStateDto?>(null) }
     var deletingCard by remember { mutableStateOf<FsrsCardStateDto?>(null) }
@@ -156,32 +198,36 @@ fun FsrsReviewScreen(
 
     val screenPadding = if (isCompact) {
         PaddingValues(
-            start = 14.dp,
-            end = 14.dp,
+            start = 16.dp,
+            end = 16.dp,
             top = 12.dp,
             bottom = if (showAllCards) 0.dp else 12.dp + compactBottomInset,
         )
     } else {
         PaddingValues(horizontal = 24.dp, vertical = 18.dp)
     }
-    Box(
-        modifier = Modifier.fillMaxSize(),
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(if (showAllCards) colors.paper else colors.reviewBase),
         contentAlignment = Alignment.TopCenter,
     ) {
+        val showInlineStudyButtons = !isCompact && maxWidth >= 780.dp
+        val showCompactNewCardIconOnly = maxWidth < 460.dp
         Column(
             modifier = Modifier
-                .widthIn(max = 980.dp)
+                .widthIn(max = 872.dp)
                 .fillMaxSize()
                 .padding(screenPadding),
             verticalArrangement = Arrangement.spacedBy(if (isCompact) 10.dp else 14.dp),
         ) {
-            // Calm Unified Header: Mode Segmented Pill + Session Settings Popover + New Card
+            // Calm Unified Header: Mode Segment + More Study + Session Settings + New Card
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                SaltSegmentedPill(
+                SaltSegment(
                     options = listOf(
                         false to strings.hubMicroReviewTitle,
                         true to "${strings.allCardsLabel} (${state.allCards.size})",
@@ -193,38 +239,61 @@ fun FsrsReviewScreen(
                             state.startMicroReviewSession()
                         }
                     },
+                    compact = isCompact,
                 )
 
                 Spacer(Modifier.weight(1f))
 
-                if (!isCompact) {
-                    OutlinedButton(
+                if (showInlineStudyButtons) {
+                    SaltAction(
+                        label = strings.v10RcStrings.exam.startExamAction,
+                        variant = SaltActionVariant.Secondary,
                         onClick = { state.openExamWorkspace(com.saltnote.bridge.ExamModeDto.QuickQuiz) },
-                        shape = SaltContours.Pill,
-                    ) { Text(strings.v10RcStrings.exam.startExamAction) }
-                    OutlinedButton(
+                    )
+                    SaltAction(
+                        label = "${strings.v10RcStrings.exam.mistakesBookTitle} (${state.mistakeState.openMistakeCount})",
+                        variant = SaltActionVariant.Secondary,
                         onClick = { state.openMistakesViewer() },
-                        shape = SaltContours.Pill,
-                    ) { Text("${strings.v10RcStrings.exam.mistakesBookTitle} (${state.mistakeState.openMistakeCount})") }
+                    )
+                } else {
+                    Box {
+                        SaltIconAction(
+                            icon = Icons.Rounded.Quiz,
+                            contentDescription = v4.reviewMoreStudyAction,
+                            compact = isCompact,
+                            onClick = { showMoreStudyMenu = true },
+                        )
+                        DropdownMenu(
+                            expanded = showMoreStudyMenu,
+                            onDismissRequest = { showMoreStudyMenu = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(strings.v10RcStrings.exam.startExamAction) },
+                                onClick = {
+                                    showMoreStudyMenu = false
+                                    state.openExamWorkspace(com.saltnote.bridge.ExamModeDto.QuickQuiz)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("${strings.v10RcStrings.exam.mistakesBookTitle} (${state.mistakeState.openMistakeCount})") },
+                                onClick = {
+                                    showMoreStudyMenu = false
+                                    state.openMistakesViewer()
+                                },
+                            )
+                        }
+                    }
                 }
 
                 if (!showAllCards) {
                     Box {
-                        SaltFloatingPill(
-                            shape = SaltContours.Pill,
-                            shadowElevation = 3.dp,
-                        ) {
-                            IconButton(
-                                onClick = { showSessionSettings = true },
-                                modifier = Modifier.size(36.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Tune,
-                                    contentDescription = strings.reviewSessionSettings,
-                                    modifier = Modifier.size(19.dp),
-                                )
-                            }
-                        }
+                        SaltIconAction(
+                            icon = Icons.Rounded.Tune,
+                            contentDescription = strings.reviewSessionSettings,
+                            selected = showSessionSettings,
+                            compact = isCompact,
+                            onClick = { showSessionSettings = true },
+                        )
                         DropdownMenu(
                             expanded = showSessionSettings,
                             onDismissRequest = { showSessionSettings = false },
@@ -235,13 +304,13 @@ fun FsrsReviewScreen(
                                     .padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Text(strings.reviewSessionSettings, style = MaterialTheme.typography.titleSmall)
+                                Text(strings.reviewSessionSettings, style = SaltTheme.textStyles.uiTitle, color = colors.title)
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     listOf(180 to "3m", 300 to "5m", 600 to "10m").forEach { (secs, tag) ->
                                         SaltFilterChip(
                                             selected = state.microSessionBudgetSecs == secs,
                                             onClick = { state.startMicroReviewSession(budgetSeconds = secs) },
-                                            label = { Text(tag) },
+                                            label = { Text(tag, style = SaltTheme.textStyles.meta.saltTabularNums()) },
                                         )
                                     }
                                 }
@@ -255,7 +324,7 @@ fun FsrsReviewScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    Text(strings.microSessionRescueMode, style = MaterialTheme.typography.bodySmall)
+                                    Text(strings.microSessionRescueMode, style = SaltTheme.textStyles.uiBody, color = colors.body)
                                     Switch(
                                         checked = state.microSessionRescueMode,
                                         onCheckedChange = { state.startMicroReviewSession(rescueMode = it) },
@@ -268,7 +337,7 @@ fun FsrsReviewScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    Text(strings.microSessionGeekSwipe, style = MaterialTheme.typography.bodySmall)
+                                    Text(strings.microSessionGeekSwipe, style = SaltTheme.textStyles.uiBody, color = colors.body)
                                     Switch(
                                         checked = state.geekSwipeEnabled,
                                         onCheckedChange = { state.geekSwipeEnabled = it },
@@ -279,14 +348,20 @@ fun FsrsReviewScreen(
                     }
                 }
 
-                FilledTonalButton(
-                    onClick = { showCreateCardDialog = true },
-                    shape = SaltContours.Pill,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                ) {
-                    Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(strings.newCard)
+                if (showCompactNewCardIconOnly) {
+                    SaltIconAction(
+                        icon = Icons.Rounded.Add,
+                        contentDescription = strings.newCard,
+                        compact = isCompact,
+                        onClick = { showCreateCardDialog = true },
+                    )
+                } else {
+                    SaltAction(
+                        label = strings.newCard,
+                        icon = Icons.Rounded.Add,
+                        variant = SaltActionVariant.Secondary,
+                        onClick = { showCreateCardDialog = true },
+                    )
                 }
             }
 
@@ -523,16 +598,14 @@ private fun MicroReviewWorkspace(
     val totalCards = plan.cards.size.coerceAtLeast(1)
     val doneCards = state.microSessionIndex.coerceIn(0, totalCards)
     val remainingFraction = (totalCards - doneCards).toFloat() / totalCards.toFloat()
-    val estMinutesLeft = ceil((plan.estimatedSeconds * remainingFraction) / 60.0)
-        .toInt()
-        .coerceAtLeast(1)
-    val progress = (doneCards + 1).toFloat() / totalCards.toFloat()
-    val retention = (currentCard.retrievability * 100.0).roundToInt()
-    val retentionEnergy = when {
-        retention >= 75 -> extColors.energyEmerald
-        retention >= 45 -> extColors.energyAmber
-        else -> extColors.energyCoral
+    val estMinutesLeft = if (plan.estimatedSeconds > 0) {
+        ceil((plan.estimatedSeconds * remainingFraction) / 60.0).toInt().coerceAtLeast(1)
+    } else {
+        null
     }
+    val retention = (currentCard.retrievability * 100.0).roundToInt()
+    val v4 = strings.v4Strings
+    val density = LocalDensity.current
 
     Column(
         modifier = modifier
@@ -541,6 +614,8 @@ private fun MicroReviewWorkspace(
             .focusable()
             .onKeyEvent { ev ->
                 if (!keyboardActive || ev.type != KeyEventType.KeyDown) return@onKeyEvent false
+                if (ev.isCtrlPressed || ev.isMetaPressed || ev.isAltPressed) return@onKeyEvent false
+                if (state.feynmanExpanded || state.isSubmittingMicroRating) return@onKeyEvent false
                 if (!state.currentCardRevealed) {
                     if (ev.key == Key.Spacebar || ev.key == Key.Enter) {
                         state.revealCurrentCard(currentCard.toFsrsCardStateDto())
@@ -561,9 +636,9 @@ private fun MicroReviewWorkspace(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Soft Session Progress Bar
+        // Segmented Session Progress Header
         Column(
-            modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(),
+            modifier = Modifier.widthIn(max = 872.dp).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(
@@ -571,39 +646,36 @@ private fun MicroReviewWorkspace(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val timePart = estMinutesLeft?.let { " · ${v4.reviewApproxMinFormat.replace("%d", it.toString())}" }.orEmpty()
                 Text(
-                    text = "${doneCards + 1} / $totalCards · ${strings.microSessionRemainingMinPrefix}$estMinutesLeft${strings.microSessionRemainingMinSuffix}",
-                    style = MaterialTheme.typography.labelLarge.saltTabularNums(),
-                    color = extColors.energyEmerald.core,
+                    text = "${(doneCards + 1).coerceAtMost(totalCards)} / $totalCards$timePart",
+                    style = SaltTheme.textStyles.meta.saltTabularNums(),
+                    color = extColors.secondary,
                 )
                 Surface(
-                    color = retentionEnergy.soft,
-                    contentColor = retentionEnergy.onSoft,
-                    border = BorderStroke(1.dp, retentionEnergy.border),
-                    shape = SaltContours.Pill,
+                    color = extColors.subtle,
+                    contentColor = extColors.secondary,
+                    border = BorderStroke(1.dp, extColors.divider),
+                    shape = SaltContours.Micro,
                 ) {
                     Text(
-                        text = "R $retention%",
-                        style = MaterialTheme.typography.labelSmall.saltTabularNums(),
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                        text = if (currentCard.reps == 0) v4.reviewNewCardBadge else "R $retention%",
+                        style = SaltTheme.textStyles.meta.saltTabularNums(),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                     )
                 }
             }
-            LinearProgressIndicator(
-                progress = { progress },
-                color = extColors.energyEmerald.core,
-                trackColor = extColors.energyEmerald.soft,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(5.dp)
-                    .clip(SaltContours.Pill),
+            SaltSegmentedReviewProgress(
+                totalCount = totalCards,
+                completedCount = doneCards,
+                currentIndex = doneCards,
             )
         }
 
-        // Card Area: 0.65f on compact mobile, weight(1f) on wide desktop/tablet
+        // Card Area gets remaining space AFTER bottom actions measure intrinsically (prevents cropping on short screens!)
         Box(
             modifier = Modifier
-                .weight(if (isCompact) 0.65f else 1f)
+                .weight(1f)
                 .fillMaxWidth(),
             contentAlignment = Alignment.Center,
         ) {
@@ -611,83 +683,78 @@ private fun MicroReviewWorkspace(
                 targetState = currentCard,
                 label = "fsrs-card-transition",
             ) { card ->
-                var dragX by remember(card.cardId) { mutableStateOf(0f) }
-                var dragY by remember(card.cardId) { mutableStateOf(0f) }
-                val animX by animateFloatAsState(dragX)
-                val animY by animateFloatAsState(dragY)
+                var dragXPx by remember(card.cardId) { mutableStateOf(0f) }
+                var dragYPx by remember(card.cardId) { mutableStateOf(0f) }
+                val animX by animateFloatAsState(dragXPx)
+                val animY by animateFloatAsState(dragYPx)
+                val dragXDp = with(density) { dragXPx.toDp().value }
+                val dragYDp = with(density) { dragYPx.toDp().value }
 
-                val pendingSwipeRating = remember(dragX, dragY, state.currentCardRevealed, state.geekSwipeEnabled) {
-                    if (!state.geekSwipeEnabled || !state.currentCardRevealed) {
-                        null
-                    } else if (dragY < -95f && abs(dragY) > abs(dragX)) {
-                        4
-                    } else if (dragX > 110f) {
-                        3
-                    } else if (dragX < -110f) {
-                        1
-                    } else {
-                        null
-                    }
-                }
+                val pendingSwipeRating = resolveSwipeRating(
+                    dragXDp = dragXDp,
+                    dragYDp = dragYDp,
+                    revealed = state.currentCardRevealed,
+                    enabled = state.geekSwipeEnabled && !state.isSubmittingMicroRating,
+                )
 
                 val swipeBorderColor = when (pendingSwipeRating) {
-                    1 -> extColors.energyCoral.core
-                    3 -> extColors.energyEmerald.core
-                    4 -> extColors.energyCobalt.core
-                    else -> extColors.hairlineDivider
+                    1 -> extColors.ratingAgainFg
+                    3 -> extColors.ratingGoodFg
+                    4 -> extColors.ratingEasyFg
+                    else -> extColors.border
                 }
 
                 Surface(
                     modifier = Modifier
-                        .widthIn(max = 760.dp)
+                        .widthIn(max = 872.dp)
                         .fillMaxSize()
                         .offset { IntOffset(animX.roundToInt(), animY.roundToInt()) }
                         .graphicsLayer {
                             rotationZ = (animX / 45f).coerceIn(-12f, 12f)
                         }
-                        .pointerInput(card.cardId, state.currentCardRevealed, state.geekSwipeEnabled) {
-                            if (!state.geekSwipeEnabled || !state.currentCardRevealed) return@pointerInput
+                        .pointerInput(card.cardId, state.currentCardRevealed, state.geekSwipeEnabled, state.isSubmittingMicroRating) {
+                            if (!state.geekSwipeEnabled || !state.currentCardRevealed || state.isSubmittingMicroRating) return@pointerInput
                             detectDragGestures(
                                 onDragEnd = {
-                                    val rating = when {
-                                        dragY < -95f && abs(dragY) > abs(dragX) -> 4
-                                        dragX > 110f -> 3
-                                        dragX < -110f -> 1
-                                        else -> null
-                                    }
-                                    dragX = 0f
-                                    dragY = 0f
+                                    val rating = resolveSwipeRating(
+                                        dragXDp = with(density) { dragXPx.toDp().value },
+                                        dragYDp = with(density) { dragYPx.toDp().value },
+                                        revealed = state.currentCardRevealed,
+                                        enabled = state.geekSwipeEnabled && !state.isSubmittingMicroRating,
+                                    )
+                                    dragXPx = 0f
+                                    dragYPx = 0f
                                     if (rating != null) {
                                         state.submitMicroCardRating(card, rating)
                                     }
                                 },
                                 onDragCancel = {
-                                    dragX = 0f
-                                    dragY = 0f
+                                    dragXPx = 0f
+                                    dragYPx = 0f
                                 },
                                 onDrag = { change, dragAmount ->
                                     change.consume()
-                                    dragX = (dragX + dragAmount.x).coerceIn(-240f, 240f)
-                                    dragY = (dragY + dragAmount.y).coerceIn(-200f, 80f)
+                                    dragXPx = (dragXPx + dragAmount.x).coerceIn(-240f, 240f)
+                                    dragYPx = (dragYPx + dragAmount.y).coerceIn(-200f, 80f)
                                 },
                             )
                         }
                         .clickable(enabled = !state.currentCardRevealed) {
                             state.revealCurrentCard(card.toFsrsCardStateDto())
                         },
-                    shape = SaltContours.Dialog,
-                    color = extColors.surfaceSection,
+                    shape = SaltContours.Study,
+                    color = extColors.card,
                     border = BorderStroke(
                         width = if (pendingSwipeRating != null) 2.dp else 1.dp,
                         color = swipeBorderColor,
                     ),
-                    shadowElevation = 2.dp,
+                    shadowElevation = 1.dp,
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(if (isCompact) 18.dp else 26.dp),
+                                .padding(if (isCompact) 18.dp else 28.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Row(
@@ -697,8 +764,8 @@ private fun MicroReviewWorkspace(
                             ) {
                                 Text(
                                     text = card.sourcePageTitle.ifBlank { strings.viewSourceNote },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = SaltTheme.textStyles.meta,
+                                    color = extColors.tertiary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
@@ -707,31 +774,17 @@ private fun MicroReviewWorkspace(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
-                                    IconButton(
-                                        onClick = {
-                                            state.recordCardVisit(card.cardId, card.pageId)
-                                            onEditCard(card)
-                                        },
-                                        modifier = Modifier.size(32.dp),
-                                    ) {
-                                        Icon(Icons.Rounded.Edit, strings.editCard, modifier = Modifier.size(17.dp))
-                                    }
-                                    IconButton(
-                                        onClick = { onDeleteCard(card) },
-                                        modifier = Modifier.size(32.dp),
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.DeleteOutline,
-                                            strings.deleteCard,
-                                            tint = MaterialTheme.colorScheme.error,
-                                            modifier = Modifier.size(17.dp),
-                                        )
-                                    }
                                     val hasSliceOrContext =
                                         !card.sliceAssetPath.isNullOrBlank() ||
                                             !card.contextExcerpt.isNullOrBlank()
                                     val hasMaterialSource = card.materialId != null && card.materialSourceRefId != null
-                                    SaltAssistChip(
+                                    SaltAction(
+                                        label = when {
+                                            hasMaterialSource -> strings.v07BetaStrings.viewSource
+                                            hasSliceOrContext -> strings.slicePreviewTitle
+                                            else -> v4.openOriginalNoteAction
+                                        },
+                                        variant = SaltActionVariant.Text,
                                         onClick = {
                                             if (hasMaterialSource) {
                                                 state.openCardMaterialSource(card)
@@ -742,28 +795,40 @@ private fun MicroReviewWorkspace(
                                                 state.jumpToCardAnchor(card)
                                             }
                                         },
-                                        label = {
-                                            Text(
-                                                when {
-                                                    hasMaterialSource -> strings.v07BetaStrings.viewSource
-                                                    hasSliceOrContext -> strings.slicePreviewTitle
-                                                    else -> strings.sourceNoteShort
-                                                },
-                                                maxLines = 1,
-                                            )
-                                        },
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = if (hasSliceOrContext) {
-                                                    Icons.Rounded.PhotoLibrary
-                                                } else {
-                                                    Icons.AutoMirrored.Rounded.OpenInNew
-                                                },
-                                                contentDescription = null,
-                                                modifier = Modifier.size(15.dp),
-                                            )
-                                        },
                                     )
+                                    var cardMenuOpen by remember(card.cardId) { mutableStateOf(false) }
+                                    Box {
+                                        IconButton(
+                                            onClick = { cardMenuOpen = true },
+                                            modifier = Modifier.size(32.dp),
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.MoreVert,
+                                                contentDescription = v4.reviewCardMoreActions,
+                                                tint = extColors.secondary,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                        DropdownMenu(expanded = cardMenuOpen, onDismissRequest = { cardMenuOpen = false }) {
+                                            DropdownMenuItem(
+                                                text = { Text(strings.editCard) },
+                                                leadingIcon = { Icon(Icons.Rounded.Edit, null, modifier = Modifier.size(16.dp)) },
+                                                onClick = {
+                                                    cardMenuOpen = false
+                                                    state.recordCardVisit(card.cardId, card.pageId)
+                                                    onEditCard(card)
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text(strings.deleteCard, color = extColors.error) },
+                                                leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = extColors.error, modifier = Modifier.size(16.dp)) },
+                                                onClick = {
+                                                    cardMenuOpen = false
+                                                    onDeleteCard(card)
+                                                },
+                                            )
+                                        }
+                                    }
                                 }
                             }
 
@@ -783,22 +848,56 @@ private fun MicroReviewWorkspace(
                                     .weight(1f)
                                     .fillMaxWidth()
                                     .verticalScroll(rememberScrollState()),
-                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(16.dp),
                             ) {
-                                MarkdownContent(
-                                    markdown = card.front,
-                                    compact = isCompact,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-
-                                AnimatedVisibility(visible = state.currentCardRevealed) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                                        SaltHairlineDivider()
+                                val isShortPlainPrompt = card.front.length <= 90 &&
+                                    !card.front.contains('\n') &&
+                                    !card.front.contains('$') &&
+                                    !card.front.contains('#') &&
+                                    !card.front.contains("```")
+                                Box(
+                                    modifier = Modifier.widthIn(max = 650.dp).fillMaxWidth(),
+                                    contentAlignment = if (isShortPlainPrompt && !state.currentCardRevealed) Alignment.Center else Alignment.TopStart,
+                                ) {
+                                    if (isShortPlainPrompt) {
+                                        Text(
+                                            text = card.front,
+                                            style = SaltTheme.textStyles.question,
+                                            color = extColors.title,
+                                            textAlign = if (state.currentCardRevealed) TextAlign.Start else TextAlign.Center,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = if (state.currentCardRevealed) 4.dp else 18.dp),
+                                        )
+                                    } else {
                                         MarkdownContent(
-                                            markdown = card.back,
+                                            markdown = card.front,
                                             compact = isCompact,
                                             modifier = Modifier.fillMaxWidth(),
                                         )
+                                    }
+                                }
+
+                                // Strictly keep answer out of composition/semantics until explicitly revealed
+                                if (state.currentCardRevealed) {
+                                    Column(
+                                        modifier = Modifier.widthIn(max = 650.dp).fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        SaltHairlineDivider()
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(extColors.ratingEasyBg.copy(alpha = 0.35f), SaltContours.Block)
+                                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        ) {
+                                            MarkdownContent(
+                                                markdown = card.back,
+                                                compact = isCompact,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
                                         card.sliceAssetPath?.let { sliceRel ->
                                             val thumb = rememberVaultImageBitmap(
                                                 vaultPath = state.client.vaultPath,
@@ -809,8 +908,8 @@ private fun MicroReviewWorkspace(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
                                                         .clickable { state.activeSlicePreviewCard = card },
-                                                    shape = SaltContours.Card,
-                                                    border = BorderStroke(1.dp, extColors.hairlineDivider),
+                                                    shape = SaltContours.Block,
+                                                    border = BorderStroke(1.dp, extColors.divider),
                                                 ) {
                                                     Row(
                                                         modifier = Modifier
@@ -825,18 +924,19 @@ private fun MicroReviewWorkspace(
                                                             contentScale = ContentScale.Crop,
                                                             modifier = Modifier
                                                                 .size(56.dp)
-                                                                .clip(SaltContours.Badge),
+                                                                .clip(SaltContours.Micro),
                                                         )
                                                         Column(modifier = Modifier.weight(1f)) {
                                                             Text(
                                                                 strings.slicePreviewTitle,
-                                                                style = MaterialTheme.typography.labelLarge,
+                                                                style = SaltTheme.textStyles.uiTitle,
+                                                                color = extColors.title,
                                                             )
                                                             card.contextExcerpt?.takeIf { it.isNotBlank() }?.let { ex ->
                                                                 Text(
                                                                     text = ex,
-                                                                    style = MaterialTheme.typography.bodySmall,
-                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                    style = SaltTheme.textStyles.meta,
+                                                                    color = extColors.secondary,
                                                                     maxLines = 2,
                                                                     overflow = TextOverflow.Ellipsis,
                                                                 )
@@ -847,15 +947,14 @@ private fun MicroReviewWorkspace(
                                             }
                                         }
                                     }
-                                }
-
-                                if (!state.currentCardRevealed && card.cardId == currentCard.cardId) {
-                                    ActiveRecallTools(state, card)
-                                    Spacer(Modifier.height(4.dp))
+                                } else if (card.cardId == currentCard.cardId) {
+                                    Box(modifier = Modifier.widthIn(max = 650.dp).fillMaxWidth()) {
+                                        ActiveRecallTools(state, card)
+                                    }
                                     Text(
                                         text = strings.microSessionTapToFlip,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = SaltTheme.textStyles.meta,
+                                        color = extColors.tertiary,
                                     )
                                 }
                             }
@@ -868,16 +967,16 @@ private fun MicroReviewWorkspace(
                                 else -> Triple(strings.ratingGood, extColors.ratingGoodBg, extColors.ratingGoodFg)
                             }
                             Surface(
-                                color = containerColor.copy(alpha = 0.94f),
-                                shape = SaltContours.Card,
+                                color = containerColor,
+                                border = BorderStroke(1.dp, textColor),
+                                shape = SaltContours.Control,
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
                                     .padding(top = 56.dp),
                             ) {
                                 Text(
                                     text = label,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
+                                    style = SaltTheme.textStyles.uiTitle,
                                     color = textColor,
                                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                                 )
@@ -888,106 +987,146 @@ private fun MicroReviewWorkspace(
             }
         }
 
-        // Bottom Rating Dock: 0.35f on compact mobile, compact dock on wide desktop
+        // Bottom Reveal / Rating Dock: measured intrinsically FIRST so actions stay visible on short screens
         Column(
-            modifier = (if (isCompact) Modifier.weight(0.35f) else Modifier.padding(top = 4.dp, bottom = 6.dp))
-                .widthIn(max = 760.dp)
-                .fillMaxWidth(),
-            verticalArrangement = Arrangement.Center,
+            modifier = Modifier
+                .widthIn(max = 872.dp)
+                .fillMaxWidth()
+                .padding(top = 2.dp, bottom = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             if (!state.currentCardRevealed) {
-                Button(
+                SaltAction(
+                    label = strings.showAnswer,
+                    icon = Icons.Rounded.Visibility,
+                    variant = SaltActionVariant.Primary,
+                    trailingKeycap = if (!isCompact && isDesktopPlatform()) "Space" else null,
+                    compact = isCompact,
+                    modifier = Modifier.fillMaxWidth().height(54.dp),
                     onClick = { state.revealCurrentCard(currentCard.toFsrsCardStateDto()) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp),
-                    shape = SaltContours.Pill,
-                ) {
-                    Icon(Icons.Rounded.Visibility, null, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(strings.showAnswer, style = MaterialTheme.typography.titleMedium)
-                }
+                )
             } else {
                 if (isCompact && state.geekSwipeEnabled) {
                     Text(
                         text = strings.microSessionSwipeHint,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(bottom = 8.dp),
+                        style = SaltTheme.textStyles.meta,
+                        color = extColors.tertiary,
                     )
                 }
-                if (isCompact) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        ReviewRatingButton(
-                            label = strings.ratingAgain,
-                            bg = extColors.ratingAgainBg,
-                            fg = extColors.ratingAgainFg,
-                            onClick = { state.submitMicroCardRating(currentCard, 1) },
-                            modifier = Modifier.weight(1f),
-                        )
-                        ReviewRatingButton(
-                            label = strings.ratingHard,
-                            bg = extColors.ratingHardBg,
-                            fg = extColors.ratingHardFg,
-                            onClick = { state.submitMicroCardRating(currentCard, 2) },
-                            modifier = Modifier.weight(1f),
-                        )
-                        ReviewRatingButton(
-                            label = strings.ratingGood,
-                            bg = extColors.ratingGoodBg,
-                            fg = extColors.ratingGoodFg,
-                            onClick = { state.submitMicroCardRating(currentCard, 3) },
-                            modifier = Modifier.weight(1f),
-                        )
-                        ReviewRatingButton(
-                            label = strings.ratingEasy,
-                            bg = extColors.ratingEasyBg,
-                            fg = extColors.ratingEasyFg,
-                            onClick = { state.submitMicroCardRating(currentCard, 4) },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                } else {
-                    SaltFloatingPill(
-                        shape = SaltContours.Pill,
-                        shadowElevation = 4.dp,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
+                val isSubmitting = state.isSubmittingMicroRating
+                val submittingVal = state.submittingMicroRatingValue
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val useTwoByTwoGrid = maxWidth < 360.dp ||
+                        density.fontScale >= 1.35f ||
+                        (isCompact && maxWidth < 400.dp && density.fontScale > 1.15f)
+                    val showKeycaps = !isCompact && isDesktopPlatform()
+                    if (useTwoByTwoGrid) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                ReviewRatingButton(
+                                    label = strings.ratingAgain,
+                                    keycap = if (showKeycaps) "1" else null,
+                                    bg = extColors.ratingAgainBg,
+                                    fg = extColors.ratingAgainFg,
+                                    borderColor = extColors.ratingAgainBorder,
+                                    enabled = !isSubmitting,
+                                    loading = isSubmitting && submittingVal == 1,
+                                    onClick = { state.submitMicroCardRating(currentCard, 1) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                ReviewRatingButton(
+                                    label = strings.ratingHard,
+                                    keycap = if (showKeycaps) "2" else null,
+                                    bg = extColors.ratingHardBg,
+                                    fg = extColors.ratingHardFg,
+                                    borderColor = extColors.ratingHardBorder,
+                                    enabled = !isSubmitting,
+                                    loading = isSubmitting && submittingVal == 2,
+                                    onClick = { state.submitMicroCardRating(currentCard, 2) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                ReviewRatingButton(
+                                    label = strings.ratingGood,
+                                    keycap = if (showKeycaps) "3" else null,
+                                    bg = extColors.ratingGoodBg,
+                                    fg = extColors.ratingGoodFg,
+                                    borderColor = extColors.ratingGoodBorder,
+                                    enabled = !isSubmitting,
+                                    loading = isSubmitting && submittingVal == 3,
+                                    onClick = { state.submitMicroCardRating(currentCard, 3) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                ReviewRatingButton(
+                                    label = strings.ratingEasy,
+                                    keycap = if (showKeycaps) "4" else null,
+                                    bg = extColors.ratingEasyBg,
+                                    fg = extColors.ratingEasyFg,
+                                    borderColor = extColors.ratingEasyBorder,
+                                    enabled = !isSubmitting,
+                                    loading = isSubmitting && submittingVal == 4,
+                                    onClick = { state.submitMicroCardRating(currentCard, 4) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    } else {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             ReviewRatingButton(
                                 label = strings.ratingAgain,
+                                keycap = if (showKeycaps) "1" else null,
                                 bg = extColors.ratingAgainBg,
                                 fg = extColors.ratingAgainFg,
+                                borderColor = extColors.ratingAgainBorder,
+                                enabled = !isSubmitting,
+                                loading = isSubmitting && submittingVal == 1,
                                 onClick = { state.submitMicroCardRating(currentCard, 1) },
                                 modifier = Modifier.weight(1f),
                             )
                             ReviewRatingButton(
                                 label = strings.ratingHard,
+                                keycap = if (showKeycaps) "2" else null,
                                 bg = extColors.ratingHardBg,
                                 fg = extColors.ratingHardFg,
+                                borderColor = extColors.ratingHardBorder,
+                                enabled = !isSubmitting,
+                                loading = isSubmitting && submittingVal == 2,
                                 onClick = { state.submitMicroCardRating(currentCard, 2) },
                                 modifier = Modifier.weight(1f),
                             )
                             ReviewRatingButton(
                                 label = strings.ratingGood,
+                                keycap = if (showKeycaps) "3" else null,
                                 bg = extColors.ratingGoodBg,
                                 fg = extColors.ratingGoodFg,
+                                borderColor = extColors.ratingGoodBorder,
+                                enabled = !isSubmitting,
+                                loading = isSubmitting && submittingVal == 3,
                                 onClick = { state.submitMicroCardRating(currentCard, 3) },
                                 modifier = Modifier.weight(1f),
                             )
                             ReviewRatingButton(
                                 label = strings.ratingEasy,
+                                keycap = if (showKeycaps) "4" else null,
                                 bg = extColors.ratingEasyBg,
                                 fg = extColors.ratingEasyFg,
+                                borderColor = extColors.ratingEasyBorder,
+                                enabled = !isSubmitting,
+                                loading = isSubmitting && submittingVal == 4,
                                 onClick = { state.submitMicroCardRating(currentCard, 4) },
                                 modifier = Modifier.weight(1f),
                             )
@@ -997,11 +1136,10 @@ private fun MicroReviewWorkspace(
             }
 
             if (!isCompact && isDesktopPlatform()) {
-                Spacer(Modifier.height(6.dp))
                 Text(
                     text = strings.shortcutsHintReview,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = SaltTheme.textStyles.meta,
+                    color = extColors.tertiary,
                 )
             }
         }
@@ -1262,26 +1400,56 @@ private fun ReviewRatingButton(
     label: String,
     bg: Color,
     fg: Color,
+    borderColor: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    keycap: String? = null,
+    enabled: Boolean = true,
+    loading: Boolean = false,
 ) {
-    Button(
+    Surface(
         onClick = onClick,
-        colors = ButtonDefaults.buttonColors(
-            containerColor = bg,
-            contentColor = fg,
-        ),
-        shape = SaltContours.Pill,
-        modifier = modifier.height(46.dp),
-        contentPadding = PaddingValues(horizontal = 4.dp),
+        enabled = enabled,
+        shape = SaltContours.Control,
+        color = if (enabled) bg else bg.copy(alpha = 0.55f),
+        contentColor = fg,
+        border = BorderStroke(1.dp, borderColor),
+        modifier = modifier.height(54.dp),
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Row(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+        ) {
+            if (loading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = fg,
+                )
+            }
+            Text(
+                text = label,
+                style = SaltTheme.textStyles.uiTitle.copy(fontWeight = FontWeight.SemiBold),
+                color = fg,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!keycap.isNullOrBlank()) {
+                Surface(
+                    shape = SaltContours.Micro,
+                    color = fg.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, fg.copy(alpha = 0.28f)),
+                ) {
+                    Text(
+                        text = keycap,
+                        style = SaltTheme.textStyles.meta.saltTabularNums(),
+                        color = fg,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                    )
+                }
+            }
+        }
     }
 }
 

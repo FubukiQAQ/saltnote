@@ -21,13 +21,21 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.getAndUpdate
 import com.saltnote.bridge.StrokeSample
 import com.saltnote.ui.i18n.SaltStrings
+import com.saltnote.ui.theme.AppearanceStore
 import com.saltnote.ui.theme.SaltFontFamilies
 
 expect fun platformSaltFontFamilies(): SaltFontFamilies
+expect fun platformAppearanceStore(): AppearanceStore
+expect fun platformSystemDarkTheme(): Boolean?
+
+@Composable
+expect fun rememberPlatformSystemDarkTheme(): Boolean
+
 expect fun defaultVaultDirectory(): String
 expect fun defaultDeviceName(): String
 expect fun systemLanguageTag(): String
 expect fun isDesktopPlatform(): Boolean
+expect fun isMacOsPlatform(): Boolean
 
 @Composable
 expect fun PlatformBackHandler(enabled: Boolean, onBack: () -> Unit)

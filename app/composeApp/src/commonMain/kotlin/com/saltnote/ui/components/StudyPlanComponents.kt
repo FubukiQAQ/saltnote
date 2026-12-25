@@ -43,9 +43,16 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
+import com.saltnote.ui.state.PendingAddScopeRequest
+import com.saltnote.ui.state.mergeStudyGoalScopes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -223,7 +230,11 @@ fun TodayStudyPlanCard(
                             Icon(Icons.Rounded.Warning, contentDescription = null, tint = colors.energyAmber.core)
                             Column(Modifier.weight(1f)) {
                                 Text(p.goalConflictTitle, style = MaterialTheme.typography.labelLarge, color = colors.energyAmber.onSoft)
-                                Text(conflicted.title, style = MaterialTheme.typography.bodySmall, color = colors.energyAmber.onSoft)
+                                Text(
+                                    planState.safeGoalTitle(conflicted.goalId, p.hiddenStudyGoalLabel),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.energyAmber.onSoft,
+                                )
                             }
                             FilledTonalButton(
                                 onClick = { planState.conflictGoal = conflicted },
@@ -277,9 +288,7 @@ fun TodayStudyPlanCard(
                         label = { Text(p.allGoalsChip) },
                     )
                     activeGoals.forEach { goal ->
-                        val share = preview?.goalBudgetShares?.firstOrNull { it.goalId == goal.goalId }
-                        val isPrivate = share?.isPrivate == true
-                        val label = if (isPrivate) p.privateGoalFoldedLabel else goal.title
+                        val label = planState.safeGoalTitle(goal.goalId, p.hiddenStudyGoalLabel)
                         SaltFilterChip(
                             selected = goal.goalId in planState.selectedGoalIds,
                             onClick = { planState.selectGoalFilter(goal.goalId) },
@@ -576,28 +585,61 @@ fun StudyGoalEditorDialog(
     state: SaltAppState,
     existing: StudyGoalDto?,
     onDismiss: () -> Unit,
+    prefillTitle: String? = null,
+    prefillScopes: List<StudyGoalScopeDto> = emptyList(),
 ) {
     val strings = LocalSaltStrings.current
     val p = strings.v10RcStrings.plan
     val today = remember { currentDayWindow().localDate }
     val defaultTarget = remember { currentDayWindow(dayOffset = 30).localDate }
+    val baseScopes = remember(existing, prefillScopes) {
+        existing?.scopes ?: prefillScopes
+    }
 
-    var title by remember(existing) { mutableStateOf(existing?.title ?: "") }
+    var title by remember(existing, prefillTitle) { mutableStateOf(existing?.title ?: prefillTitle.orEmpty()) }
     var targetDate by remember(existing) { mutableStateOf(existing?.targetDate ?: defaultTarget) }
     var dailyMinutesText by remember(existing) { mutableStateOf((existing?.dailyMinutes ?: 45).toString()) }
     var status by remember(existing) { mutableStateOf(existing?.status ?: StudyGoalStatusDto.Active) }
-    var selectedPageIds by remember(existing) {
+    var sourceQuery by remember(existing) { mutableStateOf("") }
+    var selectedPageIds by remember(existing, prefillScopes) {
         mutableStateOf(
-            existing?.scopes?.filterIsInstance<StudyGoalScopeDto.Page>()?.map { it.pageId }?.toSet()
-                ?: state.activePage?.meta?.pageId?.let { setOf(it) }
-                ?: emptySet(),
+            if (existing != null || prefillScopes.isNotEmpty()) {
+                baseScopes.filterIsInstance<StudyGoalScopeDto.Page>().map { it.pageId }.toSet()
+            } else {
+                state.activePage?.meta?.pageId?.let { setOf(it) } ?: emptySet()
+            },
         )
     }
-    var selectedMaterialIds by remember(existing) {
+    var selectedMaterialIds by remember(existing, prefillScopes) {
         mutableStateOf(
-            existing?.scopes?.filterIsInstance<StudyGoalScopeDto.Material>()?.map { it.materialId }?.toSet()
-                ?: emptySet(),
+            baseScopes.filterIsInstance<StudyGoalScopeDto.Material>().map { it.materialId }.toSet(),
         )
+    }
+
+    val preservedTagScopes = remember(baseScopes) {
+        baseScopes.filterIsInstance<StudyGoalScopeDto.Tag>()
+    }
+    val preservedMaterialRanges = remember(baseScopes) {
+        baseScopes.filterIsInstance<StudyGoalScopeDto.Material>().filter { it.ranges.isNotEmpty() }
+    }
+    val filteredPages = remember(state.pages.toList(), sourceQuery, selectedPageIds) {
+        val q = sourceQuery.trim().lowercase()
+        state.pages
+            .filter { page ->
+                q.isEmpty() ||
+                    page.meta.title.lowercase().contains(q) ||
+                    page.meta.tags.any { it.lowercase().contains(q) }
+            }
+            .sortedByDescending { it.meta.pageId in selectedPageIds }
+    }
+    val filteredMaterials = remember(state.allMaterials.toList(), sourceQuery, selectedMaterialIds) {
+        val q = sourceQuery.trim().lowercase()
+        state.allMaterials
+            .filter { mat ->
+                val displayName = mat.material.title.ifBlank { mat.material.fileName }
+                q.isEmpty() || displayName.lowercase().contains(q) || mat.material.kind.lowercase().contains(q)
+            }
+            .sortedByDescending { it.material.materialId in selectedMaterialIds }
     }
 
     AlertDialog(
@@ -606,7 +648,7 @@ fun StudyGoalEditorDialog(
         title = { Text(if (existing == null) p.createGoalAction else p.editGoalAction) },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 OutlinedTextField(
@@ -640,11 +682,61 @@ fun StudyGoalEditorDialog(
                         SaltFilterChip(selected = status == st, onClick = { status = st }, label = { Text(label) })
                     }
                 }
+                if (preservedTagScopes.isNotEmpty() || preservedMaterialRanges.isNotEmpty()) {
+                    Text(p.preservedScopesLabel, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        preservedTagScopes.forEach { tagScope ->
+                            Surface(
+                                shape = SaltContours.Badge,
+                                color = SaltTheme.colors.surfaceSubtle,
+                                border = BorderStroke(1.dp, SaltTheme.colors.hairlineDivider),
+                            ) {
+                                Text(
+                                    "#${tagScope.tag.trimStart('#')}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                        preservedMaterialRanges.forEach { matScope ->
+                            val matName = state.allMaterials.firstOrNull { it.material.materialId == matScope.materialId }
+                                ?.material?.let { it.title.ifBlank { it.fileName } }
+                                ?: matScope.materialId.take(8)
+                            val rangeText = matScope.ranges.joinToString(",") { "${it.startPage + 1}-${it.endPage + 1}" }
+                            Surface(
+                                shape = SaltContours.Badge,
+                                color = SaltTheme.colors.surfaceSubtle,
+                                border = BorderStroke(1.dp, SaltTheme.colors.hairlineDivider),
+                            ) {
+                                Text(
+                                    "$matName (p.$rangeText)",
+                                    style = MaterialTheme.typography.labelSmall.saltTabularNums(),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                }
                 Text(p.goalScopesLabel, style = MaterialTheme.typography.labelLarge)
-                state.pages.take(12).forEach { page ->
+                OutlinedTextField(
+                    value = sourceQuery,
+                    onValueChange = { sourceQuery = it },
+                    placeholder = { Text(p.searchSourcesPlaceholder) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                filteredPages.forEach { page ->
                     val checked = page.meta.pageId in selectedPageIds
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                selectedPageIds = if (checked) {
+                                    selectedPageIds - page.meta.pageId
+                                } else {
+                                    selectedPageIds + page.meta.pageId
+                                }
+                            },
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Checkbox(
@@ -657,13 +749,25 @@ fun StudyGoalEditorDialog(
                                 }
                             },
                         )
-                        Text(page.meta.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(page.meta.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        if (page.meta.isPrivate) {
+                            Icon(Icons.Rounded.Lock, contentDescription = strings.privateLabel, modifier = Modifier.size(14.dp))
+                        }
                     }
                 }
-                state.allMaterials.filter { it.material.kind == "pdf" }.take(8).forEach { mat ->
+                filteredMaterials.forEach { mat ->
                     val checked = mat.material.materialId in selectedMaterialIds
+                    val kindBadge = mat.material.kind.uppercase().ifBlank { "FILE" }
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                selectedMaterialIds = if (checked) {
+                                    selectedMaterialIds - mat.material.materialId
+                                } else {
+                                    selectedMaterialIds + mat.material.materialId
+                                }
+                            },
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Checkbox(
@@ -676,7 +780,12 @@ fun StudyGoalEditorDialog(
                                 }
                             },
                         )
-                        Text("PDF · ${mat.material.title.ifBlank { mat.material.fileName }}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            "$kindBadge · ${mat.material.title.ifBlank { mat.material.fileName }}",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
             }
@@ -686,18 +795,13 @@ fun StudyGoalEditorDialog(
                 enabled = title.trim().isNotEmpty(),
                 shape = SaltContours.Pill,
                 onClick = {
-                    val scopes = buildList<StudyGoalScopeDto> {
-                        selectedPageIds.forEach { add(StudyGoalScopeDto.Page(it)) }
-                        selectedMaterialIds.forEach { mid ->
-                            val mat = state.allMaterials.firstOrNull { it.material.materialId == mid }
-                            add(
-                                StudyGoalScopeDto.Material(
-                                    materialId = mid,
-                                    sourceHash = mat?.material?.assetHash.orEmpty(),
-                                ),
-                            )
-                        }
-                    }
+                    val materialsById = state.allMaterials.associateBy { it.material.materialId }
+                    val scopes = mergeStudyGoalScopes(
+                        originalScopes = baseScopes,
+                        selectedPageIds = selectedPageIds,
+                        selectedMaterialIds = selectedMaterialIds,
+                        availableMaterialsById = materialsById,
+                    )
                     val draft = (existing ?: StudyGoalDto(title = title.trim(), startDate = today)).copy(
                         title = title.trim(),
                         status = status,
@@ -722,6 +826,170 @@ fun StudyGoalEditorDialog(
 }
 
 @Composable
+fun AddScopeToGoalDialog(
+    state: SaltAppState,
+    request: PendingAddScopeRequest,
+    onDismiss: () -> Unit,
+) {
+    val strings = LocalSaltStrings.current
+    val p = strings.v10RcStrings.plan
+    val planState = state.studyPlanState
+    val activeGoals = planState.activeGoals
+    val otherGoals = remember(planState.goals) {
+        planState.goals.filter { it.status != StudyGoalStatusDto.Active }
+    }
+    var showOtherGoals by remember { mutableStateOf(false) }
+    val initialGoalId = remember(activeGoals, planState.selectedGoalIds) {
+        planState.selectedGoalIds.firstOrNull { id -> activeGoals.any { it.goalId == id } }
+            ?: activeGoals.firstOrNull()?.goalId
+    }
+    var chosenGoalId by remember(initialGoalId) { mutableStateOf(initialGoalId) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = SaltContours.Dialog,
+        title = { Text(p.chooseTargetGoalTitle) },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (activeGoals.size == 1 && !showOtherGoals) {
+                    val onlyGoal = activeGoals.single()
+                    val safeName = planState.safeGoalTitle(onlyGoal.goalId, p.hiddenStudyGoalLabel)
+                    Text(
+                        text = p.confirmAddToGoalFormat.replace("%s", safeName),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().selectableGroup(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        activeGoals.forEach { goal ->
+                            val safeName = planState.safeGoalTitle(goal.goalId, p.hiddenStudyGoalLabel)
+                            val isSelected = chosenGoalId == goal.goalId
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .selectable(
+                                        selected = isSelected,
+                                        role = Role.RadioButton,
+                                        onClick = { chosenGoalId = goal.goalId },
+                                    )
+                                    .padding(horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                RadioButton(selected = isSelected, onClick = null)
+                                Column(Modifier.weight(1f)) {
+                                    Text(safeName, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        "${goal.dailyMinutes}m · ${p.goalStatusActive}",
+                                        style = MaterialTheme.typography.labelSmall.saltTabularNums(),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (otherGoals.isNotEmpty()) {
+                    TextButton(
+                        onClick = { showOtherGoals = !showOtherGoals },
+                        shape = SaltContours.Pill,
+                    ) {
+                        Icon(
+                            imageVector = if (showOtherGoals) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.size(4.dp))
+                        Text("${p.otherGoalsSectionLabel} (${otherGoals.size})")
+                    }
+                    if (showOtherGoals) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().selectableGroup(),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            otherGoals.forEach { goal ->
+                                val safeName = planState.safeGoalTitle(goal.goalId, p.hiddenStudyGoalLabel)
+                                val isSelected = chosenGoalId == goal.goalId
+                                val statusLabel = when (goal.status) {
+                                    StudyGoalStatusDto.Active -> p.goalStatusActive
+                                    StudyGoalStatusDto.Paused -> p.goalStatusPaused
+                                    StudyGoalStatusDto.Completed -> p.goalStatusCompleted
+                                    StudyGoalStatusDto.Archived -> p.goalStatusArchived
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .selectable(
+                                            selected = isSelected,
+                                            role = Role.RadioButton,
+                                            onClick = { chosenGoalId = goal.goalId },
+                                        )
+                                        .padding(horizontal = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    RadioButton(selected = isSelected, onClick = null)
+                                    Column(Modifier.weight(1f)) {
+                                        Text(safeName, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            "${goal.dailyMinutes}m · $statusLabel",
+                                            style = MaterialTheme.typography.labelSmall.saltTabularNums(),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        state.editingGoalDraft = null
+                        state.prefillGoalDraft = request.defaultGoalTitle to listOf(request.scopeItem)
+                        state.showGoalEditorDialog = true
+                    },
+                    shape = SaltContours.Pill,
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.size(4.dp))
+                    Text(p.createGoalAction)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = chosenGoalId != null,
+                shape = SaltContours.Pill,
+                onClick = {
+                    val targetId = chosenGoalId ?: return@Button
+                    planState.addScopeToGoal(
+                        goalId = targetId,
+                        scopeItem = request.scopeItem,
+                        successToast = request.successToast,
+                        onCompleted = onDismiss,
+                    )
+                },
+            ) {
+                Text(p.addToSelectedGoalAction)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, shape = SaltContours.Pill) { Text(strings.cancel) }
+        },
+    )
+}
+
+@Composable
 fun GoalConflictResolutionDialog(
     state: SaltAppState,
     goal: StudyGoalDto,
@@ -736,18 +1004,21 @@ fun GoalConflictResolutionDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(p.goalConflictSubtitle, style = MaterialTheme.typography.bodySmall)
+                val safeCurrentTitle = state.studyPlanState.safeGoalTitle(goal.goalId, p.hiddenStudyGoalLabel)
+                val hideTitles = state.studyPlanState.isGoalPrivateOrUnknown(goal.goalId)
                 Surface(shape = SaltContours.Card, color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("${p.keepCurrentRevisionAction} (rev ${goal.revision})", style = MaterialTheme.typography.labelLarge)
-                        Text("${goal.title} · ${goal.dailyMinutes}m · ${goal.status.name}", style = MaterialTheme.typography.bodySmall)
+                        Text("$safeCurrentTitle · ${goal.dailyMinutes}m · ${goal.status.name}", style = MaterialTheme.typography.bodySmall)
                     }
                 }
                 if (candidate != null) {
+                    val candidateTitle = if (hideTitles) p.hiddenStudyGoalLabel else candidate.goal.title
                     Surface(shape = SaltContours.Card, color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("${p.useOtherRevisionAction} (rev ${candidate.revision})", style = MaterialTheme.typography.labelLarge)
                             Text(
-                                "${candidate.goal.title} · ${candidate.goal.dailyMinutes}m · ${candidate.goal.status.name}",
+                                "$candidateTitle · ${candidate.goal.dailyMinutes}m · ${candidate.goal.status.name}",
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }

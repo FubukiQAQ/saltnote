@@ -34,14 +34,17 @@ import com.saltnote.ui.components.resolveAdaptiveInlineStrokeColor
 import com.saltnote.ui.components.stripMathDelimiters
 import com.saltnote.ui.i18n.AppLanguage
 import com.saltnote.ui.i18n.SaltV05BetaStrings
+import com.saltnote.ui.i18n.SaltV4Strings
 import com.saltnote.ui.i18n.resolveAiOutputLanguageCode
 import com.saltnote.ui.i18n.resolveAppLanguage
 import com.saltnote.ui.i18n.stringsFor
 import com.saltnote.ui.state.WindowTier
 import com.saltnote.ui.state.resolveWindowTier
+import com.saltnote.ui.theme.ReadingFace
 import com.saltnote.ui.theme.SaltExtendedColors
 import com.saltnote.ui.theme.SaltFontFamilies
 import com.saltnote.ui.theme.SaltNoteTheme
+import com.saltnote.ui.theme.SaltTextStyles
 import com.saltnote.ui.theme.SaltTheme
 import com.saltnote.ui.theme.energyForHaloPreset
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -745,6 +748,90 @@ class SaltUiComponentsTest {
             assertTrue(fonts.mono is FontListFontFamily, "Monospace family should load bundled fonts")
             assertNotEquals(fonts.ui, fonts.mono)
             assertEquals(0.dp, compactInset)
+        }
+    }
+
+    @Test
+    fun v4StringsCoverAllFiveLocales() {
+        val locales = AppLanguage.entries.filter { it != AppLanguage.System }
+        assertEquals(5, locales.size)
+        val fields = SaltV4Strings::class.java.declaredFields.filter { it.type == String::class.java }
+        assertTrue(fields.isNotEmpty())
+        locales.forEach { locale ->
+            val v4 = stringsFor(locale).v4Strings
+            fields.forEach { field ->
+                field.isAccessible = true
+                assertTrue((field.get(v4) as String).isNotBlank(), "$locale v4Strings.${field.name} is blank")
+            }
+        }
+        assertEquals("Today", stringsFor(AppLanguage.En).v4Strings.navToday)
+        assertEquals("今日", stringsFor(AppLanguage.ZhCn).v4Strings.navToday)
+    }
+
+    @Test
+    fun section04ThemeTokensMeetContrastStandards() = assertForDesignLanguageThemes { colors ->
+        val theme = if (colors.isDark) "Dark" else "Light"
+        val textPairs = listOf(
+            "title/paper" to (colors.title to colors.paper),
+            "body/paper" to (colors.body to colors.paper),
+            "body/card" to (colors.body to colors.card),
+            "secondary/paper" to (colors.secondary to colors.paper),
+            "tertiary/nav" to (colors.tertiary to colors.nav),
+            "secondary/overlay" to (colors.secondary to colors.overlay),
+            "onPrimary/primary" to (colors.onPrimary to colors.primary),
+            "link/paper" to (colors.link to colors.paper),
+            "onSelected/selected" to (colors.onSelected to colors.selected),
+            "onNote/note" to (colors.onNote to colors.note),
+            "formula/paper" to (colors.formula to colors.paper),
+            "success/card" to (colors.success to colors.card),
+            "error/paper" to (colors.error to colors.paper),
+            "againFg/againBg" to (colors.ratingAgainFg to colors.ratingAgainBg),
+            "hardFg/hardBg" to (colors.ratingHardFg to colors.ratingHardBg),
+            "goodFg/goodBg" to (colors.ratingGoodFg to colors.ratingGoodBg),
+            "easyFg/easyBg" to (colors.ratingEasyFg to colors.ratingEasyBg),
+        )
+        textPairs.forEach { (label, pair) ->
+            val ratio = contrastRatio(pair.first, pair.second)
+            assertTrue(ratio >= 4.5, "$theme $label contrast is $ratio:1, expected >= 4.5:1")
+        }
+
+        val graphicPairs = listOf(
+            "controlLine/paper" to (colors.controlLine to colors.paper),
+            "curve/paper" to (colors.curve to colors.paper),
+            "progressDone/track" to (colors.progressDone to colors.track),
+            "link/track" to (colors.link to colors.track),
+        )
+        graphicPairs.forEach { (label, pair) ->
+            val ratio = contrastRatio(pair.first, pair.second)
+            assertTrue(ratio >= 3.0, "$theme $label contrast is $ratio:1, expected >= 3.0:1")
+        }
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun saltTextStylesSupportDesktopCompactAndReadingFaces() {
+        for (compact in listOf(false, true)) {
+            runDesktopComposeUiTest(width = 1, height = 1) {
+                lateinit var styles: SaltTextStyles
+                lateinit var face: ReadingFace
+                setContent {
+                    SaltNoteTheme(readingFace = ReadingFace.Serif, compactTypography = compact) {
+                        val s = SaltTheme.textStyles
+                        val f = SaltTheme.readingFace
+                        SideEffect {
+                            styles = s
+                            face = f
+                        }
+                    }
+                }
+                runOnIdle {
+                    assertEquals(ReadingFace.Serif, face)
+                    assertEquals(styles.readingSerif, styles.activeReading(ReadingFace.Serif))
+                    assertEquals(styles.reading, styles.activeReading(ReadingFace.Sans))
+                    assertTrue(styles.todayTitle.fontSize.value > styles.uiBody.fontSize.value)
+                    assertTrue(styles.question.fontSize.value >= 18f)
+                }
+            }
         }
     }
 

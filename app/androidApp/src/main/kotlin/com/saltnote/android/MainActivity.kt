@@ -2,18 +2,22 @@ package com.saltnote.android
 
 import android.Manifest
 import android.content.Intent
+import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.glance.appwidget.updateAll
 import androidx.lifecycle.lifecycleScope
 import com.saltnote.ui.SaltNoteApp
 import com.saltnote.ui.platform.AndroidPlatformContext
 import com.saltnote.ui.platform.defaultDeviceName
+import com.saltnote.ui.platform.rememberPlatformSystemDarkTheme
 import com.saltnote.ui.state.LaunchRoute
 import com.saltnote.ui.state.SaltAppState
 import kotlinx.coroutines.Dispatchers
@@ -141,6 +145,7 @@ class MainActivity : ComponentActivity() {
         val client = SaltClientRegistry.getOrOpen(applicationContext)
         val state = SaltAppState(initialClient = client, deviceName = deviceName)
         appState = state
+        applySystemBarsForTheme(state.resolveDarkTheme())
         handleLaunchIntent(intent, state)
 
         lifecycleScope.launch {
@@ -154,11 +159,27 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
+            val systemDark = rememberPlatformSystemDarkTheme()
+            val resolvedDark = state.resolveDarkTheme(systemDark)
+            DisposableEffect(resolvedDark) {
+                applySystemBarsForTheme(resolvedDark)
+                onDispose {}
+            }
             LaunchedEffect(state.client) {
                 SaltClientRegistry.updateActiveClient(state.client)
             }
             SaltNoteApp(state = state)
         }
+    }
+
+    private fun applySystemBarsForTheme(darkTheme: Boolean) {
+        val barStyle = if (darkTheme) {
+            SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        } else {
+            SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+        }
+        enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+        window.decorView.setBackgroundColor(if (darkTheme) 0xFF191C22.toInt() else 0xFFFFFDF8.toInt())
     }
 
     override fun onNewIntent(intent: Intent) {

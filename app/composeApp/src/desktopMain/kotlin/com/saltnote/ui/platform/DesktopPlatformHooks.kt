@@ -6,6 +6,7 @@ import org.apache.pdfbox.Loader
 import org.apache.pdfbox.io.IOUtils
 import org.apache.pdfbox.rendering.PDFRenderer
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -61,6 +62,8 @@ import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.platform.Font
 import androidx.compose.ui.unit.dp
@@ -75,7 +78,14 @@ import com.saltnote.ui.components.SaltFilterChip
 import com.saltnote.ui.components.StrokeGeometry
 import com.saltnote.ui.i18n.LocalSaltStrings
 import com.saltnote.ui.i18n.SaltStrings
+import com.saltnote.ui.theme.APPEARANCE_KEY_MODE
+import com.saltnote.ui.theme.APPEARANCE_KEY_READING
+import com.saltnote.ui.theme.AppearancePrefs
+import com.saltnote.ui.theme.AppearanceStore
 import com.saltnote.ui.theme.SaltFontFamilies
+import com.saltnote.ui.theme.parseAppearanceMode
+import com.saltnote.ui.theme.parseReadingFace
+import java.util.Properties
 import org.jetbrains.skia.Canvas as SkiaCanvas
 import org.jetbrains.skia.EncodedImageFormat
 import org.jetbrains.skia.Image as SkiaImage
@@ -108,23 +118,178 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 private val cachedDesktopFontFamilies: SaltFontFamilies by lazy {
+    val uiFamily = runCatching {
+        FontFamily(
+            bundledDesktopFont("fonts/plus_jakarta_sans_regular.ttf", FontWeight.Normal),
+            bundledDesktopFont("fonts/plus_jakarta_sans_medium.ttf", FontWeight.Medium),
+            bundledDesktopFont("fonts/plus_jakarta_sans_semibold.ttf", FontWeight.SemiBold),
+            bundledDesktopFont("fonts/plus_jakarta_sans_bold.ttf", FontWeight.Bold),
+        )
+    }.getOrDefault(FontFamily.SansSerif)
+    val monoFamily = runCatching {
+        FontFamily(
+            bundledDesktopFont("fonts/jetbrains_mono_regular.ttf", FontWeight.Normal),
+            bundledDesktopFont("fonts/jetbrains_mono_medium.ttf", FontWeight.Medium),
+            bundledDesktopFont("fonts/jetbrains_mono_semibold.ttf", FontWeight.SemiBold),
+        )
+    }.getOrDefault(FontFamily.Monospace)
+    val headingCjkFamily = loadDesktopCjkSerifFamily()
+    val bodyCjkFamily = loadDesktopCjkSansFamily()
+    val displayLatinFamily = loadDesktopDisplayLatinFamily()
+
     SaltFontFamilies(
-        ui = runCatching {
-            FontFamily(
-                bundledDesktopFont("fonts/plus_jakarta_sans_regular.ttf", FontWeight.Normal),
-                bundledDesktopFont("fonts/plus_jakarta_sans_medium.ttf", FontWeight.Medium),
-                bundledDesktopFont("fonts/plus_jakarta_sans_semibold.ttf", FontWeight.SemiBold),
-                bundledDesktopFont("fonts/plus_jakarta_sans_bold.ttf", FontWeight.Bold),
-            )
-        }.getOrDefault(FontFamily.SansSerif),
-        mono = runCatching {
-            FontFamily(
-                bundledDesktopFont("fonts/jetbrains_mono_regular.ttf", FontWeight.Normal),
-                bundledDesktopFont("fonts/jetbrains_mono_medium.ttf", FontWeight.Medium),
-                bundledDesktopFont("fonts/jetbrains_mono_semibold.ttf", FontWeight.SemiBold),
-            )
-        }.getOrDefault(FontFamily.Monospace),
+        ui = uiFamily,
+        mono = monoFamily,
+        headingCjk = headingCjkFamily,
+        bodyCjk = bodyCjkFamily,
+        displayLatin = displayLatinFamily,
     )
+}
+
+private fun systemFontDirs(): List<File> {
+    val home = System.getProperty("user.home").orEmpty()
+    val os = (System.getProperty("os.name") ?: "").lowercase()
+    return when {
+        os.contains("win") -> listOf(
+            File(System.getenv("WINDIR") ?: "C:\\Windows", "Fonts"),
+            File(home, "AppData/Local/Microsoft/Windows/Fonts"),
+        )
+        os.contains("mac") -> listOf(
+            File("/System/Library/Fonts"),
+            File("/Library/Fonts"),
+            File(home, "Library/Fonts"),
+        )
+        else -> listOf(
+            File("/usr/share/fonts"),
+            File("/usr/local/share/fonts"),
+            File(home, ".local/share/fonts"),
+        )
+    }.filter { it.isDirectory }
+}
+
+private fun findSystemFontFile(names: List<String>): File? {
+    val dirs = systemFontDirs()
+    for (name in names) {
+        for (dir in dirs) {
+            val direct = File(dir, name)
+            if (direct.isFile) return direct
+        }
+    }
+    return null
+}
+
+private fun loadVariableOrStaticFontFamily(
+    vfFile: File,
+    weights: List<FontWeight>,
+): FontFamily? = runCatching {
+    FontFamily(
+        weights.map { w ->
+            Font(
+                file = vfFile,
+                weight = w,
+                style = FontStyle.Normal,
+                variationSettings = FontVariation.Settings(FontVariation.weight(w.weight)),
+            )
+        },
+    )
+}.getOrNull() ?: runCatching {
+    FontFamily(Font(file = vfFile, weight = FontWeight.Normal))
+}.getOrNull()
+
+private fun loadDesktopCjkSerifFamily(): FontFamily {
+    val bundled = runCatching {
+        FontFamily(
+            bundledDesktopFont("fonts/noto_serif_sc_regular.ttf", FontWeight.Normal),
+            bundledDesktopFont("fonts/noto_serif_sc_semibold.ttf", FontWeight.SemiBold),
+            bundledDesktopFont("fonts/noto_serif_sc_bold.ttf", FontWeight.Bold),
+        )
+    }.getOrNull()
+    if (bundled != null) return bundled
+
+    val vf = findSystemFontFile(listOf("NotoSerifSC-VF.ttf", "NotoSerifCJKsc-VF.ttf"))
+    if (vf != null) {
+        val loaded = loadVariableOrStaticFontFamily(
+            vf,
+            listOf(FontWeight(490), FontWeight.Normal, FontWeight(625), FontWeight(650), FontWeight(655), FontWeight.SemiBold, FontWeight.Bold),
+        )
+        if (loaded != null) return loaded
+    }
+
+    val staticSerif = findSystemFontFile(listOf("STSONG.TTF", "Songti.ttc", "NotoSerifSC-Regular.otf"))
+    if (staticSerif != null) {
+        runCatching { FontFamily(Font(file = staticSerif, weight = FontWeight.Normal)) }.getOrNull()?.let { return it }
+    }
+    return FontFamily.Serif
+}
+
+private fun loadDesktopCjkSansFamily(): FontFamily {
+    val bundled = runCatching {
+        FontFamily(
+            bundledDesktopFont("fonts/noto_sans_sc_regular.ttf", FontWeight.Normal),
+            bundledDesktopFont("fonts/noto_sans_sc_medium.ttf", FontWeight.Medium),
+            bundledDesktopFont("fonts/noto_sans_sc_semibold.ttf", FontWeight.SemiBold),
+            bundledDesktopFont("fonts/noto_sans_sc_bold.ttf", FontWeight.Bold),
+        )
+    }.getOrNull()
+    if (bundled != null) return bundled
+
+    val vf = findSystemFontFile(listOf("NotoSansSC-VF.ttf", "NotoSansCJKsc-VF.ttf"))
+    if (vf != null) {
+        val loaded = loadVariableOrStaticFontFamily(
+            vf,
+            listOf(FontWeight.Normal, FontWeight(425), FontWeight(450), FontWeight.Medium, FontWeight.SemiBold, FontWeight.Bold),
+        )
+        if (loaded != null) return loaded
+    }
+
+    val regular = findSystemFontFile(listOf("Noto Sans SC (TrueType).otf", "SourceHanSansSC-Regular.otf"))
+    if (regular != null) {
+        val fonts = buildList {
+            add(Font(file = regular, weight = FontWeight.Normal))
+            findSystemFontFile(listOf("Noto Sans SC Medium (TrueType).otf", "SourceHanSansSC-Medium.otf"))
+                ?.let { add(Font(file = it, weight = FontWeight.Medium)) }
+            findSystemFontFile(listOf("Noto Sans SC Bold (TrueType).otf", "SourceHanSansSC-Bold.otf"))
+                ?.let { add(Font(file = it, weight = FontWeight.Bold)) }
+        }
+        runCatching { FontFamily(fonts) }.getOrNull()?.let { return it }
+    }
+    return FontFamily.SansSerif
+}
+
+private fun loadDesktopDisplayLatinFamily(): FontFamily {
+    val bundled = runCatching {
+        FontFamily(
+            bundledDesktopFont("fonts/stix_two_text_regular.ttf", FontWeight.Normal),
+            bundledDesktopFont("fonts/stix_two_text_semibold.ttf", FontWeight.SemiBold),
+            bundledDesktopFont("fonts/stix_two_text_bold.ttf", FontWeight.Bold),
+        )
+    }.getOrNull()
+    if (bundled != null) return bundled
+
+    val stix = findSystemFontFile(listOf("STIXTwoText[wght].ttf", "STIXTwoText-Regular.ttf"))
+    if (stix != null) {
+        loadVariableOrStaticFontFamily(
+            stix,
+            listOf(FontWeight.Normal, FontWeight.Medium, FontWeight.SemiBold, FontWeight(690), FontWeight.Bold),
+        )?.let { return it }
+    }
+
+    val georgia = findSystemFontFile(listOf("georgia.ttf", "Georgia.ttf"))
+    if (georgia != null) {
+        val fonts = buildList {
+            add(Font(file = georgia, weight = FontWeight.Normal))
+            findSystemFontFile(listOf("georgiab.ttf", "Georgia Bold.ttf"))?.let {
+                add(Font(file = it, weight = FontWeight.Bold))
+                add(Font(file = it, weight = FontWeight(690)))
+            }
+            findSystemFontFile(listOf("georgiai.ttf", "Georgia Italic.ttf"))?.let {
+                add(Font(file = it, weight = FontWeight.Normal, style = FontStyle.Italic))
+                add(Font(file = it, weight = FontWeight.Medium, style = FontStyle.Italic))
+            }
+        }
+        runCatching { FontFamily(fonts) }.getOrNull()?.let { return it }
+    }
+    return FontFamily.Serif
 }
 
 private fun bundledDesktopFont(resource: String, weight: FontWeight) =
@@ -134,6 +299,68 @@ private fun bundledDesktopFont(resource: String, weight: FontWeight) =
     }
 
 actual fun platformSaltFontFamilies(): SaltFontFamilies = cachedDesktopFontFamilies
+
+internal class FileAppearanceStore(private val fileProvider: () -> File) : AppearanceStore {
+    override fun load(): AppearancePrefs = runCatching {
+        val file = fileProvider()
+        if (!file.isFile) return AppearancePrefs()
+        val props = Properties()
+        file.inputStream().use { props.load(it) }
+        AppearancePrefs(
+            mode = parseAppearanceMode(props.getProperty(APPEARANCE_KEY_MODE)),
+            reading = parseReadingFace(props.getProperty(APPEARANCE_KEY_READING)),
+        )
+    }.getOrDefault(AppearancePrefs())
+
+    override fun save(prefs: AppearancePrefs): Result<Unit> = runCatching {
+        val target = fileProvider()
+        target.parentFile?.mkdirs()
+        val props = Properties().apply {
+            setProperty(APPEARANCE_KEY_MODE, prefs.mode.key)
+            setProperty(APPEARANCE_KEY_READING, prefs.reading.key)
+        }
+        val tmp = File(target.parentFile, "${target.name}.tmp")
+        tmp.outputStream().use { props.store(it, "SaltNote device appearance preferences") }
+        if (target.exists()) target.delete()
+        check(tmp.renameTo(target)) { "Failed to persist appearance preferences to ${target.absolutePath}" }
+    }
+}
+
+private val desktopAppearanceStore: AppearanceStore = FileAppearanceStore {
+    val overridePath = System.getProperty("saltnote.appearance.file")?.takeIf { it.isNotBlank() }
+    if (overridePath != null) File(overridePath) else File(saltNoteDesktopConfigDir(), "appearance.properties")
+}
+
+actual fun platformAppearanceStore(): AppearanceStore = desktopAppearanceStore
+
+actual fun platformSystemDarkTheme(): Boolean? = runCatching {
+    val os = (System.getProperty("os.name") ?: "").lowercase()
+    when {
+        os.contains("win") -> {
+            val proc = ProcessBuilder(
+                "reg", "query",
+                "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                "/v", "AppsUseLightTheme",
+            ).redirectErrorStream(true).start()
+            val out = proc.inputStream.bufferedReader().readText()
+            if (proc.waitFor() != 0) null
+            else if (out.contains("0x0")) true
+            else if (out.contains("0x1")) false
+            else null
+        }
+        os.contains("mac") -> {
+            val proc = ProcessBuilder("defaults", "read", "-g", "AppleInterfaceStyle")
+                .redirectErrorStream(true).start()
+            val out = proc.inputStream.bufferedReader().readText()
+            proc.waitFor()
+            out.trim().equals("Dark", ignoreCase = true)
+        }
+        else -> null
+    }
+}.getOrNull()
+
+@Composable
+actual fun rememberPlatformSystemDarkTheme(): Boolean = isSystemInDarkTheme()
 
 private fun saltNoteDesktopConfigDir(): File {
     val os = (System.getProperty("os.name") ?: "").lowercase()
@@ -152,6 +379,9 @@ private fun vaultConfigFile(): File = File(saltNoteDesktopConfigDir(), "vault_pa
 actual fun systemLanguageTag(): String = Locale.getDefault().toLanguageTag()
 
 actual fun isDesktopPlatform(): Boolean = true
+
+actual fun isMacOsPlatform(): Boolean =
+    (System.getProperty("os.name") ?: "").lowercase().contains("mac")
 
 @Composable
 actual fun PlatformBackHandler(enabled: Boolean, onBack: () -> Unit) = Unit

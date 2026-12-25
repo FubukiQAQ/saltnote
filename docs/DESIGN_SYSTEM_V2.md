@@ -69,3 +69,13 @@ Google 在 AI 时代视觉识别中用可感知的色彩和动效表达系统正
 - **悬浮面板动效。** 桌面导航侧栏与画布两侧面板使用平移和淡入淡出，动画层内四周留出 12 dp 阴影空间。收起后的菜单按钮以延迟淡入和缩放呈现。
 - **移动悬浮底栏。** 透明底栏区域让内容滚动经过导航胶囊下方。`LocalSaltCompactBottomBarInset` 为滚动末尾、固定控件和抽屉底部预留空间，包含系统导航栏的高度，默认值为 0 dp。
 - **内嵌画布墨色。** 文档内嵌画布使用当前主题的 `onSurface` 重绘笔迹，荧光笔保留自身透明度。普通画布继续使用笔迹保存的颜色。
+
+## 7. v4 纸感排版与语义系统演进
+
+完整的 v4 桌面端与移动端 UI/UX 重构方案见 [UI_REFACTOR_PLAN.md](UI_REFACTOR_PLAN.md)。在保留上述全部 `SaltEnergyPair`、V2 渲染与无障碍约定的基础上，v4 新增并统一了以下基础设施：
+
+- **语义色板与对比度基线**：[SaltNoteTheme.kt](../app/composeApp/src/commonMain/kotlin/com/saltnote/ui/theme/SaltNoteTheme.kt) 提供日间暖纸 `#FFFDF8` / 夜间炭灰 `#191C22`、钴蓝墨迹 `#1C55BD` / `#91B5FD` 以及全部 1–4 档复习评分色（红/琥珀/蓝/绿），所有文字对 ≥ 4.5∶1、关键控件/图形轮廓 ≥ 3.0∶1（见 `SaltUiComponentsTest`）。
+- **字体角色与阅读样式**：`SaltFontFamilies` 扩展 `headingCjk` / `bodyCjk` / `displayLatin`，`SaltTextStyles` 暴露 `brand` / `todayTitle` / `noteTitle` / `taskTitle` / `chapter` / `question` / `reading` / `readingSerif` / `code` 等角色。
+- **设备级外观持久化**：[AppearancePrefs.kt](../app/composeApp/src/commonMain/kotlin/com/saltnote/ui/theme/AppearancePrefs.kt) 与双端 `AppearanceStore` 支持“跟随系统 / 浅色 / 深色”及“黑体 / 宋体”阅读字体，独立于笔记库本地存储并实时同步系统栏与 Glance 小组件。
+- **窗口策略与共用组件**：[WindowPolicy.kt](../app/composeApp/src/commonMain/kotlin/com/saltnote/ui/state/WindowPolicy.kt) 集中管理断点、652 dp 分栏保护、首页双列阈值与跨断点路由；[SaltPrimitives.kt](../app/composeApp/src/commonMain/kotlin/com/saltnote/ui/components/SaltPrimitives.kt) 提供 `SaltAction` / `SaltIconAction` / `SaltSearchField` / `SaltSegment` / `SaltSection` / `SaltNoteRow` / `SaltLinearProgress` / `SaltSegmentedReviewProgress` / `SaltCallout` / `SaltFeedbackBanner`。
+

@@ -67,9 +67,11 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.saltnote.ui.i18n.LocalSaltStrings
 import com.saltnote.ui.i18n.SaltStrings
+import com.saltnote.ui.platform.isMacOsPlatform
 import com.saltnote.ui.state.EditorViewMode
 import com.saltnote.ui.state.NavTab
 import com.saltnote.ui.state.SaltAppState
+import com.saltnote.ui.theme.AppearanceMode
 import com.saltnote.ui.theme.SaltContours
 import com.saltnote.ui.theme.SaltEnergyPair
 import com.saltnote.ui.theme.SaltExtendedColors
@@ -118,17 +120,36 @@ fun SaltCommandPaletteDialog(
     val pages = state.pages.toList()
     val materials = state.allMaterials.toList()
     val dueCount = state.dueCards.size
-    val baseActions = remember(strings, pages, materials, dueCount) {
+    val modPrefix = if (isMacOsPlatform()) "⌘" else "Ctrl+"
+    val v4 = strings.v4Strings
+    val isDarkResolved = state.resolveDarkTheme()
+    val appearanceMode = state.appearancePrefs.mode
+    val baseActions = remember(strings, pages, materials, dueCount, isDarkResolved, appearanceMode, modPrefix) {
         buildList {
-            add(CommandPaletteAction("action:new_note", strings.cmdNewNote, strings.navNotes, "Ctrl+N"))
-            add(CommandPaletteAction("action:toggle_theme", strings.cmdToggleDarkTheme, strings.settingsTitle))
-            add(CommandPaletteAction("action:toggle_mode", strings.cmdSwitchCanvasDoc, strings.navNotes, "Ctrl+E"))
+            add(CommandPaletteAction("action:new_note", strings.cmdNewNote, strings.navNotes, "${modPrefix}N"))
+            add(
+                CommandPaletteAction(
+                    id = "action:toggle_theme",
+                    title = strings.cmdToggleDarkTheme,
+                    subtitle = if (isDarkResolved) v4.appearanceSwitchToLight else v4.appearanceSwitchToDark,
+                ),
+            )
+            if (appearanceMode != AppearanceMode.System) {
+                add(
+                    CommandPaletteAction(
+                        id = "action:reset_theme_system",
+                        title = v4.appearanceResetToSystem,
+                        subtitle = v4.appearanceModeTitle,
+                    ),
+                )
+            }
+            add(CommandPaletteAction("action:toggle_mode", strings.cmdSwitchCanvasDoc, strings.navNotes, "${modPrefix}E"))
             add(CommandPaletteAction("action:open_materials", labels.cmdOpenMaterials, strings.navNotes))
             add(CommandPaletteAction("action:add_material", labels.cmdAddMaterial, labels.modeMaterials))
-            add(CommandPaletteAction("action:toggle_nav", strings.toggleSidebarDesc, strings.navHome, "Ctrl+B"))
-            add(CommandPaletteAction("action:toggle_sidebar", strings.cmdToggleSidebar, strings.navNotes, "Ctrl+\\"))
-            add(CommandPaletteAction("action:toggle_tray", strings.cmdToggleSaltTray, strings.saltTrayTitle, "Ctrl+Shift+I"))
-            add(CommandPaletteAction("action:start_review", strings.cmdStartMicroReview, "$dueCount ${strings.todayPulseDue}", "Ctrl+3"))
+            add(CommandPaletteAction("action:toggle_nav", strings.toggleSidebarDesc, v4.navToday, "${modPrefix}B"))
+            add(CommandPaletteAction("action:toggle_sidebar", strings.cmdToggleSidebar, strings.navNotes, "${modPrefix}\\"))
+            add(CommandPaletteAction("action:toggle_tray", strings.cmdToggleSaltTray, strings.saltTrayTitle, "${modPrefix}Shift+I"))
+            add(CommandPaletteAction("action:start_review", strings.cmdStartMicroReview, "$dueCount ${strings.todayPulseDue}", "${modPrefix}3"))
             addAll(learningCommandPaletteItems(strings))
             val rel = strings.v10RcStrings.release
             add(CommandPaletteAction("action:study_goal", rel.cmdStudyGoalTitle, strings.v10RcStrings.plan.todayPlanTitle))
@@ -140,12 +161,12 @@ fun SaltCommandPaletteDialog(
             add(CommandPaletteAction("action:restore_backup", rel.cmdRestoreBackupTitle, strings.v10RcStrings.recovery.recoveryWizardTitle))
             add(CommandPaletteAction("action:vault_check", rel.cmdVaultCheckTitle, strings.v10RcStrings.recovery.vaultCheckTitle))
             add(CommandPaletteAction("action:sync_now", strings.cmdTriggerSync, strings.syncTitle))
-            add(CommandPaletteAction("nav:home", strings.navHome, "", "Ctrl+1"))
-            add(CommandPaletteAction("nav:notes", strings.navNotes, "", "Ctrl+2"))
-            add(CommandPaletteAction("nav:hub", strings.navInbox, "", "Ctrl+4"))
+            add(CommandPaletteAction("nav:home", v4.navToday, "", "${modPrefix}1"))
+            add(CommandPaletteAction("nav:notes", strings.navNotes, "", "${modPrefix}2"))
+            add(CommandPaletteAction("nav:hub", strings.navInbox, "", "${modPrefix}4"))
             add(CommandPaletteAction("nav:sync", strings.navSync))
             add(CommandPaletteAction("nav:settings", strings.navSettings))
-            add(CommandPaletteAction("action:shortcuts", strings.cmdShortcutsTitle, "", "Ctrl+/"))
+            add(CommandPaletteAction("action:shortcuts", strings.cmdShortcutsTitle, "", "${modPrefix}/"))
 
             pages.forEach { page ->
                 val title = page.meta.title.ifBlank {
@@ -200,7 +221,8 @@ fun SaltCommandPaletteDialog(
         onDismiss()
         when {
             action.id == "action:new_note" -> onNewNote()
-            action.id == "action:toggle_theme" -> state.darkTheme = !state.darkTheme
+            action.id == "action:toggle_theme" -> state.toggleAppearance()
+            action.id == "action:reset_theme_system" -> state.resetAppearanceToSystem()
             action.id == "action:toggle_mode" -> {
                 state.selectedTab = NavTab.Notes
                 state.selectEditorMode(if (state.editorMode == EditorViewMode.Canvas) {
@@ -220,7 +242,9 @@ fun SaltCommandPaletteDialog(
                 else state.addMaterialToActivePage()
             }
             action.id == "action:toggle_nav" -> {
-                state.isNavRailCollapsed = !state.isNavRailCollapsed
+                val nextExpanded = !(state.userSidebarExpandedOverride ?: !state.isNavRailCollapsed)
+                state.userSidebarExpandedOverride = nextExpanded
+                state.isNavRailCollapsed = !nextExpanded
             }
             action.id == "action:toggle_sidebar" -> {
                 state.selectedTab = NavTab.Notes
@@ -457,7 +481,7 @@ private fun SaltExtendedColors.commandActionEnergy(item: CommandPaletteAction): 
     else -> when (item.id) {
         "action:open_materials", "action:add_material", "action:toggle_tray", "nav:hub" -> energyAmber
         "action:socratic_tutor", "action:weakness_briefing", "action:start_review", "action:focused_weak_review" -> energyEmerald
-        "action:toggle_theme", "action:shortcuts", "action:toggle_nav", "nav:settings" -> energyMineral
+        "action:toggle_theme", "action:reset_theme_system", "action:shortcuts", "action:toggle_nav", "nav:settings" -> energyMineral
         else -> energyCobalt
     }
 }
@@ -466,7 +490,7 @@ private fun commandActionIcon(item: CommandPaletteAction): ImageVector = when {
     item.isNote -> Icons.Rounded.Description
     item.id == "action:new_note" || item.id == "action:add_material" -> Icons.Rounded.Add
     item.id == "action:open_materials" || item.id.startsWith("material:") -> Icons.Rounded.FolderOpen
-    item.id == "action:toggle_theme" -> Icons.Rounded.DarkMode
+    item.id == "action:toggle_theme" || item.id == "action:reset_theme_system" -> Icons.Rounded.DarkMode
     item.id == "action:toggle_mode" -> Icons.Rounded.SwapHoriz
     item.id == "action:toggle_sidebar" || item.id == "action:toggle_tray" -> Icons.AutoMirrored.Rounded.ViewSidebar
     item.id == "action:socratic_tutor" -> Icons.Rounded.Psychology
@@ -534,17 +558,18 @@ fun SaltShortcutCheatsheetDialog(
 
                 SaltHairlineDivider()
 
+                val mod = if (isMacOsPlatform()) "⌘ + " else "Ctrl + "
                 ShortcutGroupSection(
                     title = strings.cmdSectionActions,
                     rows = listOf(
-                        strings.commandPalettePlaceholder.substringBefore("…") to "Ctrl + K",
-                        strings.cmdNewNote to "Ctrl + N",
-                        strings.navHome + " / " + strings.navNotes + " / " + strings.navReview + " / " + strings.navInbox to "Ctrl + 1..4",
-                        strings.toggleSidebarDesc to "Ctrl + B",
-                        strings.cmdToggleSidebar to "Ctrl + \\",
-                        strings.cmdToggleSaltTray to "Ctrl + Shift + I",
-                        strings.cmdSwitchCanvasDoc to "Ctrl + E",
-                        strings.cmdShortcutsTitle to "Ctrl + /",
+                        strings.commandPalettePlaceholder.substringBefore("…") to "${mod}K",
+                        strings.cmdNewNote to "${mod}N",
+                        strings.v4Strings.navToday + " / " + strings.navNotes + " / " + strings.navReview + " / " + strings.navInbox to "${mod}1..4",
+                        strings.toggleSidebarDesc to "${mod}B",
+                        strings.cmdToggleSidebar to "${mod}\\",
+                        strings.cmdToggleSaltTray to "${mod}Shift + I",
+                        strings.cmdSwitchCanvasDoc to "${mod}E",
+                        strings.cmdShortcutsTitle to "${mod}/",
                     ),
                 )
 
@@ -553,7 +578,7 @@ fun SaltShortcutCheatsheetDialog(
                     rows = listOf(
                         "${strings.toolPen} / ${strings.toolHighlighter} / ${strings.toolEraser} / ${strings.toolSelectImage}" to "P / H / E / V",
                         strings.defaultPaletteLabel to "1 .. 5",
-                        strings.resetViewportDesc to "Ctrl + 0",
+                        strings.resetViewportDesc to "${mod}0",
                     ),
                 )
 

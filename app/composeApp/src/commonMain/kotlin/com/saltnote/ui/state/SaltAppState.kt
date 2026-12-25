@@ -106,7 +106,16 @@ import com.saltnote.ui.platform.revealMaterialInFolder
 import com.saltnote.ui.platform.saveLastVaultDirectory
 import com.saltnote.ui.platform.setLanMulticastLock
 import com.saltnote.ui.platform.stageMaterialSourceFile
+import com.saltnote.ui.platform.isMacOsPlatform
+import com.saltnote.ui.platform.platformAppearanceStore
+import com.saltnote.ui.platform.platformSystemDarkTheme
 import com.saltnote.ui.platform.systemLanguageTag
+import com.saltnote.ui.theme.AppearanceMode
+import com.saltnote.ui.theme.AppearancePrefs
+import com.saltnote.ui.theme.AppearanceStore
+import com.saltnote.ui.theme.ReadingFace
+import com.saltnote.ui.theme.resolve
+import com.saltnote.ui.theme.toggleFrom
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -142,6 +151,18 @@ enum class EditorViewMode(val label: String, internal val visitKey: String) {
     Canvas("画布模式", "canvas"),
     Document("文档模式", "document"),
     Materials("资料夹", "materials"),
+}
+
+enum class DocumentSaveStatus {
+    Idle,
+    Saving,
+    SavedLocal,
+    Failed,
+}
+
+enum class NotesInspectorTab {
+    Outline,
+    Related,
 }
 
 enum class DocumentLayoutMode {
@@ -247,6 +268,7 @@ data class WeaknessBriefingState(
 class SaltAppState(
     initialClient: SaltNoteClient,
     private val deviceName: String,
+    private val appearanceStore: AppearanceStore = platformAppearanceStore(),
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val uiPrefsMutex = Mutex()
@@ -315,6 +337,9 @@ class SaltAppState(
     var showDemoOnboardingBanner by mutableStateOf(true)
     var showGoalEditorDialog by mutableStateOf(false)
     var editingGoalDraft by mutableStateOf<StudyGoalDto?>(null)
+    var prefillGoalDraft by mutableStateOf<Pair<String, List<StudyGoalScopeDto>>?>(null)
+    var pendingAddScopeRequest by mutableStateOf<PendingAddScopeRequest?>(null)
+    var showPlanDetailSheet by mutableStateOf(false)
     var showWeekPlanDialog by mutableStateOf(false)
     var showMistakesDialog by mutableStateOf(false)
     var showTrashDialog by mutableStateOf(false)
@@ -336,7 +361,104 @@ class SaltAppState(
     var isCleaningPdfCache by mutableStateOf(false)
         private set
 
-    var darkTheme by mutableStateOf(false)
+    var appearancePrefs by mutableStateOf(appearanceStore.load())
+        private set
+    var appearanceSaveError by mutableStateOf<String?>(null)
+        private set
+    var lastObservedSystemDark by mutableStateOf(platformSystemDarkTheme() ?: false)
+        private set
+
+    fun updateSystemDarkTheme(systemDark: Boolean) {
+        lastObservedSystemDark = systemDark
+    }
+
+    fun resolveDarkTheme(systemDark: Boolean = lastObservedSystemDark): Boolean =
+        appearancePrefs.mode.resolve(systemDark)
+
+    var darkTheme: Boolean
+        get() = resolveDarkTheme()
+        set(value) {
+            setAppearanceMode(if (value) AppearanceMode.Dark else AppearanceMode.Light)
+        }
+
+    fun setAppearanceMode(mode: AppearanceMode) {
+        if (appearancePrefs.mode == mode && appearanceSaveError == null) return
+        persistAppearancePrefs(appearancePrefs.copy(mode = mode))
+    }
+
+    fun setReadingFace(reading: ReadingFace) {
+        if (appearancePrefs.reading == reading && appearanceSaveError == null) return
+        persistAppearancePrefs(appearancePrefs.copy(reading = reading))
+    }
+
+    fun toggleAppearance(systemDark: Boolean = lastObservedSystemDark) {
+        val currentDark = resolveDarkTheme(systemDark)
+        setAppearanceMode(appearancePrefs.mode.toggleFrom(currentDark))
+    }
+
+    fun resetAppearanceToSystem() {
+        setAppearanceMode(AppearanceMode.System)
+    }
+
+    fun retryAppearanceSave() {
+        persistAppearancePrefs(appearancePrefs)
+    }
+
+    private fun persistAppearancePrefs(next: AppearancePrefs) {
+        appearancePrefs = next
+        val result = appearanceStore.save(next)
+        result.onSuccess {
+            appearanceSaveError = null
+        }.onFailure { err ->
+            appearanceSaveError = err.message ?: strings.v4Strings.appearanceSessionOnlyError
+            showToast(strings.v4Strings.appearanceSessionOnlyError)
+        }
+    }
+
+    var editorUseMonoSource by mutableStateOf(false)
+    var pendingNewDocAutoFocusPageId by mutableStateOf<String?>(null)
+    var documentSaveStatus by mutableStateOf(DocumentSaveStatus.Idle)
+        private set
+    var showNotesInspector by mutableStateOf(false)
+    var activeInspectorTab by mutableStateOf(NotesInspectorTab.Outline)
+    var pendingInspectorTabBeforeTray by mutableStateOf<NotesInspectorTab?>(null)
+    var pendingOutlineScrollLine by mutableStateOf<Int?>(null)
+
+    fun toggleNotesInspector(tab: NotesInspectorTab = activeInspectorTab) {
+        if (showSaltTray) {
+            showSaltTray = false
+            pendingInspectorTabBeforeTray = null
+        }
+        if (showNotesInspector && activeInspectorTab == tab) {
+            showNotesInspector = false
+        } else {
+            activeInspectorTab = tab
+            showNotesInspector = true
+        }
+    }
+
+    fun toggleSaltTrayInNotes() {
+        if (showSaltTray) {
+            showSaltTray = false
+            pendingInspectorTabBeforeTray?.let { prev ->
+                activeInspectorTab = prev
+                showNotesInspector = true
+                pendingInspectorTabBeforeTray = null
+            }
+        } else {
+            if (showNotesInspector) {
+                pendingInspectorTabBeforeTray = activeInspectorTab
+                showNotesInspector = false
+            }
+            showSaltTray = true
+        }
+    }
+
+    fun retrySavePendingDocument() {
+        scope.launch {
+            flushPendingDocumentEdits()
+        }
+    }
     var showOnboarding by mutableStateOf(false)
     var selectedTab by mutableStateOf(NavTab.Home)
     var previousNonSettingsTab by mutableStateOf(NavTab.Home)
@@ -374,6 +496,45 @@ class SaltAppState(
     var showMobileCaptureSheet by mutableStateOf(false)
     var showGlobalNewPageDialog by mutableStateOf(false)
     var isNavRailCollapsed by mutableStateOf(false)
+    var userSidebarExpandedOverride by mutableStateOf<Boolean?>(null)
+    var restoreSyncOnWiden by mutableStateOf(false)
+    var lastBaseTab by mutableStateOf(NavTab.Home)
+    var compactNotesShowingDetail by mutableStateOf(false)
+    var hubKindFilterIndex by mutableStateOf(0)
+
+    fun navigateToTab(tab: NavTab, isCompact: Boolean = false) {
+        when (tab) {
+            NavTab.Settings -> openSettings(showCategoryListOnSinglePane = true)
+            NavTab.Sync -> {
+                if (isCompact) {
+                    showCompactSyncModal = true
+                    restoreSyncOnWiden = true
+                } else {
+                    showCompactSyncModal = false
+                    restoreSyncOnWiden = false
+                    selectedTab = NavTab.Sync
+                }
+            }
+            NavTab.Home, NavTab.Notes, NavTab.Hub, NavTab.Review -> {
+                lastBaseTab = tab
+                selectedTab = tab
+            }
+        }
+    }
+
+    fun dismissCompactSyncModal() {
+        showCompactSyncModal = false
+        restoreSyncOnWiden = false
+    }
+
+    fun toggleGlobalSidebar(windowWidthDp: Float) {
+        val currentMode = resolveDesktopSidebarMode(windowWidthDp, userSidebarExpandedOverride)
+        val currentlyExpanded = currentMode == DesktopSidebarMode.ExpandedPersistent ||
+            currentMode == DesktopSidebarMode.ExpandedOverlay
+        val nextExpanded = !currentlyExpanded
+        userSidebarExpandedOverride = nextExpanded
+        isNavRailCollapsed = !nextExpanded
+    }
 
     var snackbarMessage by mutableStateOf<String?>(null)
     var deviceState by mutableStateOf(DeviceStateDto())
@@ -504,7 +665,11 @@ class SaltAppState(
     private var reviewSessionRequestId = 0L
     private var recallRequestId = 0L
     private var leechRequestId = 0L
-    private var submittingMicroCardId: String? = null
+    private var submittingMicroCardId by mutableStateOf<String?>(null)
+    val isSubmittingMicroRating: Boolean
+        get() = submittingMicroCardId != null
+    var submittingMicroRatingValue by mutableStateOf<Int?>(null)
+        private set
     private var briefingCancelHandle: CancelHandle? = null
     private var briefingRequestId = 0L
     private var insightsJob: Job? = null
@@ -1284,7 +1449,10 @@ class SaltAppState(
         if (body == null && title == null) return true
         val (bodySaved, titleSaved) = writeDocumentDrafts(source, body, title)
         val saved = clearSavedDrafts(source, body, title, bodySaved, titleSaved)
-        if (!saved && source === client) showToast(strings.v08BetaStrings.documentSaveFailed)
+        if (source === client) {
+            documentSaveStatus = if (saved) DocumentSaveStatus.SavedLocal else DocumentSaveStatus.Failed
+            if (!saved) showToast(strings.v08BetaStrings.documentSaveFailed)
+        }
         return saved && !pendingBodyDirty && titleDraft() == null
     }
 
@@ -1823,6 +1991,9 @@ class SaltAppState(
             }
             refreshAll()
             val targetMode = if (mode == "journal") EditorViewMode.Canvas else EditorViewMode.Document
+            if (targetMode == EditorViewMode.Document) {
+                pendingNewDocAutoFocusPageId = created.pageId
+            }
             openPage(
                 pageId = created.pageId,
                 initialMode = targetMode,
@@ -1973,6 +2144,7 @@ class SaltAppState(
         pendingBodyPageId = pid
         pendingBodyDocId = did
         pendingBodyText = newMarkdown
+        documentSaveStatus = DocumentSaveStatus.Saving
         // Optimistically update activePage.documents so switching tabs or snapshots stays consistent
         activePage?.let { cur ->
             activePage = cur.copy(
@@ -1990,9 +2162,11 @@ class SaltAppState(
             if (source !== client) return@launch
             clearSavedDrafts(source, body, null, bodySaved = saved, titleSaved = true)
             if (saved) {
+                documentSaveStatus = DocumentSaveStatus.SavedLocal
                 refreshPageListOnly()
                 scheduleAutoSync(isCapture = false)
             } else {
+                documentSaveStatus = DocumentSaveStatus.Failed
                 showToast(strings.v08BetaStrings.documentSaveFailed)
             }
         }
@@ -5021,6 +5195,7 @@ class SaltAppState(
         val sessionRequest = reviewSessionRequestId
         val elapsedMs = (System.currentTimeMillis() - cardShownAtMs).coerceIn(500L, 600_000L).toInt()
         submittingMicroCardId = card.cardId
+        submittingMicroRatingValue = rating
         scope.launch {
             val plannerTaskId = activePlannerReviewTaskInstanceId
             val result = runCatching {
@@ -5039,6 +5214,7 @@ class SaltAppState(
                 }
             }
             submittingMicroCardId = null
+            submittingMicroRatingValue = null
             if (source !== client) return@launch
             result.onSuccess {
                 recordCardVisit(card.cardId, card.pageId)
@@ -5541,6 +5717,24 @@ class SaltAppState(
             }.onFailure { err ->
                 showToast(err.message ?: strings.requestFailed)
             }
+        }
+    }
+
+    fun requestAddScopeToGoal(
+        scopeItem: StudyGoalScopeDto,
+        defaultGoalTitle: String,
+        successToast: String,
+    ) {
+        if (studyPlanState.activeGoals.isEmpty()) {
+            editingGoalDraft = null
+            prefillGoalDraft = defaultGoalTitle to listOf(scopeItem)
+            showGoalEditorDialog = true
+        } else {
+            pendingAddScopeRequest = PendingAddScopeRequest(
+                scopeItem = scopeItem,
+                defaultGoalTitle = defaultGoalTitle,
+                successToast = successToast,
+            )
         }
     }
 

@@ -185,9 +185,9 @@ fun SaltFloatingPill(
 @Composable
 fun SaltTonalSection(
     modifier: Modifier = Modifier,
-    shape: Shape = MaterialTheme.shapes.large,
-    containerColor: Color = SaltTheme.colors.surfaceSection,
-    borderColor: Color = SaltTheme.colors.cardBorderSubtle,
+    shape: Shape = SaltContours.Block,
+    containerColor: Color = SaltTheme.colors.card,
+    borderColor: Color = SaltTheme.colors.divider,
     contentPadding: Dp = 18.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -284,7 +284,7 @@ fun SaltEmptyState(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(SaltTheme.colors.surfaceSubtle, SaltContours.Card)
+            .background(SaltTheme.colors.subtle, SaltContours.Block)
             .padding(horizontal = 16.dp, vertical = 22.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -310,9 +310,9 @@ fun SaltKeycapHint(
 ) {
     Surface(
         modifier = modifier,
-        shape = SaltContours.Badge,
-        color = SaltTheme.colors.surfaceSubtle,
-        border = BorderStroke(1.dp, SaltTheme.colors.cardBorderSubtle),
+        shape = SaltContours.Micro,
+        color = SaltTheme.colors.subtle,
+        border = BorderStroke(1.dp, SaltTheme.colors.divider),
     ) {
         Text(
             text = keys,
