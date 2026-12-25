@@ -46,10 +46,8 @@ class ThemeSwitchPreservesDraftTest {
     fun switchingThemePreservesUnsavedDraftSelectionAndReviewCard() = withWorkflowVault { vault ->
         vault.open().use { client ->
             val store = InMemoryAppearanceStore()
-            val state = SaltAppState(client, "Desktop-ThemeDraft", appearanceStore = store)
-            val strings = stringsFor(AppLanguage.ZhCn)
-            try {
-                state.uiLanguage = AppLanguage.ZhCn.code
+            vault.withState(client, appearanceStore = store) {
+                val state = this
                 val draftText = "# Quantum Mechanics\n\nUnsaved Schrödinger derivation draft."
                 val expectedSelection = TextRange(24, 35)
                 runDesktopComposeUiTest(width = 1280, height = 820) {
@@ -58,6 +56,7 @@ class ThemeSwitchPreservesDraftTest {
                     }
                     waitUntil(timeoutMillis = 8_000) { state.routerConfig != null }
                     runOnIdle {
+                        state.uiLanguage = AppLanguage.ZhCn.code
                         state.showOnboarding = false
                         state.createNewPage("Quantum Mechanics", "study", isPrivate = false)
                     }
@@ -108,8 +107,6 @@ class ThemeSwitchPreservesDraftTest {
                     assertEquals(0, state.microSessionIndex)
                     assertEquals(card.cardId, state.microSessionPlan?.cards?.get(state.microSessionIndex)?.cardId)
                 }
-            } finally {
-                state.dispose()
             }
         }
     }

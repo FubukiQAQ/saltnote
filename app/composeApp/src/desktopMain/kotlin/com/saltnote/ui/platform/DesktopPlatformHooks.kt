@@ -653,21 +653,29 @@ actual fun currentHourOfDay(): Int = java.time.LocalTime.now().hour
 
 actual fun setLanMulticastLock(enabled: Boolean) = Unit
 
+@Volatile
+private var headlessClipboardFallback: String? = null
+
 actual fun copyTextToClipboard(text: String) {
+    headlessClipboardFallback = text
+    if (java.awt.GraphicsEnvironment.isHeadless()) return
     runCatching {
         val clipboard = Toolkit.getDefaultToolkit().systemClipboard
         clipboard.setContents(StringSelection(text), null)
     }
 }
 
-actual fun readTextFromClipboard(): String? = runCatching {
-    val clipboard = Toolkit.getDefaultToolkit().systemClipboard
-    if (clipboard.isDataFlavorAvailable(DataFlavor.stringFlavor)) {
-        clipboard.getData(DataFlavor.stringFlavor) as? String
-    } else {
-        null
-    }
-}.getOrNull()
+actual fun readTextFromClipboard(): String? {
+    if (java.awt.GraphicsEnvironment.isHeadless()) return headlessClipboardFallback
+    return runCatching {
+        val clipboard = Toolkit.getDefaultToolkit().systemClipboard
+        if (clipboard.isDataFlavorAvailable(DataFlavor.stringFlavor)) {
+            clipboard.getData(DataFlavor.stringFlavor) as? String
+        } else {
+            null
+        }
+    }.getOrElse { headlessClipboardFallback }
+}
 
 actual fun supportsLiveCameraQrScan(): Boolean = false
 

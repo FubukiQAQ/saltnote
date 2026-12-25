@@ -287,7 +287,7 @@ class SaltV10RcUiTest {
             awaitState { !maintenanceState.isBusy }
             assertEquals(null, onAppThread { maintenanceState.errorMessage })
             awaitState {
-                java.io.File(client.vaultPath).canonicalPath == restoredDir.canonicalPath &&
+                java.io.File(client.vaultPath.removePrefix("\\\\?\\")).canonicalPath == restoredDir.canonicalPath &&
                     pages.any { it.meta.pageId == createdPageId }
             }
             val restoredBody = client.getPageSnapshot(createdPageId).bodyMarkdown

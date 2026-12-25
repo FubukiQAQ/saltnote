@@ -15,6 +15,8 @@ import com.saltnote.ui.state.AutoSyncStateKind
 import com.saltnote.ui.state.EditorViewMode
 import com.saltnote.ui.state.NavTab
 import com.saltnote.ui.state.SaltAppState
+import com.saltnote.ui.theme.AppearanceStore
+import com.saltnote.ui.theme.InMemoryAppearanceStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -350,13 +352,20 @@ internal class WorkflowVault(val directory: File) {
         client.saveRouterConfig(client.getRouterConfig().copy(uiLanguage = "en"))
     }
 
-    suspend fun withState(client: SaltNoteClient = open(), test: suspend SaltAppState.() -> Unit) {
+    suspend fun withState(
+        client: SaltNoteClient = open(),
+        appearanceStore: AppearanceStore = InMemoryAppearanceStore(),
+        test: suspend SaltAppState.() -> Unit,
+    ) {
         prepare(client)
-        val state = withContext(Dispatchers.Main.immediate) { SaltAppState(client, "Workflow tests") }
+        val state = withContext(Dispatchers.Main.immediate) {
+            SaltAppState(client, "Workflow tests", appearanceStore = appearanceStore)
+        }
         try {
             state.test()
         } finally {
             state.onAppThread { dispose() }?.join()
+            state.awaitScopeIdle()
             runCatching { state.client.close() }
             runCatching { client.close() }
         }

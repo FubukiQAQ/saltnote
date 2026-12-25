@@ -32,6 +32,7 @@ pub struct IntelEngine {
     vault: Mutex<Option<Weak<VaultStore>>>,
     refresh_lock: Mutex<()>,
     index_needs_rebuild: AtomicBool,
+    stop_listener: AtomicBool,
 }
 
 impl IntelEngine {
@@ -137,7 +138,15 @@ impl IntelEngine {
             vault: Mutex::new(None),
             refresh_lock: Mutex::new(()),
             index_needs_rebuild: AtomicBool::new(false),
+            stop_listener: AtomicBool::new(false),
         })
+    }
+
+    /// Signals the background listener to stop and waits for any in-flight SQLite refresh
+    /// to finish so Windows file handles are released before closing the Vault.
+    pub fn shutdown_background_listener(&self) {
+        self.stop_listener.store(true, Ordering::SeqCst);
+        let _refresh = self.refresh_lock.lock();
     }
 
     pub fn index_refresh_needed(&self) -> bool { self.index_needs_rebuild.load(Ordering::Acquire) }
@@ -196,7 +205,10 @@ impl IntelEngine {
     }
 
     /// Subscribes to `salt-crdt` `DocChangeEvent` broadcast in a background Tokio task.
-    pub fn spawn_background_listener(self: &Arc<Self>, vault: Arc<VaultStore>) {
+    pub fn spawn_background_listener(
+        self: &Arc<Self>,
+        vault: Arc<VaultStore>,
+    ) -> tokio::task::JoinHandle<()> {
         *self.vault.lock() = Some(Arc::downgrade(&vault));
         let weak_engine = Arc::downgrade(self);
         let mut rx = vault.subscribe();
@@ -208,6 +220,9 @@ impl IntelEngine {
                 else {
                     break;
                 };
+                if engine.stop_listener.load(Ordering::Acquire) {
+                    break;
+                }
                 match event {
                     Ok(
                         DocChangeEvent::PageUpdated { page_id, .. }
@@ -228,7 +243,7 @@ impl IntelEngine {
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
-        });
+        })
     }
 
     // ------------------------------------------------------------------------

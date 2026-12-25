@@ -162,10 +162,9 @@ class WindowPolicyTest {
     @Test
     fun navigationShellKeepsFourTabsAndPreservesHubAcross599And600Resize() = withWorkflowVault { vault ->
         vault.open().use { client ->
-            val state = SaltAppState(client, "Desktop-WindowPolicy", appearanceStore = InMemoryAppearanceStore())
-            state.uiLanguage = AppLanguage.ZhCn.code
             val strings = stringsFor(AppLanguage.ZhCn)
-            try {
+            vault.withState(client, appearanceStore = InMemoryAppearanceStore()) {
+                val state = this
                 val widthState = mutableStateOf(640.dp)
                 runDesktopComposeUiTest(width = 700, height = 800) {
                     setContent {
@@ -174,7 +173,10 @@ class WindowPolicyTest {
                         }
                     }
                     waitUntil(timeoutMillis = 8_000) { state.routerConfig != null }
-                    runOnIdle { state.showOnboarding = false }
+                    runOnIdle {
+                        state.uiLanguage = AppLanguage.ZhCn.code
+                        state.showOnboarding = false
+                    }
                     val isTab = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
                     // Four visible tabs exist in wide rail
                     onNode(isTab and hasText(strings.v4Strings.navToday)).assertIsDisplayed()
@@ -199,8 +201,6 @@ class WindowPolicyTest {
                     waitForIdle()
                     assertEquals(NavTab.Hub, state.selectedTab)
                 }
-            } finally {
-                state.dispose()
             }
         }
     }

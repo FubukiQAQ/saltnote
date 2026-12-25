@@ -97,37 +97,37 @@ class AppearanceResolverTest {
                 initial = AppearancePrefs(AppearanceMode.System, ReadingFace.Sans),
                 failSaves = true,
             )
-            val state = SaltAppState(client, "Desktop-Appearance", appearanceStore = store)
-            try {
-                state.updateSystemDarkTheme(false)
-                assertFalse(state.resolveDarkTheme())
+            vault.withState(client, appearanceStore = store) {
+                val state = this
+                onAppThread {
+                    state.updateSystemDarkTheme(false)
+                    assertFalse(state.resolveDarkTheme())
 
-                // Switching while store fails keeps session value and reports inline error
-                state.toggleAppearance()
-                assertEquals(AppearanceMode.Dark, state.appearancePrefs.mode)
-                assertTrue(state.resolveDarkTheme())
-                assertNotNull(state.appearanceSaveError)
-                assertEquals(state.strings.v4Strings.appearanceSessionOnlyError, state.snackbarMessage)
+                    // Switching while store fails keeps session value and reports inline error
+                    state.toggleAppearance()
+                    assertEquals(AppearanceMode.Dark, state.appearancePrefs.mode)
+                    assertTrue(state.resolveDarkTheme())
+                    assertNotNull(state.appearanceSaveError)
+                    assertEquals(state.strings.v4Strings.appearanceSessionOnlyError, state.snackbarMessage)
 
-                // System theme change does not override manual mode
-                state.updateSystemDarkTheme(false)
-                assertTrue(state.resolveDarkTheme())
+                    // System theme change does not override manual mode
+                    state.updateSystemDarkTheme(false)
+                    assertTrue(state.resolveDarkTheme())
 
-                // Retry after store recovers persists and clears error
-                store.failSaves = false
-                state.retryAppearanceSave()
-                assertNull(state.appearanceSaveError)
-                assertEquals(AppearanceMode.Dark, store.load().mode)
+                    // Retry after store recovers persists and clears error
+                    store.failSaves = false
+                    state.retryAppearanceSave()
+                    assertNull(state.appearanceSaveError)
+                    assertEquals(AppearanceMode.Dark, store.load().mode)
 
-                // Reset back to System follows live system signal again
-                state.resetAppearanceToSystem()
-                assertEquals(AppearanceMode.System, state.appearancePrefs.mode)
-                state.updateSystemDarkTheme(true)
-                assertTrue(state.resolveDarkTheme())
-                state.updateSystemDarkTheme(false)
-                assertFalse(state.resolveDarkTheme())
-            } finally {
-                state.dispose()
+                    // Reset back to System follows live system signal again
+                    state.resetAppearanceToSystem()
+                    assertEquals(AppearanceMode.System, state.appearancePrefs.mode)
+                    state.updateSystemDarkTheme(true)
+                    assertTrue(state.resolveDarkTheme())
+                    state.updateSystemDarkTheme(false)
+                    assertFalse(state.resolveDarkTheme())
+                }
             }
         }
     }
@@ -137,9 +137,9 @@ class AppearanceResolverTest {
     fun settingsGeneralAllowsThreeWayAppearanceAndReadingFaceSelection() = withWorkflowVault { vault ->
         vault.open().use { client ->
             val store = InMemoryAppearanceStore()
-            val state = SaltAppState(client, "Desktop-AppearanceUI", appearanceStore = store)
             val strings = stringsFor(AppLanguage.ZhCn)
-            try {
+            vault.withState(client, appearanceStore = store) {
+                val state = this
                 runDesktopComposeUiTest(width = 1000, height = 760) {
                     setContent {
                         CompositionLocalProvider(LocalSaltStrings provides strings) {
@@ -169,8 +169,6 @@ class AppearanceResolverTest {
                         assertEquals(ReadingFace.Serif, store.load().reading)
                     }
                 }
-            } finally {
-                state.dispose()
             }
         }
     }

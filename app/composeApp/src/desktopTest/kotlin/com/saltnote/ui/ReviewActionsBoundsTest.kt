@@ -66,9 +66,9 @@ class ReviewActionsBoundsTest {
                         return native.submitCardReview(pageId, cardId, rating, durationMs)
                     }
                 }
-                val state = SaltAppState(wrapped, "Desktop-ReviewBounds", appearanceStore = InMemoryAppearanceStore())
                 val strings = stringsFor(AppLanguage.ZhCn)
-                try {
+                vault.withState(wrapped, appearanceStore = InMemoryAppearanceStore()) {
+                    val state = this
                     runDesktopComposeUiTest(width = 360, height = 800) {
                         setContent {
                             CompositionLocalProvider(LocalSaltStrings provides strings) {
@@ -145,8 +145,6 @@ class ReviewActionsBoundsTest {
                         assertTrue(goodBounds.top >= againBounds.bottom - 1.dp, "2x2 grid should stack Good below Again")
                         assertTrue(goodBounds.bottom <= 640.dp, "2x2 grid must fit inside 640dp viewport")
                     }
-                } finally {
-                    state.dispose()
                 }
             }
         }
@@ -170,11 +168,11 @@ class ReviewActionsBoundsTest {
                 localUriOrPath = pdfFile.absolutePath,
             )
             val item = client.listPageMaterials(page.pageId).single { it.material.materialId == material.materialId }
-            val state = SaltAppState(client, "Desktop-PdfBounds", appearanceStore = InMemoryAppearanceStore())
             val strings = stringsFor(AppLanguage.En)
             val labels = strings.v08BetaStrings
-            try {
-                state.openMaterial(item)
+            vault.withState(client, appearanceStore = InMemoryAppearanceStore()) {
+                val state = this
+                onAppThread { state.openMaterial(item) }
                 runDesktopComposeUiTest(width = 360, height = 800) {
                     setContent {
                         CompositionLocalProvider(LocalSaltStrings provides strings) {
@@ -203,8 +201,6 @@ class ReviewActionsBoundsTest {
                     onNodeWithText("2 / 4").assertIsDisplayed()
                     runOnIdle { state.closePdfReader() }
                 }
-            } finally {
-                state.dispose()
             }
         }
     }

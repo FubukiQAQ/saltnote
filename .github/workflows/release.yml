@@ -140,8 +140,8 @@ jobs:
             artifact: linux-x64
           - os: windows-latest
             artifact: windows-x64
-          - os: macos-latest
-            artifact: macos-arm64
+          - os: macos-15-intel
+            artifact: macos-x64
     steps:
       - uses: actions/checkout@v7
         with:
@@ -278,7 +278,7 @@ jobs:
         run: |
           mkdir -p release-assets
           cd release-assets
-          for suffix in windows-x64.zip linux-x64.tar.gz macos-arm64.zip android-arm64-debug.apk; do
+          for suffix in windows-x64.zip linux-x64.tar.gz macos-x64.zip android-arm64-debug.apk; do
             if [[ ! -f "SaltNote-$TAG-$suffix" ]]; then
               echo "Missing release asset: SaltNote-$TAG-$suffix" >&2
               exit 1
@@ -343,7 +343,7 @@ jobs:
           - **Android（ARM64）**使用 `*-android-arm64-debug.apk` 直接安装体验。`*-android-arm64-release-unsigned.apk` 需要签名后才能安装。
           - **Windows（x64）**解压 `*-windows-x64.zip`，运行 `SaltNote/SaltNote.exe`。
           - **Linux（x64）**解压 `*-linux-x64.tar.gz`，运行 `SaltNote/bin/SaltNote`。
-          - **macOS（Apple Silicon）**解压 `*-macos-arm64.zip`，打开 `SaltNote.app`。
+          - **macOS（Intel x64 / Apple Silicon 经 Rosetta 2）**解压 `*-macos-x64.zip`，打开 `SaltNote.app`。
           - 使用 `SHA256SUMS.txt` 校验以上安装包和压缩包的 SHA-256。
           EOF
           if [[ "${DRY_RUN:-false}" == "true" ]]; then

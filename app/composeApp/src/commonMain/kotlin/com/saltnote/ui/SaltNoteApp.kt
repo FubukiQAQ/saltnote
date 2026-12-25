@@ -181,7 +181,10 @@ import com.saltnote.ui.theme.saltTabularNums
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SaltNoteApp(state: SaltAppState) {
+fun SaltNoteApp(
+    state: SaltAppState,
+    windowDecorator: (@Composable (content: @Composable () -> Unit) -> Unit)? = null,
+) {
     val strings = state.strings
     val systemDark = rememberPlatformSystemDarkTheme()
     LaunchedEffect(systemDark) {
@@ -252,10 +255,11 @@ fun SaltNoteApp(state: SaltAppState) {
 
                 val sidebarMode = resolveDesktopSidebarMode(windowWidthDp, state.userSidebarExpandedOverride)
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .onPreviewKeyEvent { keyEvent ->
+                val rootAppContent: @Composable () -> Unit = {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .onPreviewKeyEvent { keyEvent ->
                             if (keyEvent.type != KeyEventType.KeyDown) {
                                 return@onPreviewKeyEvent false
                             }
@@ -594,6 +598,12 @@ fun SaltNoteApp(state: SaltAppState) {
                 }
             }
         }
+                if (windowDecorator != null) {
+                    windowDecorator { rootAppContent() }
+                } else {
+                    rootAppContent()
+                }
+            }
         }
     }
 }

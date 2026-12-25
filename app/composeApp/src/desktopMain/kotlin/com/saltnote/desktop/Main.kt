@@ -48,24 +48,28 @@ fun main() = application {
 
     val scope = rememberCoroutineScope()
     var closing by remember { mutableStateOf(false) }
-    Window(
-        onCloseRequest = {
-            if (!closing) appState.afterReaderWrites {
-                closing = true
-                val readerClose = appState.dispose()
-                scope.launch {
-                    readerClose?.join()
-                    withContext(Dispatchers.IO) {
-                        runCatching { appState.client.flushDeltas() }
-                        runCatching { appState.client.close() }
-                    }
-                    exitApplication()
+    val useCustomWindowsChrome = remember { isWindowsDesktopPlatform() }
+    val requestWindowClose: () -> Unit = {
+        if (!closing) appState.afterReaderWrites {
+            closing = true
+            val readerClose = appState.dispose()
+            scope.launch {
+                readerClose?.join()
+                withContext(Dispatchers.IO) {
+                    runCatching { appState.client.flushDeltas() }
+                    runCatching { appState.client.close() }
                 }
+                exitApplication()
             }
-        },
+        }
+    }
+    Window(
+        onCloseRequest = requestWindowClose,
         state = windowState,
         title = "SaltNote",
         icon = windowIcon,
+        undecorated = useCustomWindowsChrome,
+        resizable = true,
     ) {
         DisposableEffect(window, appState.resolveDarkTheme()) {
             val dark = appState.resolveDarkTheme()
@@ -77,6 +81,20 @@ fun main() = application {
             window.addWindowFocusListener(listener)
             onDispose { window.removeWindowFocusListener(listener) }
         }
-        SaltNoteApp(state = appState)
+        SaltNoteApp(
+            state = appState,
+            windowDecorator = if (useCustomWindowsChrome) {
+                { appContent ->
+                    WindowsFramelessWindowFrame(
+                        window = window,
+                        state = appState,
+                        onRequestClose = requestWindowClose,
+                        content = appContent,
+                    )
+                }
+            } else {
+                null
+            },
+        )
     }
 }

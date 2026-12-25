@@ -50,6 +50,19 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> SaltResult<T> {
 fn result_json<T: Serialize>(value: &T) -> Result<String, FfiError> {
     serde_json::to_string(value).map_err(|e| write_error(e).into())
 }
+fn clean_platform_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    #[cfg(windows)]
+    {
+        if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+            return format!(r"\\{unc}");
+        }
+        if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+            return stripped.to_string();
+        }
+    }
+    raw.into_owned()
+}
 fn write_json<T: Serialize>(path: &Path, value: &T) -> SaltResult<()> {
     let temp = path.with_extension(format!("{}.tmp", new_ulid()));
     let result = (|| {
@@ -539,7 +552,7 @@ impl VaultRecoveryService {
         verified.directory.activate(&final_dir)?;
         let result = RestoreActivationResult {
             restore_id: restore_id.clone(),
-            activated_dir: final_dir.to_string_lossy().into(),
+            activated_dir: clean_platform_path(&final_dir),
             new_device_id: verified.result.new_device_id.clone(),
             sync_disabled_by_default: true,
             warnings: verified.result.warnings.clone(),
@@ -739,7 +752,7 @@ fn stage_restore(
     )?;
     let result = RestoreStageResult {
         restore_id: new_ulid(),
-        staged_dir: stage.path().to_string_lossy().into(),
+        staged_dir: clean_platform_path(stage.path()),
         archive_sha256: verified.archive_sha256,
         new_device_id,
         root_hash_matched: true,

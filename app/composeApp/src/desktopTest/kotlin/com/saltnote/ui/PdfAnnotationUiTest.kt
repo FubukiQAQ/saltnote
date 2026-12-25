@@ -20,6 +20,7 @@ import com.saltnote.ui.i18n.AppLanguage
 import com.saltnote.ui.i18n.LocalSaltStrings
 import com.saltnote.ui.i18n.SaltV08BetaStrings
 import com.saltnote.ui.i18n.stringsFor
+import com.saltnote.ui.platform.copyTextToClipboard
 import com.saltnote.ui.platform.readTextFromClipboard
 import com.saltnote.ui.state.*
 import com.saltnote.ui.theme.SaltNoteTheme
@@ -115,8 +116,11 @@ class PdfAnnotationUiTest {
                 awaitState { activePage?.meta?.pageId == item.material.pageId }
                 val doc = onAppThread { activeDocId }
                 onAppThread { openMaterial(item) }
-                val clipboard = Toolkit.getDefaultToolkit().systemClipboard
-                val original = clipboard.getContents(null)
+                val clipboard = runCatching {
+                    if (java.awt.GraphicsEnvironment.isHeadless()) null else Toolkit.getDefaultToolkit().systemClipboard
+                }.getOrNull()
+                val original = clipboard?.let { runCatching { it.getContents(null) }.getOrNull() }
+                val originalFallback = if (clipboard == null) readTextFromClipboard() else null
                 try {
                     runDesktopComposeUiTest(width = 1280, height = 800) {
                         setContent { Reader(app) }
@@ -174,7 +178,11 @@ class PdfAnnotationUiTest {
                         paragraph.assertIsSelected()
                     }
                 } finally {
-                    if (original != null) clipboard.setContents(original, null)
+                    if (clipboard != null && original != null) {
+                        runCatching { clipboard.setContents(original, null) }
+                    } else if (clipboard == null && originalFallback != null) {
+                        copyTextToClipboard(originalFallback)
+                    }
                 }
                 assertArrayEquals(sourceBytes, source.readBytes())
             }

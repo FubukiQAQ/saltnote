@@ -612,6 +612,7 @@ pub struct SaltEngine {
     recall_previews: recall::RecallPreviewStore,
     vault_session_id: String,
     exam_ai: exam::ExamAiRuntime,
+    intel_listener: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl Drop for SaltEngine {
@@ -621,6 +622,13 @@ impl Drop for SaltEngine {
         self.workflow_tasks.cancel_all();
         self.shutdown_pdf_readers();
         self.stop_lan_p2p();
+        self.intel.shutdown_background_listener();
+        if let Some(handle) = self.intel_listener.lock().take() {
+            handle.abort();
+            if tokio::runtime::Handle::try_current().is_err() {
+                let _ = GLOBAL_RUNTIME.block_on(handle);
+            }
+        }
     }
 }
 
@@ -646,7 +654,7 @@ impl SaltEngine {
         intel.rebuild_from_vault(&vault)?;
 
         let _guard = GLOBAL_RUNTIME.enter();
-        intel.spawn_background_listener(Arc::clone(&vault));
+        let intel_listener = intel.spawn_background_listener(Arc::clone(&vault));
 
         let secrets: Arc<dyn SecretResolver> = Arc::new(FfiSecretBridge {
             inner: secret_store,
@@ -666,6 +674,7 @@ impl SaltEngine {
             recall_previews: recall::RecallPreviewStore::default(),
             vault_session_id: format!("vsess_{}", new_ulid()),
             exam_ai: exam::ExamAiRuntime::default(),
+            intel_listener: Mutex::new(Some(intel_listener)),
             workflows,
             history,
             workflow_tasks: workflow::WorkflowTasks::default(),

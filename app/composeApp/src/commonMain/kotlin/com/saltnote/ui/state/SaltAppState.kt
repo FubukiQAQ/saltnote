@@ -5826,4 +5826,8 @@ class SaltAppState(
         runCatching { client.stopLanP2p() }
         return closingReader
     }
+
+    internal suspend fun awaitScopeIdle() {
+        scope.coroutineContext[Job]?.join()
+    }
 }

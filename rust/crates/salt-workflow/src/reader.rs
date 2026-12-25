@@ -63,7 +63,10 @@ impl ReaderFiles {
         }
 
         let directory = root.join(format!("owner-{}", new_ulid()));
+        #[cfg(unix)]
         let mut builder = fs::DirBuilder::new();
+        #[cfg(not(unix))]
+        let builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
