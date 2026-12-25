@@ -1,6 +1,8 @@
 # SaltNote 桌面端与移动端 UI 重构方案
 
-> **设计基线**　已选第三套字体方案，宋体标题、黑体正文、蓝色墨迹、纸色日间与炭灰夜间。代码基线为 `1e4f842`，Android 与 Desktop 共用 Compose Multiplatform。本文是开发提案，现有行为以源码和 [Design Language 2.1](DESIGN_SYSTEM_V2.md) 为准。下文标为“新增”的类型与组件均待实现。
+> **状态**　已于 **v1.0.1-RC**（Android `versionCode = 11`、`versionName = "1.0.1-RC"`，Desktop `packageVersion = "1.0.1"`，合并提交 `d259baa`）完成 A–G 全批次实现与双端构建/回归验证：Rust 工作区 `178 passed, 0 failed`、桌面端 `18` Bridge + `111` Compose（含 5 套新增回归测试）+ `4` `review-regression` 全部通过；Android ARM64 Release 未签名 APK 实测 **26,919,083 字节（25.67 MiB）**（低于 35 MiB 门禁），Debug APK `apksigner verify` v2 校验通过。真机 `connectedSmokeAndroidTest` 与真机深浅色人工截图待连接 ARM64 设备后补跑。
+>
+> **设计基线**　已选第三套字体方案，宋体标题、黑体正文、蓝色墨迹、纸色日间与炭灰夜间。起始代码基线为 `1e4f842`，Android 与 Desktop 共用 Compose Multiplatform。以下保留原设计提案与技术规范供后续迭代查验，配合 [Design Language 2.0 / v4 演进](DESIGN_SYSTEM_V2.md) 与 [v1.0.1-RC 发布说明](RELEASE_NOTES_v1.0.1-RC.md) 查阅。
 
 ## 01　改造决策与工程边界
 

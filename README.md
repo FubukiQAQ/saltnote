@@ -24,7 +24,7 @@
 - **Zero-Bloat Vault Grounding 与盐池采集**：由 `.loro` CRDT 状态在本地 SQLite WAL 中派生 `page_chunks`、`chunks_fts`（FTS5 `unicode61`）与可选 `chunk_embeddings`（Cosine + RRF 混合检索），提供离线 Related Sparks 关联推荐与 Salt Inbox 目标页归档建议；支持文本、拍照、语音采集以及 Android 系统分享接收、Glance 小组件与 Quick Settings 快捷磁贴。
 - **严格隐私边界与系统级凭据隔离**：BYOK 秘钥与 WebDAV 密码通过 `vault://` 引用托管在 Android Keystore (AES-256-GCM) / Windows DPAPI / macOS Keychain / Linux SecretService；`#private` 页面、私密 Inbox、私密 PDF 工作流与跨页 `source_is_private` 会在读取秘钥前拦截任何发往非本机 / 非 RFC1918 内网端点的请求，云端检索与向量同步亦自动过滤私密分块。
 - **双引擎多端同步与局域网算力中继**：支持 Apache OpenDAL WebDAV 原子增量同步（`PUT *.tmp -> MOVE`、指数退避、计费网络大资产延迟），以及基于 mDNS + UDP Beacon + QUIC mTLS 1.3 (`SLTV2`) 的局域网点对点同步和 `SaltRelay` 局域网大模型富化中继。
-- **Design Language 2.0 自适应界面与五语本地化**：支持 Compact / Medium / Expanded 三档响应式布局、亮/暗纸张纹理与能量反馈主题、全局命令面板，以及简体中文、繁体中文、English、日本語、한국어 五种界面语言；设置分为常规、AI 服务、智能学习、存储与编辑器、关于五类，统一宽窄屏与命令面板入口，支持本机 PDF 提取缓存清理与全流程草稿保护。
+- **Design Language 2.0 / v4 纸感排版与五语本地化**：支持 Compact / Medium / Expanded 三档响应式布局、纸感日间与炭灰夜间语义色板、设备级外观持久化（跟随系统 / 浅色 / 深色 + 无衬线 / 衬线阅读字面）、全局命令面板，以及简体中文、繁体中文、English、日本語、한국어 五种界面语言；设置分为常规、AI 服务、智能学习、存储与编辑器、关于五类，统一宽窄屏与命令面板入口，支持本机 PDF 提取缓存清理与全流程草稿保护。
 
 ## 核心架构
 
@@ -104,7 +104,7 @@ cargo test --workspace
 ./gradlew :app:nativeBridge:buildRustAndroidArm64 :app:androidApp:connectedSmokeAndroidTest
 ```
 
-桌面测试通过临时资料库覆盖首次启动、Demo 体验库、快速采集、文档切换、搜索、画布、FSRS 复习、v0.5a 学习闭环、v0.7b PDF 工作流、v0.7.1-beta 设置与模型发现、v0.8-beta PDF 阅读批注/反查/Salt Atlas/空白回忆，以及 v1.0.0-rc.1 学习目标与排程、Salt Exam 闭卷与复盘、错题重做、删页刷盘保护、回收站与版本历史、加密 `.saltbackup` 备份与冷重启恢复、五语完整性反射校验与 300 页 PDFBox 基准。Android 烟测需要支持 `arm64-v8a` 的设备或模拟器，测试包使用独立应用 ID `com.saltnote.alpha.smoke`，覆盖系统分享文本、链接和照片。
+桌面测试通过临时资料库覆盖首次启动、Demo 体验库、快速采集、文档切换、搜索、画布、FSRS 复习、v0.5a 学习闭环、v0.7b PDF 工作流、v0.7.1-beta 设置与模型发现、v0.8-beta PDF 阅读批注/反查/Salt Atlas/空白回忆、v1.0.0-rc.1 学习目标与排程、Salt Exam 闭卷与复盘、错题重做、删页刷盘保护、回收站与版本历史、加密 `.saltbackup` 备份与冷重启恢复、五语完整性反射校验与 300 页 PDFBox 基准，以及 v1.0.1-RC 的学习目标隐私与范围往返、外观解析与持久化、窗口断点与 652dp 分栏策略、切主题保草稿、复习评分边界与 PDF 360dp 翻页组回归（**111** Compose + **18** Bridge + **4** review-regression）。Android 烟测需要支持 `arm64-v8a` 的设备或模拟器，测试包使用独立应用 ID `com.saltnote.alpha.smoke`，覆盖系统分享文本、链接和照片。
 
 以下命令运行审查发现的缺陷回归用例（对应缺陷均已修复，Rust 侧 `review_regression_*` 已纳入默认 `cargo test --workspace`，不再忽略）：
 
@@ -117,7 +117,9 @@ cargo test --workspace --locked --no-fail-fast review_regression_
 ## 文档导航
 
 - [变更日志（CHANGELOG）](CHANGELOG.md) —— 基于提交历史维护的各版本更新记录
-- [系统架构参考文档（v1.0.0-rc.1）](docs/ARCHITECTURE.md) —— 模块拓扑、Loro CRDT + SQLite + `salt-backup` 存储、学习计划/Salt Exam/错题/回收站/版本历史架构、BYOK 路由、UniFFI 桥接、隐私边界、双引擎同步与排障速查
+- [系统架构参考文档（v1.0.1-RC）](docs/ARCHITECTURE.md) —— 模块拓扑、Loro CRDT + SQLite + `salt-backup` 存储、学习计划/Salt Exam/错题/回收站/版本历史架构、v4 UI/窗口策略架构、BYOK 路由、UniFFI 桥接、隐私边界、双引擎同步与排障速查
+- [v1.0.1-RC 发布说明](docs/RELEASE_NOTES_v1.0.1-RC.md) —— 双端 UI/UX 全面重构、Windows 备份可靠性修复与构建验证摘要
+- [v1.0.1-RC 桌面端与移动端 UI 重构方案](docs/UI_REFACTOR_PLAN.md) —— A–G 批次设计决策、色板/字阶/断点规范与验收记录
 - [v1.0.0-rc.1 发布说明](docs/RELEASE_NOTES_v1.0.0-rc.1.md) —— 首个候选版新特性、升级指引与验证说明
 - [v0.9 → v1.0-RC 实现方案与验收记录](docs/saltnote_v1.0-RC.md) —— 候选版数据保护、学习计划、Salt Exam、回收站、历史版本与发布门禁完整规格与验收结果
 - [v0.8-beta PDF 阅读与批注、Salt Atlas、资料反查与空白画布回忆发布说明](docs/saltnote_v0.8-beta.md)
