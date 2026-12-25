@@ -438,6 +438,8 @@ fun TodayStudyPlanCard(
                     }
                     val nextTask = pendingTasks.firstOrNull()
                     if (nextTask != null) {
+                        val nextTaskMasked = nextTask.isPrivate ||
+                            nextTask.goalIds.any { planState.isGoalPrivateOrUnknown(it) }
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = SaltContours.Card,
@@ -458,7 +460,7 @@ fun TodayStudyPlanCard(
                                         color = colors.energyCobalt.core,
                                         fontWeight = FontWeight.SemiBold,
                                     )
-                                    if (nextTask.isPrivate) {
+                                    if (nextTaskMasked) {
                                         Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(14.dp))
                                     }
                                     Spacer(Modifier.weight(1f))
@@ -469,11 +471,11 @@ fun TodayStudyPlanCard(
                                     )
                                 }
                                 Text(
-                                    if (nextTask.isPrivate) p.privateGoalFoldedLabel else nextTask.title,
+                                    if (nextTaskMasked) p.privateGoalFoldedLabel else nextTask.title,
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold,
                                 )
-                                if (nextTask.reason.isNotBlank() && !nextTask.isPrivate) {
+                                if (nextTask.reason.isNotBlank() && !nextTaskMasked) {
                                     Text(
                                         nextTask.reason,
                                         style = MaterialTheme.typography.bodySmall,
@@ -544,8 +546,10 @@ fun TodayStudyPlanCard(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
                                         Column(Modifier.weight(1f)) {
+                                            val taskMasked = task.isPrivate ||
+                                                task.goalIds.any { planState.isGoalPrivateOrUnknown(it) }
                                             Text(
-                                                if (task.isPrivate) p.privateGoalFoldedLabel else task.title,
+                                                if (taskMasked) p.privateGoalFoldedLabel else task.title,
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
@@ -1090,8 +1094,10 @@ fun WeekPlanPreviewDialog(
                                     )
                                 }
                                 day.tasks.take(3).forEach { task ->
+                                    val taskMasked = task.isPrivate ||
+                                        task.goalIds.any { state.studyPlanState.isGoalPrivateOrUnknown(it) }
                                     Text(
-                                        "• ${taskKindLabel(task.kind, p)}: ${if (task.isPrivate) p.privateGoalFoldedLabel else task.title}",
+                                        "• ${taskKindLabel(task.kind, p)}: ${if (taskMasked) p.privateGoalFoldedLabel else task.title}",
                                         style = MaterialTheme.typography.bodySmall,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,

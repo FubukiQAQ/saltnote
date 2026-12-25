@@ -286,12 +286,7 @@ fun NotesWorkspaceScreen(
                         IconButton(
                             onClick = {
                                 if (isWideScreen) {
-                                    val next = !state.showVaultSidebar
-                                    state.showVaultSidebar = next
-                                    if (isMedium && next) {
-                                        state.showSaltTray = false
-                                        state.showNotesInspector = false
-                                    }
+                                    state.toggleVaultSidebarInNotes(isMedium = isMedium)
                                 } else {
                                     showSidebarOnCompact = !showSidebarOnCompact
                                 }
@@ -462,10 +457,7 @@ fun NotesWorkspaceScreen(
                                 )
                                 IconButton(
                                     onClick = {
-                                        state.toggleSaltTrayInNotes()
-                                        if (isMedium && state.showSaltTray) {
-                                            state.showVaultSidebar = false
-                                        }
+                                        state.toggleSaltTrayInNotes(isMedium = isMedium)
                                     },
                                     modifier = Modifier.size(32.dp),
                                 ) {
@@ -1724,6 +1716,49 @@ private fun NotesRightInspectorPane(
                                                     style = SaltTheme.textStyles.meta.saltTabularNums(),
                                                     color = colors.link,
                                                 )
+                                            }
+                                        }
+                                    }
+                                }
+                                val sparks = state.relatedSparks
+                                if (sparks.isNotEmpty()) {
+                                    item(key = "rel-sparks-header") {
+                                        Text(
+                                            text = "${strings.relatedSparksTitle} (${sparks.size})",
+                                            style = SaltTheme.textStyles.meta.saltTabularNums(),
+                                            color = colors.secondary,
+                                        )
+                                    }
+                                    items(sparks, key = { "spark-${it.pageId}" }) { spark ->
+                                        Surface(
+                                            onClick = { state.openPage(spark.pageId) },
+                                            shape = SaltContours.Control,
+                                            color = colors.card,
+                                            border = BorderStroke(1.dp, colors.divider),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                            ) {
+                                                Text(
+                                                    text = spark.title.ifBlank { strings.studyNote },
+                                                    style = SaltTheme.textStyles.uiBody,
+                                                    color = colors.title,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                if (spark.reason.isNotBlank()) {
+                                                    Text(
+                                                        text = spark.reason,
+                                                        style = SaltTheme.textStyles.meta,
+                                                        color = colors.secondary,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
                                             }
                                         }
                                     }

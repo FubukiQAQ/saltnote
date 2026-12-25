@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -100,10 +101,11 @@ fun SyncScreen(state: SaltAppState) {
     var pendingPairPeer by remember { mutableStateOf<LanPeerInfoDto?>(null) }
     var pairPinInput by remember { mutableStateOf("") }
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter,
     ) {
+        val isCompactSync = maxWidth < 520.dp
         val compactBottomInset = LocalSaltCompactBottomBarInset.current
         Column(
             modifier = Modifier
@@ -111,9 +113,9 @@ fun SyncScreen(state: SaltAppState) {
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(
-                    start = 24.dp,
-                    end = 24.dp,
-                    top = 20.dp,
+                    start = if (isCompactSync) 14.dp else 24.dp,
+                    end = if (isCompactSync) 14.dp else 24.dp,
+                    top = if (isCompactSync) 14.dp else 20.dp,
                     bottom = 20.dp + compactBottomInset,
                 ),
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -198,7 +200,7 @@ fun SyncScreen(state: SaltAppState) {
                     checked = state.syncPrefs.autoSyncWebdav,
                     onCheckedChange = { state.saveSyncPrefs(state.syncPrefs.copy(autoSyncWebdav = it)) },
                 )
-                if (webDavEnabled) {
+                if (state.webDavConfig.enabled) {
                     SyncPrefSwitchRow(
                         label = strings.mirrorWebdavAfterLanLabel,
                         checked = state.syncPrefs.mirrorWebdavAfterLan,
@@ -241,19 +243,9 @@ fun SyncScreen(state: SaltAppState) {
                         shape = SaltContours.Block,
                         containerColor = extColors.surfaceSubtle,
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            SaltQrCodeView(
-                                payload = pairingUri,
-                                size = 148.dp,
-                            )
+                        val qrMeta: @Composable (Modifier) -> Unit = { metaModifier ->
                             Column(
-                                modifier = Modifier.weight(1f),
+                                modifier = metaModifier,
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Text(
@@ -298,7 +290,10 @@ fun SyncScreen(state: SaltAppState) {
                                         }
                                     }
                                 }
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
                                     FilledTonalButton(
                                         shape = SaltContours.Control,
                                         onClick = {
@@ -320,6 +315,36 @@ fun SyncScreen(state: SaltAppState) {
                                         Text(if (supportsLiveCameraQrScan()) strings.scanPair else strings.importPairCode)
                                     }
                                 }
+                            }
+                        }
+
+                        if (isCompactSync) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                SaltQrCodeView(
+                                    payload = pairingUri,
+                                    size = 148.dp,
+                                )
+                                qrMeta(Modifier.fillMaxWidth())
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                SaltQrCodeView(
+                                    payload = pairingUri,
+                                    size = 148.dp,
+                                )
+                                qrMeta(Modifier.weight(1f))
                             }
                         }
                     }
@@ -376,74 +401,109 @@ fun SyncScreen(state: SaltAppState) {
                             color = extColors.surfaceSubtle,
                             border = BorderStroke(1.dp, extColors.cardBorderSubtle),
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                SaltLuminousOrb(
-                                    color = presenceEnergy.core,
-                                    luminousColor = presenceEnergy.luminous,
-                                    pulsing = false,
-                                    size = 9.dp,
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Icon(
-                                    Icons.Rounded.Devices,
-                                    null,
-                                    tint = if (isOnline) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Text(paired.deviceName, style = MaterialTheme.typography.titleSmall)
-                                        Surface(
-                                            color = presenceEnergy.soft,
-                                            contentColor = presenceEnergy.onSoft,
-                                            shape = SaltContours.Control,
-                                        ) {
-                                            Text(
-                                                text = if (isOnline) strings.onlineLabel else strings.offlineLabel,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                            )
-                                        }
-                                        if (livePeer?.relayAvailable == true) {
-                                            RelayBadge()
-                                        }
-                                    }
-                                    Text(
-                                        text = "$targetHost:$targetPort · ${strings.lastSyncPrefix}${formatUtcTimestamp(paired.lastSyncUtc)}",
-                                        style = MaterialTheme.typography.bodySmall.saltTabularNums(),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            val peerInfo: @Composable (Modifier) -> Unit = { infoMod ->
+                                Row(
+                                    modifier = infoMod,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    SaltLuminousOrb(
+                                        color = presenceEnergy.core,
+                                        luminousColor = presenceEnergy.luminous,
+                                        pulsing = false,
+                                        size = 9.dp,
                                     )
-                                }
-                                Switch(
-                                    checked = paired.autoSync,
-                                    onCheckedChange = { state.setPairedPeerAutoSync(paired.deviceId, it) },
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Button(
-                                    shape = SaltContours.Control,
-                                    onClick = {
-                                        state.syncWithLanPeer(targetHost, targetPort, paired.certFingerprint)
-                                    },
-                                    enabled = !state.isSyncingLan && targetHost.isNotBlank(),
-                                ) {
-                                    Text(strings.syncAction)
-                                }
-                                IconButton(
-                                    onClick = { state.removePairedPeer(paired.deviceId) },
-                                ) {
+                                    Spacer(Modifier.width(8.dp))
                                     Icon(
-                                        Icons.Rounded.DeleteOutline,
-                                        contentDescription = strings.unpairAction,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        Icons.Rounded.Devices,
+                                        null,
+                                        tint = if (isOnline) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Text(paired.deviceName, style = MaterialTheme.typography.titleSmall)
+                                            Surface(
+                                                color = presenceEnergy.soft,
+                                                contentColor = presenceEnergy.onSoft,
+                                                shape = SaltContours.Control,
+                                            ) {
+                                                Text(
+                                                    text = if (isOnline) strings.onlineLabel else strings.offlineLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                            if (livePeer?.relayAvailable == true) {
+                                                RelayBadge()
+                                            }
+                                        }
+                                        Text(
+                                            text = "$targetHost:$targetPort · ${strings.lastSyncPrefix}${formatUtcTimestamp(paired.lastSyncUtc)}",
+                                            style = MaterialTheme.typography.bodySmall.saltTabularNums(),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                            val peerActions: @Composable () -> Unit = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Switch(
+                                        checked = paired.autoSync,
+                                        onCheckedChange = { state.setPairedPeerAutoSync(paired.deviceId, it) },
+                                    )
+                                    Button(
+                                        shape = SaltContours.Control,
+                                        onClick = {
+                                            state.syncWithLanPeer(targetHost, targetPort, paired.certFingerprint)
+                                        },
+                                        enabled = !state.isSyncingLan && targetHost.isNotBlank(),
+                                    ) {
+                                        Text(strings.syncAction)
+                                    }
+                                    IconButton(
+                                        onClick = { state.removePairedPeer(paired.deviceId) },
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.DeleteOutline,
+                                            contentDescription = strings.unpairAction,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (isCompactSync) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    peerInfo(Modifier.fillMaxWidth())
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        peerActions()
+                                    }
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    peerInfo(Modifier.weight(1f))
+                                    peerActions()
                                 }
                             }
                         }
@@ -670,6 +730,14 @@ fun SyncScreen(state: SaltAppState) {
                     modifier = Modifier.fillMaxWidth(),
                 )
 
+                val normalizedRoot = rootPath.trim().ifEmpty { "/SaltNoteVault" }
+                val savedRoot = state.webDavConfig.rootPath.trim().ifEmpty { "/SaltNoteVault" }
+                val webDavFormDirty = endpoint.trim() != state.webDavConfig.endpoint.trim() ||
+                    normalizedRoot != savedRoot ||
+                    username.trim() != state.webDavConfig.username.trim() ||
+                    webDavEnabled != state.webDavConfig.enabled ||
+                    passwordInput.isNotBlank()
+
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     FilledTonalButton(
                         shape = SaltContours.Control,
@@ -677,21 +745,21 @@ fun SyncScreen(state: SaltAppState) {
                             state.saveWebDavConfig(
                                 WebDavConfigDto(
                                     endpoint = endpoint.trim(),
-                                    rootPath = rootPath.trim().ifEmpty { "/SaltNoteVault" },
+                                    rootPath = normalizedRoot,
                                     username = username.trim(),
                                     passwordKeyRef = "vault://webdav_password",
                                     enabled = webDavEnabled,
                                 ),
                                 optionalPassword = passwordInput.takeIf { it.isNotBlank() },
+                                onSuccess = { passwordInput = "" },
                             )
-                            passwordInput = ""
                         },
                     ) { Text(strings.saveConfig) }
 
                     Button(
                         shape = SaltContours.Control,
                         onClick = { state.triggerWebDavSync() },
-                        enabled = !state.isSyncingWebDav && webDavEnabled,
+                        enabled = !state.isSyncingWebDav && state.webDavConfig.enabled && !webDavFormDirty,
                     ) {
                         Text(strings.syncNow)
                     }

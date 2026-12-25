@@ -37,7 +37,60 @@ impl Default for BackupLimits {
 pub struct BackupTempDir {
     path: PathBuf,
     owner: Option<File>,
+    #[cfg(windows)]
+    owner_lock_path: Option<PathBuf>,
 }
+
+fn is_cross_device_error(error: &io::Error) -> bool {
+    if error.kind() == io::ErrorKind::CrossesDevices {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        error.raw_os_error() == Some(18) // EXDEV
+    }
+    #[cfg(windows)]
+    {
+        error.raw_os_error() == Some(17) // ERROR_NOT_SAME_DEVICE
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
+    }
+}
+
+#[cfg(windows)]
+fn sibling_owner_lock_path(dir: &Path) -> Option<PathBuf> {
+    let parent = dir.parent()?;
+    let name = dir.file_name()?.to_string_lossy();
+    Some(parent.join(format!(".{name}.owner.lock")))
+}
+
+fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        let mut last_err = None;
+        for attempt in 0..5 {
+            match fs::rename(from, to) {
+                Ok(()) => return Ok(()),
+                Err(err)
+                    if err.kind() == io::ErrorKind::PermissionDenied
+                        || matches!(err.raw_os_error(), Some(5) | Some(32) | Some(33)) =>
+                {
+                    last_err = Some(err);
+                    std::thread::sleep(std::time::Duration::from_millis(20 * (attempt + 1)));
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, "rename failed")))
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(from, to)
+    }
+}
+
 impl BackupTempDir {
     pub fn new(parent: impl AsRef<Path>, prefix: &str) -> SaltResult<Self> {
         if prefix.is_empty() || prefix.contains(['/', '\\']) {
@@ -59,39 +112,39 @@ impl BackupTempDir {
             use std::os::unix::fs::DirBuilderExt;
             builder.mode(0o700);
         }
-        builder.create(&creating).map_err(write_error)?;
         #[cfg(windows)]
-        let owner = {
-            if let Err(error) = OpenOptions::new()
+        let (owner, owner_lock_path) = {
+            // Keep the owner lock outside the temp directory on Windows so the handle stays
+            // continuously locked across directory creation, rename, and cross-device copy.
+            let lock_path = sibling_owner_lock_path(&path).ok_or_else(|| {
+                SaltError::InvalidInput("Invalid temporary directory path".into())
+            })?;
+            let owner = OpenOptions::new()
                 .read(true)
                 .write(true)
                 .create_new(true)
-                .open(creating.join(".owner.lock"))
-            {
-                let _ = fs::remove_dir_all(&creating);
-                return Err(write_error(error));
-            }
-            if let Err(error) = fs::rename(&creating, &path) {
-                let _ = fs::remove_dir_all(&creating);
-                return Err(write_error(error));
-            }
-            match OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(path.join(".owner.lock"))
+                .open(&lock_path)
                 .and_then(|file| {
                     file.lock()?;
                     Ok(file)
-                }) {
-                Ok(file) => file,
-                Err(error) => {
-                    let _ = remove_temp_dir(&path);
-                    return Err(write_error(error));
-                }
+                })
+                .map_err(write_error)?;
+            if let Err(error) = builder.create(&creating) {
+                drop(owner);
+                let _ = fs::remove_file(&lock_path);
+                return Err(write_error(error));
             }
+            if let Err(error) = rename_with_retry(&creating, &path) {
+                let _ = fs::remove_dir_all(&creating);
+                drop(owner);
+                let _ = fs::remove_file(&lock_path);
+                return Err(write_error(error));
+            }
+            (owner, Some(lock_path))
         };
         #[cfg(not(windows))]
         let owner = {
+            builder.create(&creating).map_err(write_error)?;
             let owner = match OpenOptions::new()
                 .read(true)
                 .write(true)
@@ -117,10 +170,19 @@ impl BackupTempDir {
         Ok(Self {
             path,
             owner: Some(owner),
+            #[cfg(windows)]
+            owner_lock_path,
         })
     }
     pub fn path(&self) -> &Path {
         &self.path
+    }
+    fn release_owner_lock(&mut self) {
+        drop(self.owner.take());
+        #[cfg(windows)]
+        if let Some(lock_path) = self.owner_lock_path.take() {
+            let _ = fs::remove_file(lock_path);
+        }
     }
     pub fn activate(&mut self, target: &Path) -> SaltResult<()> {
         let empty_target = target.exists();
@@ -132,58 +194,52 @@ impl BackupTempDir {
             }
             fs::remove_dir(target).map_err(write_error)?;
         }
-        #[cfg(windows)]
-        {
-            // Windows forbids renaming a directory while any file handle inside it is open.
-            drop(self.owner.take());
-        }
-        if let Err(error) = fs::rename(&self.path, target) {
-            let is_cross_device = error.raw_os_error() == Some(18)
-                || error.kind() == io::ErrorKind::CrossesDevices;
-            if is_cross_device {
-                let parent = target.parent().ok_or_else(|| write_error(error))?;
-                let mut fallback = Self::new(parent, ".saltnote-xdev-")?;
-                copy_dir_recursive(&self.path, fallback.path())?;
-                fallback.activate(target)?;
-                let old = std::mem::take(&mut self.path);
-                drop(self.owner.take());
-                let _ = remove_temp_dir(&old);
-                return Ok(());
+        if let Err(error) = rename_with_retry(&self.path, target) {
+            if is_cross_device_error(&error) {
+                let xdev_result = (|| -> SaltResult<()> {
+                    let parent = target.parent().ok_or_else(|| write_error(&error))?;
+                    let mut fallback = Self::new(parent, ".saltnote-xdev-")?;
+                    copy_dir_recursive(&self.path, fallback.path())?;
+                    fallback.activate(target)?;
+                    Ok(())
+                })();
+                match xdev_result {
+                    Ok(()) => {
+                        let old = std::mem::take(&mut self.path);
+                        let _ = remove_temp_dir(&old);
+                        self.release_owner_lock();
+                        return Ok(());
+                    }
+                    Err(xdev_err) => {
+                        if empty_target {
+                            let _ = fs::create_dir(target);
+                        }
+                        return Err(xdev_err);
+                    }
+                }
             }
             if empty_target {
                 let _ = fs::create_dir(target);
             }
-            #[cfg(windows)]
-            {
-                self.owner = OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .open(self.path.join(".owner.lock"))
-                    .and_then(|file| {
-                        file.lock()?;
-                        Ok(file)
-                    })
-                    .ok();
-            }
             return Err(write_error(error));
         }
-        drop(self.owner.take());
+        self.release_owner_lock();
         let _ = fs::remove_file(target.join(".owner.lock"));
         self.path.clear();
         Ok(())
     }
     pub fn persist(mut self) -> PathBuf {
-        drop(self.owner.take());
+        self.release_owner_lock();
         let _ = fs::remove_file(self.path.join(".owner.lock"));
         std::mem::take(&mut self.path)
     }
 }
 impl Drop for BackupTempDir {
     fn drop(&mut self) {
-        drop(self.owner.take());
         if !self.path.as_os_str().is_empty() {
             let _ = remove_temp_dir(&self.path);
         }
+        self.release_owner_lock();
     }
 }
 
@@ -204,7 +260,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> SaltResult<()> {
             let mut src = File::open(&from).map_err(write_error)?;
             let mut dst = File::create(&to).map_err(write_error)?;
             io::copy(&mut src, &mut dst).map_err(write_error)?;
-            let _ = dst.sync_all();
+            dst.sync_all().map_err(write_error)?;
         }
     }
     Ok(())
@@ -245,6 +301,22 @@ pub fn cleanup_stale_temps(parent: impl AsRef<Path>, prefix: &str) -> SaltResult
                 .to_str()
                 .is_some_and(|n| n.starts_with(prefix))
         {
+            #[cfg(windows)]
+            let sibling_lock = sibling_owner_lock_path(&entry.path());
+            #[cfg(windows)]
+            if let Some(ref lock_path) = sibling_lock {
+                if lock_path.exists() {
+                    let file = match OpenOptions::new().read(true).write(true).open(lock_path) {
+                        Ok(file) => file,
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                        Err(_) => continue,
+                    };
+                    if file.try_lock().is_err() {
+                        continue;
+                    }
+                    drop(file);
+                }
+            }
             let owner = entry.path().join(".owner.lock");
             // A live writer owns this lock. An abandoned directory is safe to remove.
             if owner.exists() {
@@ -259,6 +331,10 @@ pub fn cleanup_stale_temps(parent: impl AsRef<Path>, prefix: &str) -> SaltResult
                 drop(file);
             }
             remove_temp_dir(&entry.path()).map_err(write_error)?;
+            #[cfg(windows)]
+            if let Some(lock_path) = sibling_lock {
+                let _ = fs::remove_file(lock_path);
+            }
         }
     }
     Ok(())
@@ -748,11 +824,32 @@ pub fn publish_archive(temp: &Path, destination: &Path) -> SaltResult<()> {
         .open(temp)
         .and_then(|f| f.sync_all())
         .map_err(write_error)?;
-    #[cfg(windows)]
-    if destination.exists() {
-        fs::remove_file(destination).map_err(write_error)?;
+    match rename_with_retry(temp, destination) {
+        Ok(()) => Ok(()),
+        Err(error) if is_cross_device_error(&error) => {
+            let parent = destination.parent().ok_or_else(|| write_error(error))?;
+            let sibling_tmp = parent.join(format!(".saltnote-archive-{}.tmp", new_ulid()));
+            let copy_res = (|| -> SaltResult<()> {
+                let mut src = File::open(temp).map_err(write_error)?;
+                let mut dst = OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .open(&sibling_tmp)
+                    .map_err(write_error)?;
+                io::copy(&mut src, &mut dst).map_err(write_error)?;
+                dst.sync_all().map_err(write_error)?;
+                drop(dst);
+                rename_with_retry(&sibling_tmp, destination).map_err(write_error)?;
+                let _ = fs::remove_file(temp);
+                Ok(())
+            })();
+            if copy_res.is_err() {
+                let _ = fs::remove_file(&sibling_tmp);
+            }
+            copy_res
+        }
+        Err(error) => Err(write_error(error)),
     }
-    fs::rename(temp, destination).map_err(write_error)
 }
 
 #[cfg(test)]

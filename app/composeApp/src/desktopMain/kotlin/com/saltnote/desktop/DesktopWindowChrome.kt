@@ -32,11 +32,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,6 +85,12 @@ import java.awt.GraphicsEnvironment
 import java.awt.MouseInfo
 import java.awt.Rectangle
 import java.awt.Toolkit
+import java.awt.event.HierarchyEvent
+import java.awt.event.HierarchyListener
+import java.awt.event.WindowAdapter
+import java.awt.event.WindowEvent
+import java.awt.event.WindowStateListener
+import javax.swing.SwingUtilities
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
@@ -188,6 +196,36 @@ internal fun computeDragUnmaximizedRect(
     return WindowRect(x = newX, y = newY, width = targetWidth, height = targetHeight)
 }
 
+internal fun clampRestoreRectToScreens(
+    saved: WindowRect,
+    screens: List<WindowRect>,
+    fallbackUsable: WindowRect,
+): WindowRect {
+    val visibleEnough = screens.any { screen ->
+        val overlapX = minOf(saved.x + saved.width, screen.x + screen.width) - maxOf(saved.x, screen.x)
+        val overlapY = minOf(saved.y + saved.height, screen.y + screen.height) - maxOf(saved.y, screen.y)
+        val titleVisible = saved.y >= screen.y - 8 && saved.y <= screen.y + screen.height - 36
+        overlapX >= 80 && overlapY >= 48 && titleVisible
+    }
+    if (visibleEnough) return saved
+    val clampedWidth = saved.width.coerceIn(
+        DESKTOP_MIN_WINDOW_WIDTH,
+        fallbackUsable.width.coerceAtLeast(DESKTOP_MIN_WINDOW_WIDTH),
+    )
+    val clampedHeight = saved.height.coerceIn(
+        DESKTOP_MIN_WINDOW_HEIGHT,
+        fallbackUsable.height.coerceAtLeast(DESKTOP_MIN_WINDOW_HEIGHT),
+    )
+    val maxX = (fallbackUsable.x + fallbackUsable.width - clampedWidth).coerceAtLeast(fallbackUsable.x)
+    val maxY = (fallbackUsable.y + fallbackUsable.height - clampedHeight).coerceAtLeast(fallbackUsable.y)
+    return WindowRect(
+        x = saved.x.coerceIn(fallbackUsable.x, maxX),
+        y = saved.y.coerceIn(fallbackUsable.y, maxY),
+        width = clampedWidth,
+        height = clampedHeight,
+    )
+}
+
 private fun Rectangle.toWindowRect(): WindowRect = WindowRect(x, y, width, height)
 private fun WindowRect.toAwtRectangle(): Rectangle = Rectangle(x, y, width, height)
 
@@ -248,8 +286,27 @@ internal class DesktopWindowController(
             width = 1280.coerceAtMost(usable.width),
             height = 820.coerceAtMost(usable.height),
         )
-        window.bounds = saved.toAwtRectangle()
+        val screens = runCatching {
+            GraphicsEnvironment.getLocalGraphicsEnvironment().screenDevices
+                .map { it.defaultConfiguration.bounds.toWindowRect() }
+        }.getOrDefault(listOf(usable.toWindowRect()))
+        val safeBounds = clampRestoreRectToScreens(saved, screens, usable.toWindowRect())
+        window.bounds = safeBounds.toAwtRectangle()
         isMaximized = false
+    }
+
+    fun handleWindowStateChanged() {
+        val state = window.extendedState
+        if ((state and Frame.MAXIMIZED_BOTH) != 0) {
+            // Intercept OS-triggered maximize (e.g. Win+Up) on undecorated windows so we
+            // respect the monitor work area and never cover the Windows taskbar.
+            window.extendedState = state and Frame.MAXIMIZED_BOTH.inv()
+            if (!isMaximized) {
+                maximize()
+            } else {
+                window.bounds = usableMonitorBounds(window)
+            }
+        }
     }
 
     fun restoreForDrag(pointerX: Int, pointerY: Int): WindowRect {
@@ -364,14 +421,47 @@ internal fun WindowsFramelessWindowFrame(
     val colors = SaltTheme.colors
     val isMaximized = controller.isMaximized
     val borderArgb = colors.border.toArgb()
+    val latestDark by rememberUpdatedState(colors.isDark)
+    val latestMaximized by rememberUpdatedState(isMaximized)
+    val latestBorderArgb by rememberUpdatedState(borderArgb)
 
-    LaunchedEffect(window, colors.isDark, isMaximized, borderArgb) {
+    fun applyDwmNow() {
         WindowsDwmHelper.applyChromeAttributes(
             window = window,
-            darkTheme = colors.isDark,
-            isMaximized = isMaximized,
-            borderArgb = borderArgb,
+            darkTheme = latestDark,
+            isMaximized = latestMaximized,
+            borderArgb = latestBorderArgb,
         )
+    }
+
+    DisposableEffect(window, controller) {
+        val stateListener = WindowStateListener {
+            controller.handleWindowStateChanged()
+        }
+        val openListener = object : WindowAdapter() {
+            override fun windowOpened(e: WindowEvent?) = applyDwmNow()
+        }
+        val hierarchyListener = HierarchyListener { ev ->
+            if ((ev.changeFlags and HierarchyEvent.DISPLAYABILITY_CHANGED.toLong()) != 0L && window.isDisplayable) {
+                applyDwmNow()
+            }
+        }
+        window.addWindowStateListener(stateListener)
+        window.addWindowListener(openListener)
+        window.addHierarchyListener(hierarchyListener)
+        onDispose {
+            window.removeWindowStateListener(stateListener)
+            window.removeWindowListener(openListener)
+            window.removeHierarchyListener(hierarchyListener)
+        }
+    }
+
+    LaunchedEffect(window, colors.isDark, isMaximized, borderArgb) {
+        if (window.isDisplayable) {
+            applyDwmNow()
+        } else {
+            SwingUtilities.invokeLater { applyDwmNow() }
+        }
     }
 
     val outerModifier = if (isMaximized) {
@@ -480,7 +570,7 @@ private fun SaltDesktopTitleBar(
                     TitleBarCommandTrigger(
                         placeholder = strings.searchPlaceholder,
                         shortcutLabel = "Ctrl+K",
-                        onClick = { state.showCommandPalette = true },
+                        onClick = { state.showCommandPalette = !state.showCommandPalette },
                     )
                     Box(
                         modifier = Modifier
@@ -789,12 +879,13 @@ private fun Modifier.windowDragGesture(controller: DesktopWindowController): Mod
 
 @Composable
 private fun WindowResizeHandles(controller: DesktopWindowController) {
-    val sideThickness = 5.dp
+    val sideThickness = 4.dp
     val topThickness = 3.dp
-    val cornerSize = 10.dp
+    val cornerSize = 8.dp
+    val captionClusterWidth = CAPTION_BUTTON_WIDTH * 3
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Edges
+        // Edges (keep top-right caption buttons completely unobstructed for reliable clicking)
         ResizeHandleBox(
             edge = WindowResizeEdge.North,
             controller = controller,
@@ -802,7 +893,7 @@ private fun WindowResizeHandles(controller: DesktopWindowController) {
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .height(topThickness)
-                .padding(horizontal = cornerSize),
+                .padding(start = cornerSize, end = captionClusterWidth),
         )
         ResizeHandleBox(
             edge = WindowResizeEdge.South,
@@ -829,23 +920,16 @@ private fun WindowResizeHandles(controller: DesktopWindowController) {
                 .align(Alignment.CenterEnd)
                 .fillMaxHeight()
                 .width(sideThickness)
-                .padding(vertical = cornerSize),
+                .padding(top = DESKTOP_TITLE_BAR_HEIGHT, bottom = cornerSize),
         )
 
-        // Corners
+        // Corners (omit NorthEast overlay so top-right Close corner obeys Fitts's Law)
         ResizeHandleBox(
             edge = WindowResizeEdge.NorthWest,
             controller = controller,
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .size(cornerSize),
-        )
-        ResizeHandleBox(
-            edge = WindowResizeEdge.NorthEast,
-            controller = controller,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .size(6.dp),
         )
         ResizeHandleBox(
             edge = WindowResizeEdge.SouthWest,

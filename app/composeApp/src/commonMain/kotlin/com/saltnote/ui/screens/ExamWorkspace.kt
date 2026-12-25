@@ -58,6 +58,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -316,17 +317,36 @@ private fun ExamSetupView(
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
+        var itemCountText by remember { mutableStateOf(state.setupItemCount.toString()) }
+        var timeLimitText by remember { mutableStateOf(state.setupTimeLimitMinutes.toString()) }
+        LaunchedEffect(state.setupTimeLimitMinutes) {
+            if (timeLimitText.toIntOrNull() != state.setupTimeLimitMinutes && timeLimitText.isNotEmpty()) {
+                timeLimitText = state.setupTimeLimitMinutes.toString()
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
             OutlinedTextField(
-                value = state.setupItemCount.toString(),
-                onValueChange = { v -> state.setupItemCount = v.filter { it.isDigit() }.toIntOrNull()?.coerceIn(1, 50) ?: 5 },
+                value = itemCountText,
+                onValueChange = { v ->
+                    val digits = v.filter { it.isDigit() }.take(3)
+                    itemCountText = digits
+                    digits.toIntOrNull()?.let { parsed ->
+                        state.setupItemCount = parsed.coerceIn(1, 50)
+                    }
+                },
                 label = { Text(e.itemCountLabel) },
                 singleLine = true,
                 modifier = Modifier.weight(1f),
             )
             OutlinedTextField(
-                value = state.setupTimeLimitMinutes.toString(),
-                onValueChange = { v -> state.setupTimeLimitMinutes = v.filter { it.isDigit() }.toIntOrNull()?.coerceIn(0, 240) ?: 0 },
+                value = timeLimitText,
+                onValueChange = { v ->
+                    val digits = v.filter { it.isDigit() }.take(3)
+                    timeLimitText = digits
+                    digits.toIntOrNull()?.let { parsed ->
+                        state.setupTimeLimitMinutes = parsed.coerceIn(0, 240)
+                    }
+                },
                 label = { Text(e.timeLimitMinutesLabel) },
                 singleLine = true,
                 modifier = Modifier.weight(1f),
@@ -805,21 +825,23 @@ private fun ExamReviewBody(
                             style = MaterialTheme.typography.titleSmall.saltTabularNums(),
                             fontWeight = FontWeight.SemiBold,
                         )
-                        TextButton(
-                            onClick = {
-                                state.updateReviewGrade(
-                                    grade.copy(
-                                        voided = !grade.voided,
-                                        voidReason = if (!grade.voided) "User voided" else null,
-                                        grader = ExamGraderKindDto.ManualAdjusted,
-                                        accepted = true,
-                                    ),
-                                )
-                            },
-                        ) {
-                            Icon(Icons.Rounded.Block, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.size(4.dp))
-                            Text(if (grade.voided) e.unvoidItemAction else e.voidItemAction)
+                        if (review.receipt == null) {
+                            TextButton(
+                                onClick = {
+                                    state.updateReviewGrade(
+                                        grade.copy(
+                                            voided = !grade.voided,
+                                            voidReason = if (!grade.voided) "User voided" else null,
+                                            grader = ExamGraderKindDto.ManualAdjusted,
+                                            accepted = true,
+                                        ),
+                                    )
+                                },
+                            ) {
+                                Icon(Icons.Rounded.Block, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.size(4.dp))
+                                Text(if (grade.voided) e.unvoidItemAction else e.voidItemAction)
+                            }
                         }
                     }
                     Text(item.prompt, style = MaterialTheme.typography.bodyMedium)
@@ -861,6 +883,7 @@ private fun ExamReviewBody(
                                     ).forEach { (status, label) ->
                                         SaltFilterChip(
                                             selected = mark?.status == status,
+                                            enabled = review.receipt == null,
                                             onClick = {
                                                 val awarded = when (status) {
                                                     RubricMarkStatusDto.Covered -> pt.maxPointsMilli

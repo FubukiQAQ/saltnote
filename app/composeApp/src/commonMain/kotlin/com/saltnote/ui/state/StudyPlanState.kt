@@ -58,6 +58,7 @@ fun resolveGoalSafeSummaries(
     materials: List<MaterialItemViewDto>?,
     cards: List<ReviewCardViewDto>? = null,
     privateMaterialIds: Set<String> = emptySet(),
+    failedMaterialIds: Set<String> = emptySet(),
     budgetShares: List<GoalBudgetShareDto> = emptyList(),
 ): Map<String, SafeGoalSummary> {
     val shareByGoalId = budgetShares.associateBy { it.goalId }
@@ -81,6 +82,7 @@ fun resolveGoalSafeSummaries(
             pages == null || materials == null -> GoalPrivacyStatus.Unknown
             else -> {
                 var isPriv = false
+                var hasUnknown = false
                 for (scope in allScopes) {
                     when (scope) {
                         is StudyGoalScopeDto.Page -> {
@@ -110,10 +112,17 @@ fun resolveGoalSafeSummaries(
                                 isPriv = true
                                 break
                             }
+                            if (scope.materialId in failedMaterialIds) {
+                                hasUnknown = true
+                            }
                         }
                     }
                 }
-                if (isPriv) GoalPrivacyStatus.Private else GoalPrivacyStatus.Public
+                when {
+                    isPriv -> GoalPrivacyStatus.Private
+                    hasUnknown -> GoalPrivacyStatus.Unknown
+                    else -> GoalPrivacyStatus.Public
+                }
             }
         }
         goal.goalId to SafeGoalSummary(
@@ -212,6 +221,7 @@ class StudyPlanState internal constructor(
         private set
     var errorMessage by mutableStateOf<String?>(null)
         private set
+    private var refreshSeq: Long = 0L
 
     val activeGoals: List<StudyGoalDto>
         get() = goals.filter { it.status == StudyGoalStatusDto.Active }
@@ -228,6 +238,7 @@ class StudyPlanState internal constructor(
         goalSafeSummaries[goalId]?.isPrivateOrUnknown != false
 
     internal fun rebindClient(provider: () -> SaltNoteClient) {
+        refreshSeq++
         clientProvider = provider
         goals = emptyList()
         goalSafeSummaries = emptyMap()
@@ -239,6 +250,7 @@ class StudyPlanState internal constructor(
         activeTaskInstance = null
         activeTaskStartedAtUtc = null
         conflictGoal = null
+        isLoading = false
         errorMessage = null
     }
 
@@ -252,6 +264,9 @@ class StudyPlanState internal constructor(
 
     fun refresh() {
         val client = clientProvider()
+        val reqSeq = ++refreshSeq
+        val requestedGoalIds = selectedGoalIds
+        val requestedBudgetMinutes = budgetOverrideMinutes
         isLoading = true
         scope.launch {
             runCatching {
@@ -264,29 +279,39 @@ class StudyPlanState internal constructor(
                         .filterIsInstance<StudyGoalScopeDto.Material>()
                         .map { it.materialId }
                         .distinct()
-                    val privateMaterialIds = scopedMaterialIds.filter { mid ->
-                        runCatching {
+                    val privateMaterialIds = mutableSetOf<String>()
+                    val failedMaterialIds = mutableSetOf<String>()
+                    for (mid in scopedMaterialIds) {
+                        val backlinks = runCatching {
                             client.listMaterialBacklinks(
                                 ListMaterialBacklinksRequest(materialId = mid, includePrivate = true),
-                            ).items.any { it.isPrivateSource }
-                        }.getOrDefault(false)
-                    }.toSet()
+                            )
+                        }
+                        backlinks.onSuccess { res ->
+                            if (res.items.any { it.isPrivateSource }) {
+                                privateMaterialIds.add(mid)
+                            }
+                        }.onFailure {
+                            failedMaterialIds.add(mid)
+                        }
+                    }
                     val activeIdSet = loadedGoals
                         .filter { it.status == StudyGoalStatusDto.Active }
                         .map { it.goalId }
                         .toSet()
-                    val effectiveSelected = selectedGoalIds.filter { it in activeIdSet }
+                    val effectiveSelected = requestedGoalIds.filter { it in activeIdSet }
                     val window = currentDayWindow()
                     val preview = client.previewDayPlan(
                         goalIds = effectiveSelected,
                         dayWindow = window,
-                        budgetSeconds = budgetOverrideMinutes?.let { it * 60 },
+                        budgetSeconds = requestedBudgetMinutes?.let { it * 60 },
                     )
                     val summaries = resolveGoalSafeSummaries(
                         goals = loadedGoals,
                         pages = loadedPages,
                         materials = loadedMaterials,
                         privateMaterialIds = privateMaterialIds,
+                        failedMaterialIds = failedMaterialIds,
                         budgetShares = preview.goalBudgetShares,
                     )
                     PlanRefreshPayload(
@@ -298,7 +323,7 @@ class StudyPlanState internal constructor(
                     )
                 }
             }.onSuccess { payload ->
-                if (client !== clientProvider()) return@onSuccess
+                if (client !== clientProvider() || reqSeq != refreshSeq) return@onSuccess
                 goals = payload.goals
                 selectedGoalIds = payload.effectiveSelected
                 dayPreview = payload.preview
@@ -307,7 +332,7 @@ class StudyPlanState internal constructor(
                 errorMessage = null
                 isLoading = false
             }.onFailure { err ->
-                if (client !== clientProvider()) return@onFailure
+                if (client !== clientProvider() || reqSeq != refreshSeq) return@onFailure
                 // Fail closed: mask goal titles when refresh fails so private goals cannot leak
                 goalSafeSummaries = goals.associate { goal ->
                     goal.goalId to SafeGoalSummary(
@@ -319,7 +344,9 @@ class StudyPlanState internal constructor(
                         targetDate = goal.targetDate,
                     )
                 }
-                errorMessage = err.message
+                errorMessage = err.message?.takeIf { it.isNotBlank() }
+                    ?: err::class.simpleName
+                    ?: "Plan refresh failed"
                 isLoading = false
             }
         }
@@ -347,9 +374,11 @@ class StudyPlanState internal constructor(
                     )
                 }
             }.onSuccess { week ->
+                if (client !== clientProvider()) return@onSuccess
                 weekPreview = week
                 errorMessage = null
             }.onFailure { err ->
+                if (client !== clientProvider()) return@onFailure
                 errorMessage = err.message
                 onNotify(err.message ?: "Failed to load 7-day preview")
             }
@@ -375,11 +404,13 @@ class StudyPlanState internal constructor(
                     saved
                 }
             }.onSuccess { saved ->
+                if (client !== clientProvider()) return@onSuccess
                 onNotify(successToast)
                 onVaultMutated()
                 refresh()
                 onSaved(saved)
             }.onFailure { err ->
+                if (client !== clientProvider()) return@onFailure
                 errorMessage = err.message
                 onNotify(err.message ?: "Failed to save study goal")
             }
@@ -401,11 +432,13 @@ class StudyPlanState internal constructor(
                     resolved
                 }
             }.onSuccess {
+                if (client !== clientProvider()) return@onSuccess
                 conflictGoal = null
                 onNotify(successToast)
                 onVaultMutated()
                 refresh()
             }.onFailure { err ->
+                if (client !== clientProvider()) return@onFailure
                 errorMessage = err.message
                 onNotify(err.message ?: "Conflict resolution failed")
             }
@@ -490,11 +523,13 @@ class StudyPlanState internal constructor(
                     )
                 }
             }.onSuccess { instance ->
+                if (client !== clientProvider()) return@onSuccess
                 activeTaskInstance = instance
                 activeTaskStartedAtUtc = currentUtcMillis()
                 refresh()
                 onStarted(instance)
             }.onFailure { err ->
+                if (client !== clientProvider()) return@onFailure
                 errorMessage = err.message
                 onNotify(err.message ?: "Unable to start task")
             }
@@ -553,6 +588,7 @@ class StudyPlanState internal constructor(
                     client.flushDeltas()
                 }
             }.onSuccess {
+                if (client !== clientProvider()) return@onSuccess
                 if (activeTaskInstance?.taskKey == task.taskKey) {
                     activeTaskInstance = null
                     activeTaskStartedAtUtc = null
@@ -560,6 +596,7 @@ class StudyPlanState internal constructor(
                 onVaultMutated()
                 refresh()
             }.onFailure { err ->
+                if (client !== clientProvider()) return@onFailure
                 errorMessage = err.message
                 onNotify(err.message ?: "Failed to update task")
             }
@@ -593,8 +630,11 @@ class StudyPlanState internal constructor(
                     client.flushDeltas()
                 }
             }.onSuccess {
-                activeTaskInstance = null
-                activeTaskStartedAtUtc = null
+                if (client !== clientProvider()) return@onSuccess
+                if (activeTaskInstance?.taskInstanceId == active.taskInstanceId) {
+                    activeTaskInstance = null
+                    activeTaskStartedAtUtc = null
+                }
                 onVaultMutated()
                 refresh()
             }

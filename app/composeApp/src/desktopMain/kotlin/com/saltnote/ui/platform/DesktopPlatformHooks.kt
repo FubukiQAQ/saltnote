@@ -314,15 +314,38 @@ internal class FileAppearanceStore(private val fileProvider: () -> File) : Appea
 
     override fun save(prefs: AppearancePrefs): Result<Unit> = runCatching {
         val target = fileProvider()
-        target.parentFile?.mkdirs()
+        val parentDir = target.absoluteFile.parentFile
+        parentDir?.mkdirs()
         val props = Properties().apply {
             setProperty(APPEARANCE_KEY_MODE, prefs.mode.key)
             setProperty(APPEARANCE_KEY_READING, prefs.reading.key)
         }
-        val tmp = File(target.parentFile, "${target.name}.tmp")
-        tmp.outputStream().use { props.store(it, "SaltNote device appearance preferences") }
-        if (target.exists()) target.delete()
-        check(tmp.renameTo(target)) { "Failed to persist appearance preferences to ${target.absolutePath}" }
+        val tmpPath = java.nio.file.Files.createTempFile(
+            (parentDir ?: File(".")).toPath(),
+            "${target.name}.",
+            ".tmp",
+        )
+        try {
+            java.nio.file.Files.newOutputStream(tmpPath).use {
+                props.store(it, "SaltNote device appearance preferences")
+            }
+            try {
+                java.nio.file.Files.move(
+                    tmpPath,
+                    target.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                )
+            } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                java.nio.file.Files.move(
+                    tmpPath,
+                    target.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
+            }
+        } finally {
+            runCatching { java.nio.file.Files.deleteIfExists(tmpPath) }
+        }
     }
 }
 
@@ -343,16 +366,22 @@ actual fun platformSystemDarkTheme(): Boolean? = runCatching {
                 "/v", "AppsUseLightTheme",
             ).redirectErrorStream(true).start()
             val out = proc.inputStream.bufferedReader().readText()
-            if (proc.waitFor() != 0) null
-            else if (out.contains("0x0")) true
-            else if (out.contains("0x1")) false
-            else null
+            if (!proc.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                proc.destroyForcibly()
+                return@runCatching null
+            }
+            if (proc.exitValue() != 0) return@runCatching null
+            val hex = Regex("""REG_DWORD\s+0x([0-9a-fA-F]+)""").find(out)?.groupValues?.getOrNull(1)
+            hex?.toIntOrNull(16)?.let { it == 0 }
         }
         os.contains("mac") -> {
             val proc = ProcessBuilder("defaults", "read", "-g", "AppleInterfaceStyle")
                 .redirectErrorStream(true).start()
             val out = proc.inputStream.bufferedReader().readText()
-            proc.waitFor()
+            if (!proc.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                proc.destroyForcibly()
+                return@runCatching null
+            }
             out.trim().equals("Dark", ignoreCase = true)
         }
         else -> null

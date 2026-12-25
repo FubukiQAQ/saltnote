@@ -225,7 +225,7 @@ fun FsrsReviewScreen(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (isCompact) 4.dp else 8.dp),
             ) {
                 SaltSegment(
                     options = listOf(
@@ -240,9 +240,14 @@ fun FsrsReviewScreen(
                         }
                     },
                     compact = isCompact,
+                    modifier = if (isCompact) Modifier.weight(1f, fill = false) else Modifier,
                 )
 
-                Spacer(Modifier.weight(1f))
+                if (!isCompact) {
+                    Spacer(Modifier.weight(1f))
+                } else {
+                    Spacer(Modifier.weight(0.01f, fill = true))
+                }
 
                 if (showInlineStudyButtons) {
                     SaltAction(
@@ -704,15 +709,20 @@ private fun MicroReviewWorkspace(
                     else -> extColors.border
                 }
 
+                val maxDragXPx = with(density) { 240.dp.toPx() }
+                val maxDragUpPx = with(density) { 200.dp.toPx() }
+                val maxDragDownPx = with(density) { 80.dp.toPx() }
+
                 Surface(
                     modifier = Modifier
                         .widthIn(max = 872.dp)
                         .fillMaxSize()
                         .offset { IntOffset(animX.roundToInt(), animY.roundToInt()) }
                         .graphicsLayer {
-                            rotationZ = (animX / 45f).coerceIn(-12f, 12f)
+                            val animXDp = with(density) { animX.toDp().value }
+                            rotationZ = (animXDp / 24f).coerceIn(-12f, 12f)
                         }
-                        .pointerInput(card.cardId, state.currentCardRevealed, state.geekSwipeEnabled, state.isSubmittingMicroRating) {
+                        .pointerInput(card.cardId, state.currentCardRevealed, state.geekSwipeEnabled, state.isSubmittingMicroRating, maxDragXPx) {
                             if (!state.geekSwipeEnabled || !state.currentCardRevealed || state.isSubmittingMicroRating) return@pointerInput
                             detectDragGestures(
                                 onDragEnd = {
@@ -734,8 +744,8 @@ private fun MicroReviewWorkspace(
                                 },
                                 onDrag = { change, dragAmount ->
                                     change.consume()
-                                    dragXPx = (dragXPx + dragAmount.x).coerceIn(-240f, 240f)
-                                    dragYPx = (dragYPx + dragAmount.y).coerceIn(-200f, 80f)
+                                    dragXPx = (dragXPx + dragAmount.x).coerceIn(-maxDragXPx, maxDragXPx)
+                                    dragYPx = (dragYPx + dragAmount.y).coerceIn(-maxDragUpPx, maxDragDownPx)
                                 },
                             )
                         }

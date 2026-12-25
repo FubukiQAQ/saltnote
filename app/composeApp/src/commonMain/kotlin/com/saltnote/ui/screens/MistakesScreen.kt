@@ -147,6 +147,20 @@ fun MistakesDialog(
                         onClick = { mState.updateFilters(includePrivate = !mState.includePrivate) },
                         label = { Text(e.includePrivateFilter) },
                     )
+                    mState.filterMaterialId?.let { matId ->
+                        val matTitle = state.allMaterials
+                            .firstOrNull { it.material.materialId == matId }
+                            ?.material?.let { it.title.ifBlank { it.fileName } }
+                            ?: matId
+                        SaltFilterChip(
+                            selected = true,
+                            onClick = { mState.updateFilters(materialId = null) },
+                            label = { Text(matTitle, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            trailingIcon = {
+                                Icon(Icons.Rounded.Close, contentDescription = strings.clearFocusAction, modifier = Modifier.size(16.dp))
+                            },
+                        )
+                    }
                 }
 
                 if (mState.mistakes.isEmpty()) {

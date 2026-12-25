@@ -36,6 +36,7 @@ class MistakeState internal constructor(
         private set
     var errorMessage by mutableStateOf<String?>(null)
         private set
+    private var refreshSeq: Long = 0L
 
     val openMistakeCount: Int
         get() = mistakes.count {
@@ -43,36 +44,46 @@ class MistakeState internal constructor(
         }
 
     internal fun rebindClient(provider: () -> SaltNoteClient) {
+        refreshSeq++
         clientProvider = provider
         mistakes = emptyList()
+        filterStage = null
+        filterReason = null
+        filterGoalId = null
+        filterMaterialId = null
+        dueOnly = false
+        includePrivate = false
         selectedMistakeIds = emptySet()
+        isLoading = false
         errorMessage = null
     }
 
     fun refresh() {
         val client = clientProvider()
+        val reqSeq = ++refreshSeq
+        val filter = MistakeFilterDto(
+            goalId = filterGoalId,
+            materialId = filterMaterialId,
+            reason = filterReason,
+            stage = filterStage,
+            dueOnOrBeforeDate = if (dueOnly) currentDayWindow().localDate else null,
+            includePrivate = includePrivate,
+        )
         isLoading = true
         scope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
-                    client.listMistakes(
-                        MistakeFilterDto(
-                            goalId = filterGoalId,
-                            materialId = filterMaterialId,
-                            reason = filterReason,
-                            stage = filterStage,
-                            dueOnOrBeforeDate = if (dueOnly) currentDayWindow().localDate else null,
-                            includePrivate = includePrivate,
-                        ),
-                    )
+                    client.listMistakes(filter)
                 }
             }.onSuccess { list ->
+                if (client !== clientProvider() || reqSeq != refreshSeq) return@onSuccess
                 mistakes = list
                 val validIds = list.map { it.mistakeId }.toSet()
                 selectedMistakeIds = selectedMistakeIds.intersect(validIds)
                 errorMessage = null
                 isLoading = false
             }.onFailure { err ->
+                if (client !== clientProvider() || reqSeq != refreshSeq) return@onFailure
                 errorMessage = err.message
                 isLoading = false
             }
@@ -125,9 +136,11 @@ class MistakeState internal constructor(
                     client.flushDeltas()
                 }
             }.onSuccess {
+                if (client !== clientProvider()) return@onSuccess
                 onVaultMutated()
                 refresh()
             }.onFailure { err ->
+                if (client !== clientProvider()) return@onFailure
                 errorMessage = err.message
                 onNotify(err.message ?: "Failed to update mistake")
             }

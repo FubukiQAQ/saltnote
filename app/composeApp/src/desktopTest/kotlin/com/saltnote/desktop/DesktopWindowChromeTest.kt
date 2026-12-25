@@ -91,4 +91,27 @@ class DesktopWindowChromeTest {
         // Dark border #FF393E48 -> BGR 0x00483E39
         assertEquals(0x00483E39, argbToWin32ColorRef(0xFF393E48.toInt()))
     }
+
+    @Test
+    fun clampRestoreRectRecoversDisconnectedMonitorWindow() {
+        val primary = WindowRect(0, 0, 1920, 1080)
+        val fallbackUsable = WindowRect(0, 0, 1920, 1040)
+
+        // Window still visible on primary screen is preserved unchanged
+        val onScreen = WindowRect(120, 80, 1280, 820)
+        assertEquals(onScreen, clampRestoreRectToScreens(onScreen, listOf(primary), fallbackUsable))
+
+        // Window saved on unplugged secondary monitor (x = 2200) is clamped back onto primary
+        val offScreen = WindowRect(2200, 100, 1280, 820)
+        val recovered = clampRestoreRectToScreens(offScreen, listOf(primary), fallbackUsable)
+        assertEquals(1280, recovered.width)
+        assertEquals(820, recovered.height)
+        assertTrue(recovered.x in 0..(1920 - 1280))
+        assertTrue(recovered.y in 0..(1040 - 820))
+
+        // Window whose titlebar drifted above the top of the screen is pulled back down
+        val aboveTop = WindowRect(200, -120, 1280, 820)
+        val pulledDown = clampRestoreRectToScreens(aboveTop, listOf(primary), fallbackUsable)
+        assertEquals(0, pulledDown.y)
+    }
 }

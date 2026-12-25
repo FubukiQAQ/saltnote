@@ -891,23 +891,25 @@ internal fun parseMarkdownBlocks(lines: List<String>): List<MdBlock> {
                 i++
                 continue
             }
-            val mathLines = mutableListOf<String>()
-            if (afterOpen.isNotEmpty()) mathLines.add(afterOpen)
-            i++
-            while (i < lines.size) {
-                val cur = lines[i].trim()
-                if (cur.endsWith("$$")) {
-                    val beforeClose = cur.removeSuffix("$$").trim()
-                    if (beforeClose.isNotEmpty()) mathLines.add(beforeClose)
-                    i++
-                    break
-                }
-                mathLines.add(lines[i])
+            if (!afterOpen.contains("$$")) {
+                val mathLines = mutableListOf<String>()
+                if (afterOpen.isNotEmpty()) mathLines.add(afterOpen)
                 i++
+                while (i < lines.size) {
+                    val cur = lines[i].trim()
+                    if (cur.endsWith("$$")) {
+                        val beforeClose = cur.removeSuffix("$$").trim()
+                        if (beforeClose.isNotEmpty()) mathLines.add(beforeClose)
+                        i++
+                        break
+                    }
+                    mathLines.add(lines[i])
+                    i++
+                }
+                val joined = mathLines.joinToString("\n").trim()
+                if (joined.isNotEmpty()) result.add(MdBlock.MathBlock(joined))
+                continue
             }
-            val joined = mathLines.joinToString("\n").trim()
-            if (joined.isNotEmpty()) result.add(MdBlock.MathBlock(joined))
-            continue
         }
 
         // 2. Display Math Block: `\[ ... \]` (single-line or multi-line)
@@ -919,23 +921,25 @@ internal fun parseMarkdownBlocks(lines: List<String>): List<MdBlock> {
                 i++
                 continue
             }
-            val mathLines = mutableListOf<String>()
-            if (afterOpen.isNotEmpty()) mathLines.add(afterOpen)
-            i++
-            while (i < lines.size) {
-                val cur = lines[i].trim()
-                if (cur.endsWith("\\]")) {
-                    val beforeClose = cur.removeSuffix("\\]").trim()
-                    if (beforeClose.isNotEmpty()) mathLines.add(beforeClose)
-                    i++
-                    break
-                }
-                mathLines.add(lines[i])
+            if (!afterOpen.contains("\\]")) {
+                val mathLines = mutableListOf<String>()
+                if (afterOpen.isNotEmpty()) mathLines.add(afterOpen)
                 i++
+                while (i < lines.size) {
+                    val cur = lines[i].trim()
+                    if (cur.endsWith("\\]")) {
+                        val beforeClose = cur.removeSuffix("\\]").trim()
+                        if (beforeClose.isNotEmpty()) mathLines.add(beforeClose)
+                        i++
+                        break
+                    }
+                    mathLines.add(lines[i])
+                    i++
+                }
+                val joined = mathLines.joinToString("\n").trim()
+                if (joined.isNotEmpty()) result.add(MdBlock.MathBlock(joined))
+                continue
             }
-            val joined = mathLines.joinToString("\n").trim()
-            if (joined.isNotEmpty()) result.add(MdBlock.MathBlock(joined))
-            continue
         }
 
         // 3. Fenced Code Block (including ```latex / ```math / ```tex rendered as MathBlock!)

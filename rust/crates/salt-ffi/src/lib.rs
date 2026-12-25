@@ -597,7 +597,6 @@ impl IntelService {
 /// Main SaltNote core facade exposed to Android & Desktop Compose Multiplatform apps.
 #[derive(uniffi::Object)]
 pub struct SaltEngine {
-    vault: Arc<VaultStore>,
     intel: Arc<IntelEngine>,
     router: Arc<SaltRouter>,
     secrets: Arc<dyn SecretResolver>,
@@ -613,6 +612,8 @@ pub struct SaltEngine {
     vault_session_id: String,
     exam_ai: exam::ExamAiRuntime,
     intel_listener: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    // Keep `vault` last so SQLite/reader/workflow handles drop before `writer.lock` releases.
+    vault: Arc<VaultStore>,
 }
 
 impl Drop for SaltEngine {
@@ -625,8 +626,16 @@ impl Drop for SaltEngine {
         self.intel.shutdown_background_listener();
         if let Some(handle) = self.intel_listener.lock().take() {
             handle.abort();
-            if tokio::runtime::Handle::try_current().is_err() {
-                let _ = GLOBAL_RUNTIME.block_on(handle);
+            match tokio::runtime::Handle::try_current() {
+                Err(_) => {
+                    let _ = GLOBAL_RUNTIME.block_on(handle);
+                }
+                Ok(rt) if rt.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+                    tokio::task::block_in_place(|| {
+                        let _ = GLOBAL_RUNTIME.block_on(handle);
+                    });
+                }
+                Ok(_) => {}
             }
         }
     }

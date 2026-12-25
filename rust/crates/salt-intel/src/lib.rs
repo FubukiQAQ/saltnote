@@ -204,6 +204,32 @@ impl IntelEngine {
         self.record_refresh_result(result)
     }
 
+    fn listener_rebuild_from_vault(&self, vault: &VaultStore) -> SaltResult<()> {
+        let _refresh = self.refresh_lock.lock();
+        if self.stop_listener.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let result = self.rebuild_indexes(vault);
+        self.index_needs_rebuild
+            .store(result.is_err(), Ordering::Release);
+        result
+    }
+
+    fn listener_refresh_vault_page(
+        &self,
+        vault: &VaultStore,
+        page_id: &str,
+        update_search: bool,
+        update_cards: bool,
+    ) -> SaltResult<()> {
+        let _refresh = self.refresh_lock.lock();
+        if self.stop_listener.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        self.refresh_vault_page_locked(vault, page_id, update_search, update_cards)
+            .map(drop)
+    }
+
     /// Subscribes to `salt-crdt` `DocChangeEvent` broadcast in a background Tokio task.
     pub fn spawn_background_listener(
         self: &Arc<Self>,
@@ -228,17 +254,17 @@ impl IntelEngine {
                         DocChangeEvent::PageUpdated { page_id, .. }
                         | DocChangeEvent::PageDeleted { page_id },
                     ) => {
-                        let _ = engine.refresh_page_index(&vault, &page_id);
+                        let _ = engine.listener_refresh_vault_page(&vault, &page_id, true, false);
                     }
                     Ok(DocChangeEvent::CardsUpdated { page_id, .. }) => {
-                        let _ = engine.refresh_card_outputs(&vault, &page_id);
+                        let _ = engine.listener_refresh_vault_page(&vault, &page_id, false, true);
                     }
                     Ok(DocChangeEvent::MaterialStudyUpdated { page_id, .. }) => {
-                        let _ = engine.refresh_material_study(&vault, &page_id);
+                        let _ = engine.listener_refresh_vault_page(&vault, &page_id, false, false);
                     }
                     Ok(DocChangeEvent::InboxUpdated | DocChangeEvent::StudyPlanUpdated) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        let _ = engine.rebuild_from_vault(&vault);
+                        let _ = engine.listener_rebuild_from_vault(&vault);
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
@@ -293,6 +319,16 @@ impl IntelEngine {
         update_cards: bool,
     ) -> SaltResult<Vec<FsrsCardState>> {
         let _refresh = self.refresh_lock.lock();
+        self.refresh_vault_page_locked(vault, page_id, update_search, update_cards)
+    }
+
+    fn refresh_vault_page_locked(
+        &self,
+        vault: &VaultStore,
+        page_id: &str,
+        update_search: bool,
+        update_cards: bool,
+    ) -> SaltResult<Vec<FsrsCardState>> {
         let result = (|| {
             let projection = vault.get_page_study_projection(page_id)?;
             let mut conn = self.conn.lock();

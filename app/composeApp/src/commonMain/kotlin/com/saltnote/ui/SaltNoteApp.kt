@@ -25,9 +25,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuOpen
 import androidx.compose.material.icons.rounded.Add
@@ -255,6 +257,7 @@ fun SaltNoteApp(
 
                 val sidebarMode = resolveDesktopSidebarMode(windowWidthDp, state.userSidebarExpandedOverride)
 
+                var shellCompactBottomInset by remember { mutableStateOf(0.dp) }
                 val rootAppContent: @Composable () -> Unit = {
                     Box(
                         modifier = Modifier
@@ -310,7 +313,7 @@ fun SaltNoteApp(
                                 }
                                 primaryMod && keyEvent.key == Key.Backslash -> {
                                     state.navigateToTab(NavTab.Notes, isCompact = isCompact)
-                                    state.showVaultSidebar = !state.showVaultSidebar
+                                    state.toggleVaultSidebarInNotes(isMedium = windowTier == WindowTier.Medium)
                                     true
                                 }
                                 primaryMod && keyEvent.key == Key.B -> {
@@ -319,7 +322,7 @@ fun SaltNoteApp(
                                 }
                                 primaryMod && keyEvent.isShiftPressed && keyEvent.key == Key.I -> {
                                     state.navigateToTab(NavTab.Notes, isCompact = isCompact)
-                                    state.showSaltTray = !state.showSaltTray
+                                    state.toggleSaltTrayInNotes(isMedium = windowTier == WindowTier.Medium)
                                     true
                                 }
                                 primaryMod && keyEvent.key == Key.E -> {
@@ -368,24 +371,29 @@ fun SaltNoteApp(
                         isCompact = isCompact,
                         isWideScreen = isWideScreen,
                         resolvedDark = resolvedDark,
-                        snackbarHostState = snackbarHostState,
+                        onCompactBottomBarInsetChanged = { shellCompactBottomInset = it },
                     )
 
-                if (state.showCommandPalette) {
+                val allowGlobalModals = !state.isClosedBookExamActive
+
+                if (allowGlobalModals && state.showCommandPalette) {
                     SaltCommandPaletteDialog(
                         state = state,
+                        windowWidthDp = windowWidthDp,
+                        windowTier = windowTier,
+                        isCompact = isCompact,
                         onNewNote = { state.showGlobalNewPageDialog = true },
                         onDismiss = { state.showCommandPalette = false },
                     )
                 }
 
-                if (state.showShortcutCheatsheet) {
+                if (allowGlobalModals && state.showShortcutCheatsheet) {
                     SaltShortcutCheatsheetDialog(
                         onDismiss = { state.showShortcutCheatsheet = false },
                     )
                 }
 
-                if (state.showMobileCaptureSheet) {
+                if (allowGlobalModals && state.showMobileCaptureSheet) {
                     QuickCaptureActionSheet(
                         onPhoto = {
                             state.showMobileCaptureSheet = false
@@ -407,8 +415,9 @@ fun SaltNoteApp(
                     )
                 }
 
-                if (state.showGlobalNewPageDialog) {
+                if (allowGlobalModals && state.showGlobalNewPageDialog) {
                     NewPageDialog(
+                        isCompact = isCompact,
                         onDismiss = { state.showGlobalNewPageDialog = false },
                         onCreate = { title, mode, isPrivate, tags ->
                             state.showGlobalNewPageDialog = false
@@ -419,7 +428,7 @@ fun SaltNoteApp(
 
                 MaterialStudyHost(state, compact = isCompact)
 
-                if (state.showCompactSyncModal) {
+                if (allowGlobalModals && state.showCompactSyncModal) {
                     CompactModalSheetDialog(
                         title = strings.syncTitle,
                         onDismiss = state::dismissCompactSyncModal,
@@ -428,18 +437,20 @@ fun SaltNoteApp(
                     }
                 }
 
-                state.pendingVaultSwitchPath?.let { path ->
-                    val isSaving = state.settingsState.isSavingAi || state.settingsState.isSavingIntelligence
-                    VaultSwitchUnsavedDialog(
-                        targetPath = path,
-                        isSaving = isSaving,
-                        onSaveAndSwitch = state::confirmVaultSwitchSaveAndProceed,
-                        onDiscardAndSwitch = state::confirmVaultSwitchDiscardAndProceed,
-                        onCancel = state::cancelPendingVaultSwitch,
-                    )
+                if (allowGlobalModals) {
+                    state.pendingVaultSwitchPath?.let { path ->
+                        val isSaving = state.settingsState.isSavingAi || state.settingsState.isSavingIntelligence
+                        VaultSwitchUnsavedDialog(
+                            targetPath = path,
+                            isSaving = isSaving,
+                            onSaveAndSwitch = state::confirmVaultSwitchSaveAndProceed,
+                            onDiscardAndSwitch = state::confirmVaultSwitchDiscardAndProceed,
+                            onCancel = state::cancelPendingVaultSwitch,
+                        )
+                    }
                 }
 
-                if (state.showCameraCaptureModal) {
+                if (allowGlobalModals && state.showCameraCaptureModal) {
                     PlatformInboxCameraCaptureDialog(
                         onCaptured = { primaryWebp, thumbWebp, isPrivate, noteText ->
                             state.showCameraCaptureModal = false
@@ -449,7 +460,7 @@ fun SaltNoteApp(
                     )
                 }
 
-                if (state.showVoiceCaptureModal) {
+                if (allowGlobalModals && state.showVoiceCaptureModal) {
                     QuickVoiceCaptureDialog(
                         onCaptured = { clip, isPrivate, noteText ->
                             state.showVoiceCaptureModal = false
@@ -459,7 +470,7 @@ fun SaltNoteApp(
                     )
                 }
 
-                if (state.showQuickTextCaptureModal) {
+                if (allowGlobalModals && state.showQuickTextCaptureModal) {
                     QuickTextCaptureDialog(
                         onCaptured = { text, isPrivate ->
                             state.showQuickTextCaptureModal = false
@@ -469,19 +480,21 @@ fun SaltNoteApp(
                     )
                 }
 
-                state.weaknessBriefing?.let { briefing ->
-                    WeaknessBriefingDialog(
-                        briefing = briefing,
-                        onOpenCitation = { pageId ->
-                            state.cancelAndCloseWeaknessBriefing()
-                            state.openPage(pageId)
-                        },
-                        onSaveAsSubDoc = state::saveWeaknessBriefingAsSubDocument,
-                        onCloseAndCancel = state::cancelAndCloseWeaknessBriefing,
-                    )
+                if (allowGlobalModals) {
+                    state.weaknessBriefing?.let { briefing ->
+                        WeaknessBriefingDialog(
+                            briefing = briefing,
+                            onOpenCitation = { pageId ->
+                                state.cancelAndCloseWeaknessBriefing()
+                                state.openPage(pageId)
+                            },
+                            onSaveAsSubDoc = state::saveWeaknessBriefingAsSubDocument,
+                            onCloseAndCancel = state::cancelAndCloseWeaknessBriefing,
+                        )
+                    }
                 }
 
-                if (state.showOnboarding) {
+                if (allowGlobalModals && state.showOnboarding) {
                     ZeroConfigOnboardingDialog(
                         vaultPath = state.client.vaultPath,
                         onStart = { state.showOnboarding = false },
@@ -500,7 +513,7 @@ fun SaltNoteApp(
                     )
                 }
 
-                if (state.showGoalEditorDialog) {
+                if (allowGlobalModals && state.showGoalEditorDialog) {
                     val prefill = state.prefillGoalDraft
                     StudyGoalEditorDialog(
                         state = state,
@@ -514,21 +527,23 @@ fun SaltNoteApp(
                         },
                     )
                 }
-                state.pendingAddScopeRequest?.let { req ->
-                    AddScopeToGoalDialog(
-                        state = state,
-                        request = req,
-                        onDismiss = { state.pendingAddScopeRequest = null },
-                    )
+                if (allowGlobalModals) {
+                    state.pendingAddScopeRequest?.let { req ->
+                        AddScopeToGoalDialog(
+                            state = state,
+                            request = req,
+                            onDismiss = { state.pendingAddScopeRequest = null },
+                        )
+                    }
+                    state.studyPlanState.conflictGoal?.let { conflicted ->
+                        GoalConflictResolutionDialog(
+                            state = state,
+                            goal = conflicted,
+                            onDismiss = { state.studyPlanState.conflictGoal = null },
+                        )
+                    }
                 }
-                state.studyPlanState.conflictGoal?.let { conflicted ->
-                    GoalConflictResolutionDialog(
-                        state = state,
-                        goal = conflicted,
-                        onDismiss = { state.studyPlanState.conflictGoal = null },
-                    )
-                }
-                if (state.showPlanDetailSheet) {
+                if (allowGlobalModals && state.showPlanDetailSheet) {
                     CompactModalSheetDialog(
                         title = strings.v10RcStrings.plan.todayPlanTitle,
                         onDismiss = { state.showPlanDetailSheet = false },
@@ -536,49 +551,50 @@ fun SaltNoteApp(
                         androidx.compose.foundation.layout.Column(
                             modifier = Modifier
                                 .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
                         ) {
                             TodayStudyPlanCard(state = state)
                         }
                     }
                 }
-                if (state.showWeekPlanDialog) {
+                if (allowGlobalModals && state.showWeekPlanDialog) {
                     WeekPlanPreviewDialog(
                         state = state,
                         onDismiss = { state.showWeekPlanDialog = false },
                     )
                 }
-                if (state.showMistakesDialog) {
+                if (allowGlobalModals && state.showMistakesDialog) {
                     MistakesDialog(
                         state = state,
                         onDismiss = { state.showMistakesDialog = false },
                     )
                 }
-                if (state.showTrashDialog) {
+                if (allowGlobalModals && state.showTrashDialog) {
                     TrashDialog(
                         state = state,
                         onDismiss = { state.showTrashDialog = false },
                     )
                 }
-                if (state.showVersionHistoryDialog) {
+                if (allowGlobalModals && state.showVersionHistoryDialog) {
                     VersionHistoryDialog(
                         state = state,
                         onDismiss = { state.showVersionHistoryDialog = false },
                     )
                 }
-                if (state.showFullBackupDialog) {
+                if (allowGlobalModals && state.showFullBackupDialog) {
                     FullBackupDialog(
                         state = state,
                         onDismiss = { state.showFullBackupDialog = false },
                     )
                 }
-                if (state.showRecoveryWizardDialog) {
+                if (allowGlobalModals && state.showRecoveryWizardDialog) {
                     StandaloneRecoveryDialog(
                         state = state,
                         onDismiss = { state.showRecoveryWizardDialog = false },
                     )
                 }
-                if (state.showVaultCheckDialog || state.showDiagnosticsDialog) {
+                if (allowGlobalModals && (state.showVaultCheckDialog || state.showDiagnosticsDialog)) {
                     VaultCheckAndDiagnosticsDialog(
                         state = state,
                         onDismiss = {
@@ -588,14 +604,30 @@ fun SaltNoteApp(
                     )
                 }
 
-                state.lightboxImageRequest?.let { req ->
-                    InboxImageLightboxDialog(
-                        vaultPath = state.client.vaultPath,
-                        relPath = req.first,
-                        caption = req.second,
-                        onDismiss = { state.lightboxImageRequest = null },
-                    )
+                if (allowGlobalModals) {
+                    state.lightboxImageRequest?.let { req ->
+                        InboxImageLightboxDialog(
+                            vaultPath = state.client.vaultPath,
+                            relPath = req.first,
+                            caption = req.second,
+                            onDismiss = { state.lightboxImageRequest = null },
+                        )
+                    }
                 }
+
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(
+                            bottom = if (state.materialStudyState.workspace == null) {
+                                shellCompactBottomInset
+                            } else {
+                                0.dp
+                            },
+                        ),
+                )
             }
         }
                 if (windowDecorator != null) {
@@ -618,7 +650,7 @@ private fun SaltNavigationShell(
     isCompact: Boolean,
     isWideScreen: Boolean,
     resolvedDark: Boolean,
-    snackbarHostState: SnackbarHostState,
+    onCompactBottomBarInsetChanged: (androidx.compose.ui.unit.Dp) -> Unit,
 ) {
     val strings = LocalSaltStrings.current
     val v4 = strings.v4Strings
@@ -636,18 +668,15 @@ private fun SaltNavigationShell(
             measuredCompactBottomBarHeight = 0.dp
         }
     }
+    LaunchedEffect(compactBottomBarInset) {
+        onCompactBottomBarInsetChanged(compactBottomBarInset)
+    }
 
     Scaffold(
         modifier = Modifier.semantics {
             if (state.materialStudyState.workspace != null) hideFromAccessibility()
         },
         containerColor = colors.paper,
-        snackbarHost = {
-            SnackbarHost(
-                snackbarHostState,
-                modifier = Modifier.padding(bottom = compactBottomBarInset),
-            )
-        },
         topBar = {
             if (showCompactTopAndBottomChrome) {
                 CompactShellTopBar(
@@ -670,6 +699,7 @@ private fun SaltNavigationShell(
 
         val contentPadding = when {
             isCompact && state.selectedTab == NavTab.Settings -> Modifier.safeDrawingPadding()
+            isCompact && state.isImmersiveEditorMode -> Modifier.padding(innerPadding)
             isCompact -> Modifier.padding(top = innerPadding.calculateTopPadding())
             else -> Modifier.padding(innerPadding)
         }

@@ -3,6 +3,7 @@ package com.saltnote.ui.state
 import androidx.compose.runtime.Immutable
 import com.saltnote.bridge.DayPlanPreviewDto
 import com.saltnote.bridge.ExamAttemptDto
+import com.saltnote.bridge.ExamModeDto
 import com.saltnote.bridge.FsrsCardStateDto
 import com.saltnote.bridge.InboxItemViewDto
 import com.saltnote.bridge.PageSummaryDto
@@ -149,10 +150,16 @@ fun deriveHomeUiState(
     val nextAction: HomeNextAction = run {
         val unfinished = unfinishedExamAttempts.firstOrNull()
         if (unfinished != null) {
+            val modeLabel = when (unfinished.mode) {
+                ExamModeDto.QuickQuiz -> e.modeQuickQuiz
+                ExamModeDto.TimedMock -> e.modeTimedMock
+                ExamModeDto.MistakeRetry -> e.modeMistakeRetry
+                ExamModeDto.Custom -> e.modeCustomPaper
+            }
             return@run HomeNextAction.ResumeExam(
                 attempt = unfinished,
                 title = p.resumeActiveExamAction,
-                meta = "${e.examWorkspaceTitle} · ${unfinished.mode.name}",
+                meta = "${e.examWorkspaceTitle} · $modeLabel",
             )
         }
         val firstTask = pendingTasks.firstOrNull()

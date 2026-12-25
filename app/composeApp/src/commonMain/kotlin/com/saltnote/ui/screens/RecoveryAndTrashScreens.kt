@@ -370,7 +370,9 @@ fun VersionHistoryDialog(
                         mState.restoreVersion(
                             versionId = versionId,
                             mode = VersionRestoreModeDto.RestoreInPlace,
-                            expectedCurrentHash = mState.selectedDiff?.currentContentHash,
+                            expectedCurrentHash = mState.selectedDiff
+                                ?.takeIf { it.versionId == versionId }
+                                ?.currentContentHash,
                         ) {
                             onDismiss()
                         }

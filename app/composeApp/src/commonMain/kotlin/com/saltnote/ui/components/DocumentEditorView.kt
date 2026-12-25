@@ -102,6 +102,7 @@ import com.saltnote.bridge.RenderStrokeDto
 import com.saltnote.bridge.SaltNoteClient
 import com.saltnote.bridge.StrokeSample
 import com.saltnote.ui.i18n.LocalSaltStrings
+import com.saltnote.ui.platform.PlatformBackHandler
 import com.saltnote.ui.platform.PlatformInkSurface
 import com.saltnote.ui.state.DocumentLayoutMode
 import com.saltnote.ui.state.WindowTier
@@ -234,6 +235,9 @@ fun DocumentEditorView(
     var renamingDoc by remember { mutableStateOf<PageDocumentSnapshotDto?>(null) }
     var deletingDoc by remember { mutableStateOf<PageDocumentSnapshotDto?>(null) }
     var isEditorFocused by remember { mutableStateOf(false) }
+    var narrowSplitEditMode by remember(pageId, activeDocId) {
+        mutableStateOf(autoFocusNewDoc || layoutMode == DocumentLayoutMode.EditOnly)
+    }
     val escapeFocusRequester = remember { FocusRequester() }
     val editorFocusRequester = remember(pageId, activeDocId) { FocusRequester() }
     var textFieldValue by remember(pageId, activeDocId) {
@@ -245,6 +249,10 @@ fun DocumentEditorView(
         mutableStateOf(TextFieldValue(markdown, clamped))
     }
 
+    PlatformBackHandler(enabled = isLargeScreenMode) {
+        onToggleLargeScreenMode()
+    }
+
     LaunchedEffect(markdown) {
         if (markdown != textFieldValue.text) {
             val rawSel = documentSelection ?: textFieldValue.selection
@@ -254,6 +262,17 @@ fun DocumentEditorView(
             )
             textFieldValue = TextFieldValue(markdown, clampedSel)
             onSelectionChanged(textFieldValue.selection)
+        }
+    }
+
+    LaunchedEffect(documentSelection) {
+        val rawSel = documentSelection ?: return@LaunchedEffect
+        val clampedSel = TextRange(
+            rawSel.start.coerceIn(0, textFieldValue.text.length),
+            rawSel.end.coerceIn(0, textFieldValue.text.length),
+        )
+        if (clampedSel != textFieldValue.selection) {
+            textFieldValue = textFieldValue.copy(selection = clampedSel, composition = null)
         }
     }
 
@@ -269,10 +288,16 @@ fun DocumentEditorView(
         updateEditorValue(processAutoPairEdit(textFieldValue, value, autoPairDelimiters))
     }
 
-    // One-shot new study note intent: enter EditOnly, place cursor after "# Title\n\n", and focus once.
+    fun handleSelectLayout(next: DocumentLayoutMode) {
+        narrowSplitEditMode = next != DocumentLayoutMode.PreviewOnly
+        onLayoutModeChange(next)
+    }
+
+    // One-shot new study note intent: ensure editor is visible without clobbering user's Split preference.
     LaunchedEffect(pageId, autoFocusNewDoc) {
         if (autoFocusNewDoc) {
-            if (layoutMode != DocumentLayoutMode.EditOnly) {
+            narrowSplitEditMode = true
+            if (layoutMode == DocumentLayoutMode.PreviewOnly) {
                 onLayoutModeChange(DocumentLayoutMode.EditOnly)
             }
             val cursorPos = markdown.length
@@ -284,17 +309,6 @@ fun DocumentEditorView(
     }
 
     val compactBottomInset = LocalSaltCompactBottomBarInset.current
-    val effectiveLayout = if (isCompact && layoutMode == DocumentLayoutMode.Split) {
-        if (isEditorFocused || autoFocusNewDoc) DocumentLayoutMode.EditOnly else DocumentLayoutMode.PreviewOnly
-    } else {
-        layoutMode
-    }
-
-    LaunchedEffect(isLargeScreenMode, effectiveLayout) {
-        if (isLargeScreenMode && effectiveLayout == DocumentLayoutMode.PreviewOnly) {
-            runCatching { escapeFocusRequester.requestFocus() }
-        }
-    }
 
     fun docDisplayTitle(doc: PageDocumentSnapshotDto): String =
         doc.title.ifBlank {
@@ -305,38 +319,7 @@ fun DocumentEditorView(
     val outlineHeadings = remember(markdown) { parseDocumentOutlineHeadings(markdown) }
     val haloPayload = resolveDocumentTextHaloPayload(textFieldValue)
 
-    fun jumpToLineIndex(lineIndex: Int) {
-        val text = textFieldValue.text
-        var offset = 0
-        var line = 0
-        while (line < lineIndex && offset < text.length) {
-            val nl = text.indexOf('\n', offset)
-            if (nl < 0) {
-                offset = text.length
-                break
-            }
-            offset = nl + 1
-            line++
-        }
-        val clampedOffset = offset.coerceIn(0, text.length)
-        updateEditorValue(textFieldValue.copy(selection = TextRange(clampedOffset), composition = null))
-        if (effectiveLayout == DocumentLayoutMode.PreviewOnly) {
-            onLayoutModeChange(if (isCompact) DocumentLayoutMode.EditOnly else DocumentLayoutMode.Split)
-        }
-        runCatching { editorFocusRequester.requestFocus() }
-    }
-
-    fun jumpToOutlineHeading(heading: DocumentOutlineHeading) {
-        jumpToLineIndex(heading.lineIndex)
-    }
-
-    LaunchedEffect(externalJumpLine) {
-        val line = externalJumpLine ?: return@LaunchedEffect
-        jumpToLineIndex(line)
-        onExternalJumpConsumed()
-    }
-
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
@@ -354,6 +337,55 @@ fun DocumentEditorView(
                 }
             },
     ) {
+        val contentWidthDp = (maxWidth.value - if (isLargeScreenMode) 40f else if (isCompact) 16f else 32f)
+            .coerceAtLeast(0f)
+        val resolvedLayout = resolveDocumentSplitLayout(
+            contentWidthDp = contentWidthDp,
+            tier = windowTier,
+            requested = layoutMode,
+            savedRatio = splitRatio,
+            isNewOrEditing = narrowSplitEditMode || isEditorFocused || autoFocusNewDoc,
+        )
+        val effectiveLayout = resolvedLayout.mode
+
+        LaunchedEffect(isLargeScreenMode, effectiveLayout) {
+            if (isLargeScreenMode && effectiveLayout == DocumentLayoutMode.PreviewOnly) {
+                runCatching { escapeFocusRequester.requestFocus() }
+            }
+        }
+
+        fun jumpToLineIndex(lineIndex: Int) {
+            val text = textFieldValue.text
+            var offset = 0
+            var line = 0
+            while (line < lineIndex && offset < text.length) {
+                val nl = text.indexOf('\n', offset)
+                if (nl < 0) {
+                    offset = text.length
+                    break
+                }
+                offset = nl + 1
+                line++
+            }
+            val clampedOffset = offset.coerceIn(0, text.length)
+            updateEditorValue(textFieldValue.copy(selection = TextRange(clampedOffset), composition = null))
+            narrowSplitEditMode = true
+            if (effectiveLayout == DocumentLayoutMode.PreviewOnly && layoutMode == DocumentLayoutMode.PreviewOnly) {
+                onLayoutModeChange(if (isCompact) DocumentLayoutMode.EditOnly else DocumentLayoutMode.Split)
+            }
+            runCatching { editorFocusRequester.requestFocus() }
+        }
+
+        fun jumpToOutlineHeading(heading: DocumentOutlineHeading) {
+            jumpToLineIndex(heading.lineIndex)
+        }
+
+        LaunchedEffect(externalJumpLine) {
+            val line = externalJumpLine ?: return@LaunchedEffect
+            jumpToLineIndex(line)
+            onExternalJumpConsumed()
+        }
+
         if (isLargeScreenMode) {
             Box(
                 modifier = Modifier
@@ -366,16 +398,17 @@ fun DocumentEditorView(
                     pageTitle = pageTitle,
                     textFieldValue = textFieldValue,
                     editorFocusRequester = editorFocusRequester,
-                    onEditorFocusChanged = { isEditorFocused = it },
+                    onEditorFocusChanged = { focused ->
+                        isEditorFocused = focused
+                        if (focused) narrowSplitEditMode = true
+                    },
                     syncVersion = syncVersion,
                     stylusOnlyMode = stylusOnlyMode,
                     isCompact = isCompact,
-                    windowTier = windowTier,
-                    requestedLayout = layoutMode,
-                    isNewOrEditing = isEditorFocused || autoFocusNewDoc,
+                    effectiveLayout = effectiveLayout,
+                    effectiveRatio = resolvedLayout.splitRatio,
                     useMonoSource = useMonoSource,
                     readingFace = readingFace,
-                    splitRatio = splitRatio,
                     onSplitRatioChange = onSplitRatioChange,
                     onEditorValueChange = ::onEditorValueChange,
                     onInlineStrokePersisted = onInlineStrokePersisted,
@@ -383,12 +416,13 @@ fun DocumentEditorView(
                 )
             }
 
-            // Floating Top-Right Studio HUD Pill
+            // Floating Top-Right Studio HUD Pill (Exit button pinned outside scrollable tools)
             val energy = SaltTheme.colors.energyCobalt
             SaltFloatingPill(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(12.dp),
+                    .padding(12.dp)
+                    .widthIn(max = (maxWidth - 24.dp).coerceAtLeast(160.dp)),
                 shape = SaltContours.Pill,
                 shadowElevation = 6.dp,
             ) {
@@ -397,97 +431,105 @@ fun DocumentEditorView(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    var docMenuExpanded by remember { mutableStateOf(false) }
-                    Box {
-                        SaltCompactSurface(
-                            onClick = { docMenuExpanded = true },
-                            shape = SaltContours.Pill,
-                            color = energy.soft,
-                            contentColor = energy.onSoft,
-                            border = BorderStroke(1.dp, energy.border),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    Row(
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        var docMenuExpanded by remember { mutableStateOf(false) }
+                        Box {
+                            SaltCompactSurface(
+                                onClick = { docMenuExpanded = true },
+                                shape = SaltContours.Pill,
+                                color = energy.soft,
+                                contentColor = energy.onSoft,
+                                border = BorderStroke(1.dp, energy.border),
                             ) {
-                                Text(
-                                    text = docDisplayTitle(activeDoc),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 140.dp),
-                                )
-                                Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = docDisplayTitle(activeDoc),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 140.dp),
+                                    )
+                                    Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(16.dp))
+                                }
                             }
-                        }
-                        DropdownMenu(
-                            expanded = docMenuExpanded,
-                            onDismissRequest = { docMenuExpanded = false },
-                        ) {
-                            visibleDocs.forEach { doc ->
-                                val isCurrent = doc.docId == activeDocId
+                            DropdownMenu(
+                                expanded = docMenuExpanded,
+                                onDismissRequest = { docMenuExpanded = false },
+                            ) {
+                                visibleDocs.forEach { doc ->
+                                    val isCurrent = doc.docId == activeDocId
+                                    DropdownMenuItem(
+                                        text = { Text(docDisplayTitle(doc)) },
+                                        leadingIcon = if (isCurrent) {
+                                            { Icon(Icons.Rounded.Check, null, modifier = Modifier.size(16.dp)) }
+                                        } else {
+                                            null
+                                        },
+                                        onClick = {
+                                            docMenuExpanded = false
+                                            onSwitchDoc(doc.docId)
+                                        },
+                                    )
+                                }
+                                SaltHairlineDivider()
                                 DropdownMenuItem(
-                                    text = { Text(docDisplayTitle(doc)) },
-                                    leadingIcon = if (isCurrent) {
-                                        { Icon(Icons.Rounded.Check, null, modifier = Modifier.size(16.dp)) }
-                                    } else {
-                                        null
-                                    },
+                                    text = { Text(strings.newDocument) },
+                                    leadingIcon = { Icon(Icons.Rounded.Add, null, modifier = Modifier.size(16.dp)) },
                                     onClick = {
                                         docMenuExpanded = false
-                                        onSwitchDoc(doc.docId)
+                                        onCreateDoc()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(strings.renameDocument) },
+                                    leadingIcon = { Icon(Icons.Rounded.Edit, null, modifier = Modifier.size(16.dp)) },
+                                    onClick = {
+                                        docMenuExpanded = false
+                                        renamingDoc = activeDoc
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(strings.deleteDocument) },
+                                    leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, modifier = Modifier.size(16.dp)) },
+                                    enabled = visibleDocs.size > 1,
+                                    onClick = {
+                                        docMenuExpanded = false
+                                        deletingDoc = activeDoc
                                     },
                                 )
                             }
-                            SaltHairlineDivider()
-                            DropdownMenuItem(
-                                text = { Text(strings.newDocument) },
-                                leadingIcon = { Icon(Icons.Rounded.Add, null, modifier = Modifier.size(16.dp)) },
-                                onClick = {
-                                    docMenuExpanded = false
-                                    onCreateDoc()
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(strings.renameDocument) },
-                                leadingIcon = { Icon(Icons.Rounded.Edit, null, modifier = Modifier.size(16.dp)) },
-                                onClick = {
-                                    docMenuExpanded = false
-                                    renamingDoc = activeDoc
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(strings.deleteDocument) },
-                                leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, modifier = Modifier.size(16.dp)) },
-                                enabled = visibleDocs.size > 1,
-                                onClick = {
-                                    docMenuExpanded = false
-                                    deletingDoc = activeDoc
-                                },
-                            )
                         }
+
+                        DocumentOutlineButton(headings = outlineHeadings, onSelectHeading = ::jumpToOutlineHeading)
+
+                        DocumentSaltHaloButton(
+                            payload = haloPayload,
+                            onTrigger = onTriggerTextHalo,
+                        )
+
+                        DocumentLayoutModePill(
+                            effectiveLayout = effectiveLayout,
+                            isCompact = isCompact,
+                            onSelectLayout = ::handleSelectLayout,
+                        )
+
+                        DocumentHiddenToolsMenuButton(
+                            stylusOnlyMode = stylusOnlyMode,
+                            onToggleStylusOnly = onToggleStylusOnly,
+                            onInsertInlineCanvas = onInsertInlineCanvas,
+                        )
                     }
-
-                    DocumentOutlineButton(headings = outlineHeadings, onSelectHeading = ::jumpToOutlineHeading)
-
-                    DocumentSaltHaloButton(
-                        payload = haloPayload,
-                        onTrigger = onTriggerTextHalo,
-                    )
-
-                    DocumentLayoutModePill(
-                        effectiveLayout = effectiveLayout,
-                        isCompact = isCompact,
-                        onSelectLayout = onLayoutModeChange,
-                    )
-
-                    DocumentHiddenToolsMenuButton(
-                        stylusOnlyMode = stylusOnlyMode,
-                        onToggleStylusOnly = onToggleStylusOnly,
-                        onInsertInlineCanvas = onInsertInlineCanvas,
-                    )
 
                     SaltCompactSurface(
                         onClick = onToggleLargeScreenMode,
@@ -570,7 +612,7 @@ fun DocumentEditorView(
                         DocumentLayoutModePill(
                             effectiveLayout = effectiveLayout,
                             isCompact = isCompact,
-                            onSelectLayout = onLayoutModeChange,
+                            onSelectLayout = ::handleSelectLayout,
                         )
 
                         DocumentHiddenToolsMenuButton(
@@ -606,16 +648,17 @@ fun DocumentEditorView(
                     pageTitle = pageTitle,
                     textFieldValue = textFieldValue,
                     editorFocusRequester = editorFocusRequester,
-                    onEditorFocusChanged = { isEditorFocused = it },
+                    onEditorFocusChanged = { focused ->
+                        isEditorFocused = focused
+                        if (focused) narrowSplitEditMode = true
+                    },
                     syncVersion = syncVersion,
                     stylusOnlyMode = stylusOnlyMode,
                     isCompact = isCompact,
-                    windowTier = windowTier,
-                    requestedLayout = layoutMode,
-                    isNewOrEditing = isEditorFocused || autoFocusNewDoc,
+                    effectiveLayout = effectiveLayout,
+                    effectiveRatio = resolvedLayout.splitRatio,
                     useMonoSource = useMonoSource,
                     readingFace = readingFace,
-                    splitRatio = splitRatio,
                     onSplitRatioChange = onSplitRatioChange,
                     onEditorValueChange = ::onEditorValueChange,
                     onInlineStrokePersisted = onInlineStrokePersisted,
@@ -633,7 +676,7 @@ fun DocumentEditorView(
                             runCatching { editorFocusRequester.requestFocus() }
                         },
                         onInlineCanvas = onInsertInlineCanvas,
-                        onSwitchToPreview = { onLayoutModeChange(DocumentLayoutMode.PreviewOnly) },
+                        onSwitchToPreview = { handleSelectLayout(DocumentLayoutMode.PreviewOnly) },
                         modifier = Modifier
                             .fillMaxWidth()
                             .imePadding()
@@ -680,12 +723,10 @@ private fun DocumentContentBody(
     syncVersion: Long,
     stylusOnlyMode: Boolean,
     isCompact: Boolean,
-    windowTier: WindowTier,
-    requestedLayout: DocumentLayoutMode,
-    isNewOrEditing: Boolean,
+    effectiveLayout: DocumentLayoutMode,
+    effectiveRatio: Float,
     useMonoSource: Boolean,
     readingFace: ReadingFace,
-    splitRatio: Float,
     onSplitRatioChange: (Float) -> Unit,
     onEditorValueChange: (TextFieldValue) -> Unit,
     onInlineStrokePersisted: () -> Unit,
@@ -700,15 +741,6 @@ private fun DocumentContentBody(
     }
 
     BoxWithConstraints(modifier = modifier) {
-        val resolved = resolveDocumentSplitLayout(
-            contentWidthDp = maxWidth.value,
-            tier = windowTier,
-            requested = requestedLayout,
-            savedRatio = splitRatio,
-            isNewOrEditing = isNewOrEditing,
-        )
-        val effectiveLayout = resolved.mode
-        val effectiveRatio = resolved.splitRatio
         val centeredMaxWidth = effectiveLayout != DocumentLayoutMode.Split
 
         when (effectiveLayout) {
@@ -1166,12 +1198,12 @@ private fun DocumentOutlineButton(
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
+            modifier = Modifier
+                .widthIn(min = 220.dp, max = 300.dp)
+                .heightIn(max = 320.dp),
         ) {
             Column(
-                modifier = Modifier
-                    .widthIn(min = 220.dp, max = 300.dp)
-                    .heightIn(max = 320.dp)
-                    .padding(vertical = 4.dp),
+                modifier = Modifier.padding(vertical = 4.dp),
             ) {
                 Text(
                     text = strings.outlineTitle,

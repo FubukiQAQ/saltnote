@@ -142,8 +142,8 @@ fun FragmentHubScreen(
         val compactBottomInset = LocalSaltCompactBottomBarInset.current
         LazyColumn(
             modifier = Modifier
-                .fillMaxSize()
-                .widthIn(max = if (isWideScreen) 960.dp else 680.dp),
+                .widthIn(max = if (isWideScreen) 960.dp else 680.dp)
+                .fillMaxSize(),
             contentPadding = PaddingValues(
                 start = if (isWideScreen) 24.dp else 16.dp,
                 end = if (isWideScreen) 24.dp else 16.dp,

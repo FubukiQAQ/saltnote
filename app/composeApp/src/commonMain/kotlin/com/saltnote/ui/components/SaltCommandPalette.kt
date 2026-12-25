@@ -71,6 +71,7 @@ import com.saltnote.ui.platform.isMacOsPlatform
 import com.saltnote.ui.state.EditorViewMode
 import com.saltnote.ui.state.NavTab
 import com.saltnote.ui.state.SaltAppState
+import com.saltnote.ui.state.WindowTier
 import com.saltnote.ui.theme.AppearanceMode
 import com.saltnote.ui.theme.SaltContours
 import com.saltnote.ui.theme.SaltEnergyPair
@@ -109,6 +110,9 @@ fun SaltCommandPaletteDialog(
     state: SaltAppState,
     onNewNote: () -> Unit,
     onDismiss: () -> Unit,
+    windowWidthDp: Float = 1280f,
+    windowTier: WindowTier = WindowTier.Expanded,
+    isCompact: Boolean = false,
 ) {
     val strings = LocalSaltStrings.current
     val colors = SaltTheme.colors
@@ -224,7 +228,7 @@ fun SaltCommandPaletteDialog(
             action.id == "action:toggle_theme" -> state.toggleAppearance()
             action.id == "action:reset_theme_system" -> state.resetAppearanceToSystem()
             action.id == "action:toggle_mode" -> {
-                state.selectedTab = NavTab.Notes
+                state.navigateToTab(NavTab.Notes, isCompact = isCompact)
                 state.selectEditorMode(if (state.editorMode == EditorViewMode.Canvas) {
                     EditorViewMode.Document
                 } else {
@@ -232,37 +236,35 @@ fun SaltCommandPaletteDialog(
                 })
             }
             action.id == "action:open_materials" -> {
-                state.selectedTab = NavTab.Notes
+                state.navigateToTab(NavTab.Notes, isCompact = isCompact)
                 state.selectEditorMode(EditorViewMode.Materials)
             }
             action.id == "action:add_material" -> {
-                state.selectedTab = NavTab.Notes
+                state.navigateToTab(NavTab.Notes, isCompact = isCompact)
                 state.selectEditorMode(EditorViewMode.Materials)
                 if (state.activePage == null) state.notifyMessage(strings.recentNotesEmpty)
                 else state.addMaterialToActivePage()
             }
             action.id == "action:toggle_nav" -> {
-                val nextExpanded = !(state.userSidebarExpandedOverride ?: !state.isNavRailCollapsed)
-                state.userSidebarExpandedOverride = nextExpanded
-                state.isNavRailCollapsed = !nextExpanded
+                state.toggleGlobalSidebar(windowWidthDp)
             }
             action.id == "action:toggle_sidebar" -> {
-                state.selectedTab = NavTab.Notes
-                state.showVaultSidebar = !state.showVaultSidebar
+                state.navigateToTab(NavTab.Notes, isCompact = isCompact)
+                state.toggleVaultSidebarInNotes(isMedium = windowTier == WindowTier.Medium)
             }
             action.id == "action:toggle_tray" -> {
-                state.selectedTab = NavTab.Notes
-                state.showSaltTray = !state.showSaltTray
+                state.navigateToTab(NavTab.Notes, isCompact = isCompact)
+                state.toggleSaltTrayInNotes(isMedium = windowTier == WindowTier.Medium)
             }
             action.id == "action:start_review" -> {
-                state.selectedTab = NavTab.Review
+                state.navigateToTab(NavTab.Review, isCompact = isCompact)
                 state.startMicroReviewSession(budgetSeconds = state.microSessionBudgetSecs)
             }
             action.id == "action:socratic_tutor" -> {
                 if (state.activePage == null) {
                     state.notifyMessage(strings.recentNotesEmpty)
                 } else {
-                    state.selectedTab = NavTab.Notes
+                    state.navigateToTab(NavTab.Notes, isCompact = isCompact)
                     when (state.editorMode) {
                         EditorViewMode.Canvas -> state.selectTool("halo_emerald")
                         EditorViewMode.Document, EditorViewMode.Materials -> {
@@ -304,10 +306,10 @@ fun SaltCommandPaletteDialog(
             }
             action.id == "action:sync_now" -> state.triggerManualAutoSync()
             action.id == "action:shortcuts" -> state.showShortcutCheatsheet = true
-            action.id == "nav:home" -> state.selectedTab = NavTab.Home
-            action.id == "nav:notes" -> state.selectedTab = NavTab.Notes
-            action.id == "nav:hub" -> state.selectedTab = NavTab.Hub
-            action.id == "nav:sync" -> state.selectedTab = NavTab.Sync
+            action.id == "nav:home" -> state.navigateToTab(NavTab.Home, isCompact = isCompact)
+            action.id == "nav:notes" -> state.navigateToTab(NavTab.Notes, isCompact = isCompact)
+            action.id == "nav:hub" -> state.navigateToTab(NavTab.Hub, isCompact = isCompact)
+            action.id == "nav:sync" -> state.navigateToTab(NavTab.Sync, isCompact = isCompact)
             action.id == "nav:settings" -> state.openSettings(showCategoryListOnSinglePane = true)
             action.id.startsWith("material:") -> state.openMaterialById(action.id.removePrefix("material:"))
             action.id.startsWith("note:") -> {

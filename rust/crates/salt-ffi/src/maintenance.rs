@@ -54,11 +54,17 @@ fn clean_platform_path(path: &Path) -> String {
     let raw = path.to_string_lossy();
     #[cfg(windows)]
     {
-        if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
-            return format!(r"\\{unc}");
+        if raw.len() >= 8 && raw[..8].eq_ignore_ascii_case(r"\\?\UNC\") {
+            return format!(r"\\{}", &raw[8..]);
         }
         if let Some(stripped) = raw.strip_prefix(r"\\?\") {
-            return stripped.to_string();
+            let bytes = stripped.as_bytes();
+            let has_drive_prefix = bytes.first().is_some_and(u8::is_ascii_alphabetic)
+                && bytes.get(1) == Some(&b':')
+                && (bytes.len() == 2 || matches!(bytes.get(2), Some(b'\\') | Some(b'/')));
+            if has_drive_prefix {
+                return stripped.to_string();
+            }
         }
     }
     raw.into_owned()
@@ -76,9 +82,26 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> SaltResult<()> {
             .map_err(write_error)?;
         drop(f);
         #[cfg(windows)]
-        if path.exists() {
-            fs::remove_file(path).map_err(write_error)?;
+        {
+            let mut last_err = None;
+            for attempt in 0..5 {
+                match fs::rename(&temp, path) {
+                    Ok(()) => return Ok(()),
+                    Err(err)
+                        if err.kind() == std::io::ErrorKind::PermissionDenied
+                            || matches!(err.raw_os_error(), Some(5) | Some(32) | Some(33)) =>
+                    {
+                        last_err = Some(err);
+                        std::thread::sleep(std::time::Duration::from_millis(20 * (attempt + 1)));
+                    }
+                    Err(err) => return Err(write_error(err)),
+                }
+            }
+            Err(write_error(last_err.unwrap_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::PermissionDenied, "rename failed")
+            })))
         }
+        #[cfg(not(windows))]
         fs::rename(&temp, path).map_err(write_error)
     })();
     if result.is_err() {
@@ -377,14 +400,47 @@ fn create_backup(
         .count() as u32;
     writer.add_bytes(WORKFLOW_ENTRY, &encode(&bundle)?, true)?;
     if include_history {
-        let (hist_bundle, hist_blobs) = engine.history.export_portable_history()?;
-        manifest.history_entry_count = hist_bundle.entries.len() as u32;
-        manifest.contains_private |= hist_bundle.entries.iter().any(|e| e.captured_private);
-        for (hash, blob_path) in hist_blobs {
-            if hash_valid(&hash) && blob_path.is_file() {
-                append_object(&mut writer, &mut objects, &blob_path, &hash)?;
+        let (mut hist_bundle, hist_blobs) = engine.history.export_portable_history()?;
+        let blob_map: BTreeMap<String, PathBuf> = hist_blobs.into_iter().collect();
+        let mut valid_entries = Vec::with_capacity(hist_bundle.entries.len());
+        let mut kept_version_ids = BTreeSet::new();
+        for entry in hist_bundle.entries {
+            let hash = &entry.payload_sha256;
+            match blob_map.get(hash).filter(|p| p.is_file()) {
+                Some(blob_path)
+                    if hash_valid(hash)
+                        && file_hash(blob_path).is_ok_and(|(_, actual)| actual == *hash) =>
+                {
+                    append_object(&mut writer, &mut objects, blob_path, hash)?;
+                    kept_version_ids.insert(entry.version_id.clone());
+                    valid_entries.push(entry);
+                }
+                Some(_) => {
+                    manifest.is_complete = false;
+                    manifest.missing_items.push(missing(
+                        "history",
+                        &entry.version_id,
+                        &entry.object_id,
+                        BackupMissingReason::AssetHashMismatch,
+                    ));
+                }
+                None => {
+                    manifest.is_complete = false;
+                    manifest.missing_items.push(missing(
+                        "history",
+                        &entry.version_id,
+                        &entry.object_id,
+                        BackupMissingReason::AssetMissing,
+                    ));
+                }
             }
         }
+        hist_bundle.entries = valid_entries;
+        hist_bundle
+            .entry_assets
+            .retain(|vid, _| kept_version_ids.contains(vid));
+        manifest.history_entry_count = hist_bundle.entries.len() as u32;
+        manifest.contains_private |= hist_bundle.entries.iter().any(|e| e.captured_private);
         writer.add_bytes(HISTORY_ENTRY, &encode(&hist_bundle)?, false)?;
     }
     if !manifest.is_complete && !options.allow_incomplete_rescue {
@@ -410,7 +466,7 @@ fn create_backup(
         warnings.push("Archive verified; last verified backup timestamp could not be saved".into());
     }
     Ok(BackupResult {
-        archive_path: destination.to_string_lossy().into(),
+        archive_path: clean_platform_path(&destination),
         archive_size_bytes: verified.archive_size_bytes,
         archive_sha256: verified.archive_sha256,
         status: if verified.manifest.is_complete {
@@ -513,7 +569,7 @@ impl VaultRecoveryService {
         let verified = records
             .get_mut(&restore_id)
             .ok_or_else(|| verification("Unknown or unverified restore ID"))?;
-        let staged = Path::new(&verified.result.staged_dir);
+        let staged = verified.directory.path().to_path_buf();
         let final_dir = Path::new(&final_dir);
         reject_inside_vault(final_dir)?;
         let final_dir = resolved_path(final_dir)?;
@@ -543,7 +599,7 @@ impl VaultRecoveryService {
         }
         // Recheck staged persisted data before activation. All writable handles are dropped before rename.
         verify_cold_reopen(
-            staged,
+            &staged,
             &verified.result.new_device_id,
             &verified.manifest,
             &verified.assets,
@@ -1378,6 +1434,146 @@ mod tests {
         assert_eq!(snap.body_markdown, "Last edit before delete");
 
         drop(restored);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clean_platform_path_handles_drive_unc_and_volume_paths() {
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                clean_platform_path(Path::new(r"\\?\C:\Users\Salt\vault")),
+                r"C:\Users\Salt\vault"
+            );
+            assert_eq!(
+                clean_platform_path(Path::new(r"\\?\UNC\server\share\vault")),
+                r"\\server\share\vault"
+            );
+            assert_eq!(
+                clean_platform_path(Path::new(r"\\?\unc\server\share\vault")),
+                r"\\server\share\vault"
+            );
+            assert_eq!(
+                clean_platform_path(Path::new(r"\\?\Volume{1234-5678}\vault")),
+                r"\\?\Volume{1234-5678}\vault"
+            );
+        }
+        assert_eq!(clean_platform_path(Path::new("/tmp/vault")), "/tmp/vault");
+    }
+
+    #[test]
+    fn missing_history_blob_blocks_verified_backup_and_rescue_restores_cleanly() {
+        let dir = std::env::temp_dir().join(format!("saltnote-hist-missing-{}", new_ulid()));
+        let vault_dir = dir.join("vault");
+        let backup_strict = dir.join("strict.saltbackup");
+        let backup_rescue = dir.join("rescue.saltbackup");
+        let stage_parent = dir.join("stage");
+        fs::create_dir_all(&stage_parent).unwrap();
+
+        let engine = SaltEngine::open(
+            vault_dir.to_str().unwrap().into(),
+            "Device-A".into(),
+            Box::new(DummySecrets),
+        )
+        .unwrap();
+        let page: PageMeta = serde_json::from_str(
+            &engine
+                .create_page(
+                    "History Note".into(),
+                    "study".into(),
+                    false,
+                    "[]".into(),
+                    "v1 body".into(),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        engine
+            .record_version_snapshot_json(
+                page.page_id.clone(),
+                "\"page\"".into(),
+                page.page_id.clone(),
+                "\"manual_pin\"".into(),
+                Some("Checkpoint".into()),
+                true,
+            )
+            .unwrap();
+
+        // Remove the persisted history blob file while leaving the SQLite row intact.
+        let blobs_dir = vault_dir.join(".saltnote/local/history_blobs");
+        let removed_count = fs::read_dir(&blobs_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.path().is_file())
+            .map(|e| fs::remove_file(e.path()).unwrap())
+            .count();
+        assert!(removed_count >= 1);
+
+        let strict_opts = BackupOptions {
+            allow_incomplete_rescue: false,
+            ..BackupOptions::default()
+        };
+        let strict_err = engine
+            .create_backup_json(
+                backup_strict.to_string_lossy().into(),
+                serde_json::to_string(&strict_opts).unwrap(),
+                Some("test-passphrase-123".into()),
+            )
+            .expect_err("Strict backup must reject missing history blobs instead of reporting Verified");
+        assert!(
+            format!("{strict_err:?}").contains("missing or corrupt required objects"),
+            "Unexpected strict backup error: {strict_err:?}"
+        );
+
+        let rescue_opts = BackupOptions {
+            allow_incomplete_rescue: true,
+            ..BackupOptions::default()
+        };
+        let res: BackupResult = serde_json::from_str(
+            &engine
+                .create_backup_json(
+                    backup_rescue.to_string_lossy().into(),
+                    serde_json::to_string(&rescue_opts).unwrap(),
+                    Some("test-passphrase-123".into()),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(res.status, BackupVerificationStatus::Incomplete);
+        assert!(
+            res.manifest
+                .missing_items
+                .iter()
+                .any(|m| m.kind == "history" && m.reason == BackupMissingReason::AssetMissing)
+        );
+        #[cfg(windows)]
+        assert!(!res.archive_path.starts_with(r"\\?\"));
+        drop(engine);
+
+        // Standalone recovery verifies it as Incomplete and refuses automatic activation.
+        let recovery = VaultRecoveryService::new();
+        let verify_res: BackupVerifyResult = serde_json::from_str(
+            &recovery
+                .verify_backup_json(
+                    res.archive_path.clone(),
+                    Some("test-passphrase-123".into()),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(!verify_res.manifest.is_complete);
+        let stage_err = recovery
+            .stage_restore_json(
+                res.archive_path,
+                Some("test-passphrase-123".into()),
+                stage_parent.to_str().unwrap().into(),
+                "Device-B".into(),
+            )
+            .expect_err("Incomplete rescue archive must not silently activate");
+        assert!(
+            format!("{stage_err:?}").contains("Incomplete rescue archive"),
+            "Unexpected stage error: {stage_err:?}"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

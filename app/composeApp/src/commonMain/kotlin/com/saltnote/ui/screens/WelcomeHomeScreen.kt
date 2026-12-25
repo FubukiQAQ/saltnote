@@ -155,8 +155,8 @@ fun WelcomeHomeScreen(
 
             Column(
                 modifier = Modifier
-                    .fillMaxSize()
                     .widthIn(max = 1140.dp)
+                    .fillMaxSize()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 32.dp, vertical = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(24.dp),
@@ -302,7 +302,7 @@ fun WelcomeHomeScreen(
                 } else {
                     // Medium single-column layout (600..887dp content width)
                     Column(
-                        modifier = Modifier.fillMaxWidth().widthIn(max = 720.dp),
+                        modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(24.dp),
                     ) {
                         HomeNextActionHero(
@@ -427,6 +427,7 @@ fun WelcomeHomeScreen(
 
     if (showNewPageDialog) {
         NewPageDialog(
+            isCompact = !isWideScreen,
             onDismiss = { showNewPageDialog = false },
             onCreate = { title, mode, isPrivate, tags ->
                 showNewPageDialog = false

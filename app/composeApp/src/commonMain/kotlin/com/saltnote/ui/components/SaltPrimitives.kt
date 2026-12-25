@@ -449,6 +449,7 @@ fun <T> SaltSegment(
                     val isSelected = value == selected
                     Box(
                         modifier = Modifier
+                            .then(if (compact) Modifier.weight(1f, fill = false) else Modifier)
                             .heightIn(min = 30.dp)
                             .clip(RoundedCornerShape(5.dp))
                             .background(if (isSelected) colors.paper else Color.Transparent)
@@ -464,7 +465,7 @@ fun <T> SaltSegment(
                                 role = Role.Tab,
                                 onClick = { onSelect(value) },
                             )
-                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                            .padding(horizontal = if (compact) 8.dp else 12.dp, vertical = 5.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(

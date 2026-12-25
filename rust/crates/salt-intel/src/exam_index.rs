@@ -289,15 +289,15 @@ impl IntelEngine {
             .collect()
     }
 
-    /// Computes per-physical-page `(exam_count, open_mistake_count)` for a material version.
+    /// Computes per-physical-page distinct `(exam_attempt_ids, open_mistake_ids)` for a material version.
     pub(crate) fn material_page_exam_metrics(
         &self,
         vault: &VaultStore,
         material_id: &str,
         source_hash: &str,
         allow_private: bool,
-    ) -> BTreeMap<u32, (u32, u32)> {
-        let mut out: BTreeMap<u32, (u32, u32)> = BTreeMap::new();
+    ) -> BTreeMap<u32, (BTreeSet<String>, BTreeSet<(String, String)>)> {
+        let mut out: BTreeMap<u32, (BTreeSet<String>, BTreeSet<(String, String)>)> = BTreeMap::new();
         let page_priv: BTreeMap<String, bool> = vault
             .list_pages()
             .into_iter()
@@ -323,8 +323,8 @@ impl IntelEngine {
                 .collect();
             let mut touched_pages_for_exam: BTreeSet<u32> = BTreeSet::new();
             for item in &rec.items {
-                let is_open_mistake =
-                    open_mistakes.contains(&(rec.attempt_id.clone(), item.item_id.clone()));
+                let mistake_key = (rec.attempt_id.clone(), item.item_id.clone());
+                let is_open_mistake = open_mistakes.contains(&mistake_key);
                 for eid in &item.evidence_ids {
                     if let Some(ev) = ev_map.get(eid.as_str()) {
                         if ev.material_id.as_deref() == Some(material_id)
@@ -333,7 +333,7 @@ impl IntelEngine {
                             if let Some(pidx) = ev.page_index {
                                 touched_pages_for_exam.insert(pidx);
                                 if is_open_mistake {
-                                    out.entry(pidx).or_default().1 += 1;
+                                    out.entry(pidx).or_default().1.insert(mistake_key.clone());
                                 }
                             }
                         }
@@ -341,7 +341,7 @@ impl IntelEngine {
                 }
             }
             for pidx in touched_pages_for_exam {
-                out.entry(pidx).or_default().0 += 1;
+                out.entry(pidx).or_default().0.insert(rec.attempt_id.clone());
             }
         }
         out

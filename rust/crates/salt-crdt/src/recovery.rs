@@ -748,7 +748,44 @@ pub fn available_disk_bytes(path: &Path) -> Option<u64> {
             return Some((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64));
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        extern "system" {
+            fn GetDiskFreeSpaceExW(
+                directory_name: *const u16,
+                free_bytes_available_to_caller: *mut u64,
+                total_number_of_bytes: *mut u64,
+                total_number_of_free_bytes: *mut u64,
+            ) -> i32;
+        }
+        let mut existing = path;
+        while !existing.exists() {
+            existing = existing.parent()?;
+            if existing.as_os_str().is_empty() {
+                existing = Path::new(".");
+                break;
+            }
+        }
+        let wide: Vec<u16> = existing
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut free_available: u64 = 0;
+        let ok = unsafe {
+            GetDiskFreeSpaceExW(
+                wide.as_ptr(),
+                &mut free_available as *mut u64,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if ok != 0 {
+            return Some(free_available);
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     let _ = path;
     None
 }
@@ -1236,19 +1273,63 @@ pub fn rollback_upgrade_checkpoint(
     let temp_paths = VaultPaths::new(&temp.0);
     let _new_writer = lock_writer(&temp_paths)?;
     let _new_lock = lock_maintenance_file(&temp_paths, true)?;
+    let swap_lock_path = parent.join(".saltnote-rollback.lock");
+    let _swap_lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&swap_lock_path)
+        .and_then(|file| {
+            file.lock()?;
+            Ok(file)
+        })
+        .map_err(io_error)?;
     #[cfg(windows)]
     {
         // Windows forbids renaming directories while lock handles inside them remain open.
+        // `_swap_lock` outside both directories serializes concurrent rollback swaps.
         drop(_new_lock);
         drop(_new_writer);
         drop(_lock);
         drop(_writer);
     }
+    let rename_dir = |from: &Path, to: &Path| -> std::io::Result<()> {
+        #[cfg(windows)]
+        {
+            let mut last_err = None;
+            for attempt in 0..5 {
+                match fs::rename(from, to) {
+                    Ok(()) => return Ok(()),
+                    Err(err)
+                        if err.kind() == std::io::ErrorKind::PermissionDenied
+                            || matches!(err.raw_os_error(), Some(5) | Some(32) | Some(33)) =>
+                    {
+                        last_err = Some(err);
+                        std::thread::sleep(std::time::Duration::from_millis(25 * (attempt + 1)));
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+            Err(last_err.unwrap_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::PermissionDenied, "directory rename failed")
+            }))
+        }
+        #[cfg(not(windows))]
+        {
+            fs::rename(from, to)
+        }
+    };
     // Keep the pre-rollback vault intact as a separate recovery copy.
     let old = parent.join(format!(".saltnote-pre-rollback-{}", new_ulid()));
-    fs::rename(&root, &old).map_err(io_error)?;
-    if let Err(error) = fs::rename(&temp.0, &root) {
-        fs::rename(&old, &root).map_err(io_error)?;
+    rename_dir(&root, &old).map_err(io_error)?;
+    if let Err(error) = rename_dir(&temp.0, &root) {
+        if let Err(restore_err) = rename_dir(&old, &root) {
+            return Err(SaltError::Io(format!(
+                "Rollback swap failed ({error}); restoring original vault from {} also failed ({restore_err})",
+                old.display()
+            )));
+        }
         return Err(io_error(error));
     }
     Ok(info)
@@ -1601,5 +1682,15 @@ mod tests {
         );
         assert!(!new.load_webdav_config().unwrap().enabled);
         assert!(!new.load_sync_prefs().auto_sync_on_edit);
+    }
+
+    #[test]
+    fn available_disk_bytes_reports_space_for_existing_and_child_paths() {
+        let dir = temp();
+        let existing = available_disk_bytes(&dir.0);
+        assert!(existing.is_some_and(|bytes| bytes > 0));
+        let non_existent_child = dir.0.join("nested").join("future_vault");
+        let child = available_disk_bytes(&non_existent_child);
+        assert!(child.is_some_and(|bytes| bytes > 0));
     }
 }

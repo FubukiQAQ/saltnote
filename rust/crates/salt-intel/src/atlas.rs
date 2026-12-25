@@ -43,6 +43,8 @@ pub(crate) struct PageActivity {
     pub recall_created_card_count: u32,
     pub exam_count: u32,
     pub open_mistake_count: u32,
+    pub exam_ids: BTreeSet<String>,
+    pub open_mistake_ids: BTreeSet<(String, String)>,
     pub recalls: Vec<RecallPageActivity>,
 }
 
@@ -798,16 +800,48 @@ fn build_aggregate_metrics(
         last_recall_assisted,
         adopted_missing_count,
         recall_created_card_count,
-        exam_count: activity
-            .iter()
-            .filter(|(p, _)| scope_ranges.map(|r| page_in_ranges(**p, r)).unwrap_or(true))
-            .map(|(_, a)| a.exam_count)
-            .sum(),
-        open_mistake_count: activity
-            .iter()
-            .filter(|(p, _)| scope_ranges.map(|r| page_in_ranges(**p, r)).unwrap_or(true))
-            .map(|(_, a)| a.open_mistake_count)
-            .sum(),
+        exam_count: {
+            let mut seen_exams: BTreeSet<&str> = BTreeSet::new();
+            let mut fallback_sum = 0u32;
+            for (p, a) in activity {
+                if !scope_ranges.map(|r| page_in_ranges(*p, r)).unwrap_or(true) {
+                    continue;
+                }
+                if !a.exam_ids.is_empty() {
+                    for id in &a.exam_ids {
+                        seen_exams.insert(id.as_str());
+                    }
+                } else {
+                    fallback_sum = fallback_sum.saturating_add(a.exam_count);
+                }
+            }
+            if seen_exams.is_empty() {
+                fallback_sum
+            } else {
+                seen_exams.len() as u32
+            }
+        },
+        open_mistake_count: {
+            let mut seen_mistakes: BTreeSet<(&str, &str)> = BTreeSet::new();
+            let mut fallback_sum = 0u32;
+            for (p, a) in activity {
+                if !scope_ranges.map(|r| page_in_ranges(*p, r)).unwrap_or(true) {
+                    continue;
+                }
+                if !a.open_mistake_ids.is_empty() {
+                    for (att, item) in &a.open_mistake_ids {
+                        seen_mistakes.insert((att.as_str(), item.as_str()));
+                    }
+                } else {
+                    fallback_sum = fallback_sum.saturating_add(a.open_mistake_count);
+                }
+            }
+            if seen_mistakes.is_empty() {
+                fallback_sum
+            } else {
+                seen_mistakes.len() as u32
+            }
+        },
         state_refresh_needed,
     }
 }
@@ -850,10 +884,12 @@ impl IntelEngine {
             &request.source_hash,
             request.include_private || owner_is_private,
         );
-        for (pidx, (ex_cnt, mst_cnt)) in exam_metrics {
+        for (pidx, (exam_ids, mistake_ids)) in exam_metrics {
             let entry = activity.entry(pidx).or_default();
-            entry.exam_count = entry.exam_count.saturating_add(ex_cnt);
-            entry.open_mistake_count = entry.open_mistake_count.saturating_add(mst_cnt);
+            entry.exam_ids.extend(exam_ids);
+            entry.open_mistake_ids.extend(mistake_ids);
+            entry.exam_count = entry.exam_ids.len() as u32;
+            entry.open_mistake_count = entry.open_mistake_ids.len() as u32;
         }
         Ok(aggregate_atlas(
             &request.material_id,
@@ -885,7 +921,7 @@ impl IntelEngine {
             end_page: page_index,
         }];
         let conn = self.conn.lock();
-        let (cards, activity, pending_sync) = load_material_scoped_cards(
+        let (cards, mut activity, pending_sync) = load_material_scoped_cards(
             &conn,
             vault,
             material_id,
@@ -893,6 +929,24 @@ impl IntelEngine {
             &range,
             include_private,
         )?;
+        let owner_is_private = vault
+            .find_material_view(material_id)
+            .ok()
+            .flatten()
+            .is_some_and(|v| v.page_is_private);
+        let exam_metrics = self.material_page_exam_metrics(
+            vault,
+            material_id,
+            source_hash,
+            include_private || owner_is_private,
+        );
+        if let Some((exam_ids, mistake_ids)) = exam_metrics.get(&page_index) {
+            let entry = activity.entry(page_index).or_default();
+            entry.exam_ids.extend(exam_ids.iter().cloned());
+            entry.open_mistake_ids.extend(mistake_ids.iter().cloned());
+            entry.exam_count = entry.exam_ids.len() as u32;
+            entry.open_mistake_count = entry.open_mistake_ids.len() as u32;
+        }
         let card_refs: Vec<&LinkedAtlasCard> = cards.iter().collect();
         let summary = build_page_summary(
             page_index,
@@ -1227,11 +1281,7 @@ mod tests {
             )
             .unwrap();
         let view = vault.find_material_view(&mat.material_id).unwrap().unwrap();
-        let binding = view.local_uri_or_path.clone().map(|p| salt_types::LocalMaterialBinding {
-            material_id: mat.material_id.clone(),
-            local_uri_or_path: p,
-            updated_at_utc: mat.updated_at_utc,
-        });
+        let binding = vault.get_local_material_binding(&mat.material_id).unwrap();
         let hash_v2 = "sha_v2_current";
         let hash_v1 = "sha_v1_old";
         let src_v2 = PdfStudySource {

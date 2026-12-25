@@ -1,6 +1,7 @@
 package com.saltnote.desktop
 
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -23,6 +24,7 @@ import com.saltnote.bridge.openSaltNoteClient
 import com.saltnote.ui.SaltNoteApp
 import com.saltnote.ui.platform.defaultDeviceName
 import com.saltnote.ui.platform.defaultVaultDirectory
+import com.saltnote.ui.platform.rememberPlatformSystemDarkTheme
 import com.saltnote.ui.state.SaltAppState
 import org.jetbrains.skia.Image
 
@@ -71,9 +73,19 @@ fun main() = application {
         undecorated = useCustomWindowsChrome,
         resizable = true,
     ) {
-        DisposableEffect(window, appState.resolveDarkTheme()) {
-            val dark = appState.resolveDarkTheme()
-            window.background = if (dark) java.awt.Color(0x19, 0x1C, 0x22) else java.awt.Color(0xFF, 0xFD, 0xF8)
+        val systemDark = rememberPlatformSystemDarkTheme()
+        LaunchedEffect(systemDark) {
+            appState.updateSystemDarkTheme(systemDark)
+        }
+        val resolvedDark = appState.resolveDarkTheme(systemDark)
+        LaunchedEffect(window, resolvedDark) {
+            window.background = if (resolvedDark) {
+                java.awt.Color(0x19, 0x1C, 0x22)
+            } else {
+                java.awt.Color(0xFF, 0xFD, 0xF8)
+            }
+        }
+        DisposableEffect(window) {
             val listener = object : WindowAdapter() {
                 override fun windowLostFocus(event: WindowEvent) = appState.onAppPaused()
                 override fun windowGainedFocus(event: WindowEvent) = appState.onAppResumed()
