@@ -6,6 +6,40 @@
 
 ## [Unreleased]
 
+## [v1.0.1-RC] (1.0.1-RC) - 2026-12-25
+
+> Android `versionCode = 11`、`versionName = "1.0.1-RC"`（保持 `applicationId = "com.saltnote.alpha"` 延续性），桌面安装包数字版本 `packageVersion = "1.0.1"`；以 `v1.0.0-rc.1` 为基线完成全端 UI/UX 重构（A–G 批次）、数据隐私与范围往返保护、纸感浅深主题与五语字阶体系，并修复 Windows 下加密备份/检查点回滚文件句柄兼容性问题。
+
+### 新增与改进
+- **学习目标隐私保护与范围往返无损（`StudyPlanState` / `StudyPlanComponents` / `SaltV10RcStrings`）**：
+  - 引入权威状态 `GoalPrivacyStatus`（`Public` / `Private` / `Unknown`）与 `resolveGoalSafeSummaries`，元数据缺失或刷新失败时默认 fail-closed 为 `Unknown`，避免私密目标标题泄漏。
+  - 新增 `mergeStudyGoalScopes` 在编辑学习目标时无损保留 `Tag`、`Material.sourceHash` 与 `Material.ranges`，升级 `StudyGoalEditorDialog` 全量检索与置顶已选项，新增 `AddScopeToGoalDialog` 并补全五语安全文案。
+- **纸感浅色 / 炭灰深色语义主题、五语字阶与设备外观持久化（`AppearancePrefs` / `SaltNoteTheme` / `SaltPrimitives` / `SaltV4Strings` / `PlatformHooks`）**：
+  - 落地温润纸感浅色（`#FFFDF8`）与炭灰深色（`#191C22`）语义色板、钴蓝主色（`#1C55BD` / `#91B5FD`）、1–4 评分语义色及描边、13 档字阶角色 `SaltTextStyles` 与 `SaltContours`（`Micro` / `Control` / `Block` / `Study` / `OverlayDesktop` / `OverlaySheet`），完整兼容 V2 Energy Pairs。
+  - 新增 `AppearanceMode`（跟随系统 / 浅色 / 深色）、`ReadingFace`（无衬线 / 衬线）与本机持久化存储（桌面 `appearance.properties` / Android `SharedPreferences`），保留按平台生成快捷键（`⌘` / `Ctrl+`）及命令面板重置入口；Android 端不捆绑大体积 CJK 字体包以维持 ≤ 35 MiB APK 门禁。
+- **统一四入口导航壳层、窗口断点策略与单一实测底栏占位（`WindowPolicy` / `SaltNoteApp` / `Main`）**：
+  - 抽离纯函数窗口断点与分栏策略 `WindowPolicy`（精确落实 599/600、959/960 与 652dp / 320dp / 12dp 编辑器分栏公式且不覆写已存比例）。
+  - 桌面与移动端统一四入口（今日 / 笔记 / 盐池 / 复习），移除 Compact 下 `Hub -> Home` 重定向，通过 `onSizeChanged` 实测底栏净高作为 `LocalSaltCompactBottomBarInset` 单一来源。
+- **今日任务首屏、笔记工作区、闪卡复习与 PDF 窄屏体验重构（`HomeUiState` / `WelcomeHomeScreen` / `FragmentHubScreen` / `NotesWorkspaceScreen` / `DocumentEditorView` / `MarkdownRenderer` / `MathRenderer` / `FsrsReviewScreen` / `PdfReaderScreen`）**：
+  - `HomeUiState` 明确主任务优先级（测验 > 计划任务 > 到期卡片 > 最近笔记 > 新建笔记）与加载/错误/空目标/零预算/超额状态分离，360×800 手机首屏完整呈现主按钮与计划摘要抽屉；盐池筛选状态提升至 `SaltAppState` 跨缩放保留。
+  - 新建学习笔记一次性自动聚焦并进入编辑态；编辑器新增正文编辑 / 等宽源码切换、`Aa` 文本样式菜单与上限 6×48dp 紧凑底栏；右侧 `NotesRightInspectorPane`（大纲 / 关联）与盐晕抽屉互斥且保留页签；显示层 H1 去重不改动源 Markdown，块级公式居中透明排版。
+  - 闪卡复习改为底部操作区按需测量 + 主卡 `weight(1f)`，未揭示答案不写入语义树，统一滑动判定函数 `resolveSwipeRating`，四档评分锁定提交态并在 `<360dp` 或大字号自动回退 2×2 网格，窄顶栏自动折叠「更多学习」无零宽节点。
+  - PDF 阅读器在 `<600dp` 窄屏优先保障 48dp 翻页组与页码指示器，将缩放/批注/关联/书签/地图/回忆收纳至二级工具菜单。
+- **其余工作区、Android 系统栏与 Glance 小组件对齐（`Settings` / `Sync` / `Exam` / `Mistakes` / `RecoveryAndTrash` / `MainActivity` / `SaltInboxWidget`）**：
+  - 统一平铺容器、圆角与等宽数字样式；`MainActivity` 在冷启动与深浅色切换时通过 `DisposableEffect` 同步 edge-to-edge `SystemBarStyle` 与窗口底色；`SaltInboxWidget` 对齐新版浅深色板。
+
+### 修复
+- **修复 Windows 下加密备份、升级检查点与 WAL 取证 `os error 5` 拒绝访问（`salt-backup` / `salt-crdt` / `salt-ffi`）**：
+  - 修复 `BackupTempDir::new`、`BackupTempDir::activate` 与 `rollback_upgrade_checkpoint` 在 Windows 上持有目录内锁句柄调用 `fs::rename` 失败的问题（仅在 `#[cfg(windows)]` 调整句柄关闭时机，保持 Unix 行为与备份格式完全不变）。
+  - 修复 `checkpoint_files` 在替换 `MAIN_SEPARATOR` 前校验 `\` 导致 Windows 路径误判非法的问题，以及对只读文件/只读句柄调用 `sync_all()` 与 `write_json` 未先关闭句柄即 `rename` 的 Windows 文件权限问题。
+- **修复 `PdfAnnotationUiTest` 后台协程竞态**：在验证切库/翻页挂起弹窗前等待 `edits.navigationBlocked`，消除高负载下的偶发时序竞争。
+- **更新 `release.yml` RC 大小写识别**：支持 `*-RC` / `*-RC.*` 标签自动归类为 Release Candidate 预发布。
+
+### 测试与构建验证
+- **Rust 工作区** `cargo test --workspace --locked`：**178 passed, 0 failed, 2 ignored**（Windows 本机全通）。
+- **桌面端测试**：`:app:nativeBridge:desktopTest`（**18 passed**）、`:app:composeApp:desktopTest`（**111 passed**，含新增 5 套回归测试 `HomePrivacyAndScopeTest`、`AppearanceResolverTest`、`WindowPolicyTest`、`ThemeSwitchPreservesDraftTest`、`ReviewActionsBoundsTest`）与 `-PsaltnoteReviewRegressions`（**4 passed**）全部通过。
+- **Android ARM64 构建**：`buildRustAndroidArm64`、`assembleDebug`、`assembleRelease`、`assembleSmokeAndroidTest` 与 `lintVitalRelease` 全部通过；Release 未签名 APK 体积 **26,919,083 字节（25.67 MiB）**，低于 35 MiB（36,700,160 字节）门禁上限；Debug APK 通过 `apksigner verify`（v2 签名校验通过）。
+
 ## [v1.0.0-rc.1] (1.0.0-rc.1) - 2026-12-18
 
 > Android `versionCode = 10`、`versionName = "1.0.0-rc.1"`（保持 `applicationId = "com.saltnote.alpha"` 延续性）；以 v0.8-beta 为基线交付 v0.9 完整学习闭环（学习目标与今日动态计划、Salt Exam 闭卷模拟考与错题重做）以及 v1.0-RC 数据保护与发布基础设施（纯 Rust 加密完整备份 `.saltbackup`、独立冷重启恢复向导、回收站与版本历史、刷盘删页与安全切库防护、示例体验库、完整五语本地化与 RC CI/Release 流水线）。

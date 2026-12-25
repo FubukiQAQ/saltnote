@@ -1,5 +1,6 @@
 package com.saltnote.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -120,10 +122,12 @@ fun SettingsScreen(state: SaltAppState, isCompact: Boolean = false, onExitSettin
             horizontalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             if (!isSinglePane) {
-                SaltFloatingPill(
+                Surface(
                     modifier = Modifier.width(232.dp),
-                    shape = SaltContours.Section,
-                    shadowElevation = 3.dp,
+                    shape = SaltContours.Block,
+                    color = colors.panel,
+                    border = BorderStroke(1.dp, colors.divider),
+                    shadowElevation = 0.dp,
                 ) {
                     Column(
                         Modifier.verticalScroll(rememberScrollState()).padding(12.dp),
@@ -286,9 +290,9 @@ private fun SettingsCategoryItem(
     SaltCompactSurface(
         onClick = onClick,
         modifier = modifier.fillMaxWidth().semantics { selected = isSelected },
-        shape = SaltContours.Chip,
-        color = if (isSelected) energy.soft else Color.Transparent,
-        contentColor = if (isSelected) energy.onSoft else MaterialTheme.colorScheme.onSurface,
+        shape = SaltContours.Control,
+        color = if (isSelected) colors.selected else Color.Transparent,
+        contentColor = if (isSelected) colors.onSelected else colors.body,
     ) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 10.dp, vertical = 8.dp),

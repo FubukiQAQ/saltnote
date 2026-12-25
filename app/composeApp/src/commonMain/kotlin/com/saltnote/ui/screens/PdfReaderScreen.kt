@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -39,11 +40,14 @@ import androidx.compose.material.icons.automirrored.rounded.StickyNote2
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Map
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.automirrored.rounded.ViewSidebar
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -208,42 +212,138 @@ internal fun PdfReaderScreen(
                     ReaderIcon(Icons.Rounded.Search, labels.search, { state.togglePanel(ReaderPanel.Search) },
                         enabled = state.canSearch, selected = panel == ReaderPanel.Search)
                     val bookmarked = state.prefs.bookmarks.any { it.pageIndex == state.pageIndex }
-                    ReaderIcon(if (bookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                        if (bookmarked) labels.removeBookmark else labels.addBookmark, state::toggleBookmark,
-                        enabled = state.canPosition, selected = bookmarked)
-                    ReaderIcon(Icons.Rounded.Map, labels.openAtlas, onOpenAtlas, enabled = state.sourceHash != null)
-                    ReaderIcon(Icons.Rounded.EditNote, labels.recallTitle, onStartRecall, enabled = state.sourceHash != null)
-                    ReaderIcon(Icons.Rounded.AutoAwesome, labels.generate, { dialog = ReaderDialog.Generate }, state.canPosition)
+                    if (!compact) {
+                        ReaderIcon(if (bookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                            if (bookmarked) labels.removeBookmark else labels.addBookmark, state::toggleBookmark,
+                            enabled = state.canPosition, selected = bookmarked)
+                        ReaderIcon(Icons.Rounded.Map, labels.openAtlas, onOpenAtlas, enabled = state.sourceHash != null)
+                        ReaderIcon(Icons.Rounded.EditNote, labels.recallTitle, onStartRecall, enabled = state.sourceHash != null)
+                        ReaderIcon(Icons.Rounded.AutoAwesome, labels.generate, { dialog = ReaderDialog.Generate }, state.canPosition)
+                    }
                     ReaderIcon(Icons.AutoMirrored.Rounded.OpenInNew, labels.openExternal, onOpenExternal)
                 }
                 if (state.rendererReady) {
                     HorizontalDivider(color = SaltTheme.colors.hairlineDivider)
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        ReaderIcon(Icons.AutoMirrored.Rounded.ViewSidebar, labels.pages, {
-                            if (expanded) state.toggleRail() else state.togglePanel(ReaderPanel.Pages)
-                        }, enabled = state.canPosition, selected = state.canPosition &&
-                            if (expanded) state.showRail else panel == ReaderPanel.Pages || panel == ReaderPanel.Bookmarks)
-                        ReaderIcon(Icons.AutoMirrored.Rounded.StickyNote2, labels.annotations, { state.togglePanel(ReaderPanel.Annotations) },
-                            state.canPosition, selected = panel == ReaderPanel.Annotations)
-                        ReaderIcon(Icons.Rounded.Link, labels.relatedToPage, {
-                            state.togglePanel(ReaderPanel.Related)
-                            if (state.panel == ReaderPanel.Related) state.links.refresh()
-                        }, state.canPosition, selected = panel == ReaderPanel.Related)
-                        if (compact) {
-                            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                                ReaderPageControls(state, labels) { dialog = ReaderDialog.Jump }
+                    if (compact) {
+                        val v4 = LocalSaltStrings.current.v4Strings
+                        var toolsMenuExpanded by remember { mutableStateOf(false) }
+                        val bookmarked = state.prefs.bookmarks.any { it.pageIndex == state.pageIndex }
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ReaderIcon(Icons.AutoMirrored.Rounded.ViewSidebar, labels.pages, {
+                                state.togglePanel(ReaderPanel.Pages)
+                            }, enabled = state.canPosition, selected = state.canPosition && panel.isPagesPanel())
+                            Spacer(Modifier.weight(1f))
+                            // Priority measurement: 48dp prev + clickable counter + 48dp next never crushed on 360/390dp
+                            ReaderPageControls(state, labels) { dialog = ReaderDialog.Jump }
+                            Spacer(Modifier.weight(1f))
+                            Box {
+                                ReaderIcon(
+                                    Icons.Rounded.MoreVert,
+                                    v4.pdfToolsPanelTitle,
+                                    { toolsMenuExpanded = true },
+                                    selected = toolsMenuExpanded,
+                                )
+                                DropdownMenu(
+                                    expanded = toolsMenuExpanded,
+                                    onDismissRequest = { toolsMenuExpanded = false },
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("${labels.zoomOut} (${(state.viewport.zoom * 100).toInt()}%)") },
+                                        onClick = {
+                                            state.updateViewport(state.viewport.zoom / 1.25f, state.viewport.centerX, state.viewport.centerY)
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(labels.resetZoom) },
+                                        onClick = {
+                                            toolsMenuExpanded = false
+                                            state.updateViewport(1f, 0.5f, 0.5f)
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(labels.zoomIn) },
+                                        onClick = {
+                                            state.updateViewport(state.viewport.zoom * 1.25f, state.viewport.centerX, state.viewport.centerY)
+                                        },
+                                    )
+                                    HorizontalDivider(color = SaltTheme.colors.hairlineDivider)
+                                    DropdownMenuItem(
+                                        text = { Text(labels.annotations) },
+                                        enabled = state.canPosition,
+                                        onClick = {
+                                            toolsMenuExpanded = false
+                                            state.togglePanel(ReaderPanel.Annotations)
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(labels.relatedToPage) },
+                                        enabled = state.canPosition,
+                                        onClick = {
+                                            toolsMenuExpanded = false
+                                            state.togglePanel(ReaderPanel.Related)
+                                            if (state.panel == ReaderPanel.Related) state.links.refresh()
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(if (bookmarked) labels.removeBookmark else labels.addBookmark) },
+                                        enabled = state.canPosition,
+                                        onClick = {
+                                            toolsMenuExpanded = false
+                                            state.toggleBookmark()
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(labels.openAtlas) },
+                                        enabled = state.sourceHash != null,
+                                        onClick = {
+                                            toolsMenuExpanded = false
+                                            onOpenAtlas()
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(labels.recallTitle) },
+                                        enabled = state.sourceHash != null,
+                                        onClick = {
+                                            toolsMenuExpanded = false
+                                            onStartRecall()
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(labels.generate) },
+                                        enabled = state.canPosition,
+                                        onClick = {
+                                            toolsMenuExpanded = false
+                                            dialog = ReaderDialog.Generate
+                                        },
+                                    )
+                                }
                             }
-                        } else {
-                            Box(Modifier.weight(1f))
                         }
-                        if (!compact) ReaderIcon(Icons.Rounded.Remove, labels.zoomOut,
-                            { state.updateViewport(state.viewport.zoom / 1.25f, state.viewport.centerX, state.viewport.centerY) })
-                        TextButton(
-                            onClick = { state.updateViewport(1f, 0.5f, 0.5f) },
-                            modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = labels.resetZoom },
-                        ) { Text("${(state.viewport.zoom * 100).toInt()}%", style = MaterialTheme.typography.labelMedium.saltTabularNums()) }
-                        ReaderIcon(Icons.Rounded.Add, labels.zoomIn,
-                            { state.updateViewport(state.viewport.zoom * 1.25f, state.viewport.centerX, state.viewport.centerY) })
+                    } else {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            ReaderIcon(Icons.AutoMirrored.Rounded.ViewSidebar, labels.pages, {
+                                if (expanded) state.toggleRail() else state.togglePanel(ReaderPanel.Pages)
+                            }, enabled = state.canPosition, selected = state.canPosition &&
+                                if (expanded) state.showRail else panel == ReaderPanel.Pages || panel == ReaderPanel.Bookmarks)
+                            ReaderIcon(Icons.AutoMirrored.Rounded.StickyNote2, labels.annotations, { state.togglePanel(ReaderPanel.Annotations) },
+                                state.canPosition, selected = panel == ReaderPanel.Annotations)
+                            ReaderIcon(Icons.Rounded.Link, labels.relatedToPage, {
+                                state.togglePanel(ReaderPanel.Related)
+                                if (state.panel == ReaderPanel.Related) state.links.refresh()
+                            }, state.canPosition, selected = panel == ReaderPanel.Related)
+                            Box(Modifier.weight(1f))
+                            ReaderIcon(Icons.Rounded.Remove, labels.zoomOut,
+                                { state.updateViewport(state.viewport.zoom / 1.25f, state.viewport.centerX, state.viewport.centerY) })
+                            TextButton(
+                                onClick = { state.updateViewport(1f, 0.5f, 0.5f) },
+                                modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = labels.resetZoom },
+                            ) { Text("${(state.viewport.zoom * 100).toInt()}%", style = MaterialTheme.typography.labelMedium.saltTabularNums()) }
+                            ReaderIcon(Icons.Rounded.Add, labels.zoomIn,
+                                { state.updateViewport(state.viewport.zoom * 1.25f, state.viewport.centerX, state.viewport.centerY) })
+                        }
                     }
                 }
                 HorizontalDivider(color = SaltTheme.colors.hairlineDivider)

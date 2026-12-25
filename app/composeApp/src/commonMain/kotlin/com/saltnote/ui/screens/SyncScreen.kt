@@ -147,7 +147,7 @@ fun SyncScreen(state: SaltAppState) {
             Surface(
                 color = bannerEnergy.soft,
                 contentColor = bannerEnergy.onSoft,
-                shape = SaltContours.Card,
+                shape = SaltContours.Block,
                 border = BorderStroke(1.dp, bannerEnergy.border),
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -238,7 +238,7 @@ fun SyncScreen(state: SaltAppState) {
                         energy = extColors.energyCobalt,
                         isEnergized = state.isSyncingLan,
                         isHighlighted = true,
-                        shape = SaltContours.Card,
+                        shape = SaltContours.Block,
                         containerColor = extColors.surfaceSubtle,
                     ) {
                         Row(
@@ -300,7 +300,7 @@ fun SyncScreen(state: SaltAppState) {
                                 }
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     FilledTonalButton(
-                                        shape = SaltContours.Pill,
+                                        shape = SaltContours.Control,
                                         onClick = {
                                             copyTextToClipboard(pairingUri)
                                             state.notifyMessage(strings.pairingCopiedToast)
@@ -311,7 +311,7 @@ fun SyncScreen(state: SaltAppState) {
                                         Text(strings.copyPairingCode)
                                     }
                                     Button(
-                                        shape = SaltContours.Pill,
+                                        shape = SaltContours.Control,
                                         onClick = { showQrScannerDialog = true },
                                         enabled = !state.isSyncingLan,
                                     ) {
@@ -372,7 +372,7 @@ fun SyncScreen(state: SaltAppState) {
 
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = SaltContours.Card,
+                            shape = SaltContours.Block,
                             color = extColors.surfaceSubtle,
                             border = BorderStroke(1.dp, extColors.cardBorderSubtle),
                         ) {
@@ -404,7 +404,7 @@ fun SyncScreen(state: SaltAppState) {
                                         Surface(
                                             color = presenceEnergy.soft,
                                             contentColor = presenceEnergy.onSoft,
-                                            shape = SaltContours.Pill,
+                                            shape = SaltContours.Control,
                                         ) {
                                             Text(
                                                 text = if (isOnline) strings.onlineLabel else strings.offlineLabel,
@@ -428,7 +428,7 @@ fun SyncScreen(state: SaltAppState) {
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Button(
-                                    shape = SaltContours.Pill,
+                                    shape = SaltContours.Control,
                                     onClick = {
                                         state.syncWithLanPeer(targetHost, targetPort, paired.certFingerprint)
                                     },
@@ -461,7 +461,7 @@ fun SyncScreen(state: SaltAppState) {
                         unpairedNearby.forEach { peer ->
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = SaltContours.Card,
+                                shape = SaltContours.Block,
                                 color = extColors.surfaceSubtle,
                                 border = BorderStroke(1.dp, extColors.cardBorderSubtle),
                             ) {
@@ -490,7 +490,7 @@ fun SyncScreen(state: SaltAppState) {
                                         )
                                     }
                                     FilledTonalButton(
-                                        shape = SaltContours.Pill,
+                                        shape = SaltContours.Control,
                                         onClick = {
                                             pairPinInput = ""
                                             pendingPairPeer = peer
@@ -520,7 +520,7 @@ fun SyncScreen(state: SaltAppState) {
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             FilledTonalButton(
-                                shape = SaltContours.Pill,
+                                shape = SaltContours.Control,
                                 onClick = {
                                     val clip = readTextFromClipboard().orEmpty()
                                     val parsed = LanPairingCodec.parse(clip)
@@ -553,7 +553,7 @@ fun SyncScreen(state: SaltAppState) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedTextField(
-                                    shape = SaltContours.Chip,
+                                    shape = SaltContours.Control,
                                     value = manualHost,
                                     textStyle = MaterialTheme.typography.bodyLarge.saltTabularNums(),
                                     onValueChange = { manualHost = it },
@@ -563,7 +563,7 @@ fun SyncScreen(state: SaltAppState) {
                                     modifier = Modifier.weight(1f),
                                 )
                                 OutlinedTextField(
-                                    shape = SaltContours.Chip,
+                                    shape = SaltContours.Control,
                                     value = manualPort,
                                     textStyle = MaterialTheme.typography.bodyLarge.saltTabularNums(),
                                     onValueChange = { manualPort = it },
@@ -573,7 +573,7 @@ fun SyncScreen(state: SaltAppState) {
                                 )
                             }
                             OutlinedTextField(
-                                shape = SaltContours.Chip,
+                                shape = SaltContours.Control,
                                 value = manualFp,
                                 onValueChange = { manualFp = it },
                                 label = { Text(strings.peerFingerprintLabel) },
@@ -581,7 +581,7 @@ fun SyncScreen(state: SaltAppState) {
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             OutlinedTextField(
-                                shape = SaltContours.Chip,
+                                shape = SaltContours.Control,
                                 value = manualPin,
                                 textStyle = MaterialTheme.typography.bodyLarge.saltTabularNums(),
                                 onValueChange = { manualPin = it },
@@ -590,7 +590,7 @@ fun SyncScreen(state: SaltAppState) {
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             FilledTonalButton(
-                                shape = SaltContours.Pill,
+                                shape = SaltContours.Control,
                                 onClick = {
                                     val p = manualPort.toIntOrNull()
                                     if (p != null && p in 1..65535 && manualHost.isNotBlank() && manualFp.isNotBlank()) {
@@ -625,7 +625,7 @@ fun SyncScreen(state: SaltAppState) {
                     SaltEnergyProgressBar(Modifier.progressSemantics(), energy = extColors.energyEmerald, height = 3.dp)
                 }
                 OutlinedTextField(
-                    shape = SaltContours.Chip,
+                    shape = SaltContours.Control,
                     value = endpoint,
                     onValueChange = { endpoint = it },
                     label = { Text(strings.serverUrlLabel) },
@@ -638,7 +638,7 @@ fun SyncScreen(state: SaltAppState) {
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     OutlinedTextField(
-                        shape = SaltContours.Chip,
+                        shape = SaltContours.Control,
                         value = rootPath,
                         onValueChange = { rootPath = it },
                         label = { Text(strings.remoteDirLabel) },
@@ -646,7 +646,7 @@ fun SyncScreen(state: SaltAppState) {
                         modifier = Modifier.weight(1f),
                     )
                     OutlinedTextField(
-                        shape = SaltContours.Chip,
+                        shape = SaltContours.Control,
                         value = username,
                         onValueChange = { username = it },
                         label = { Text(strings.usernameLabel) },
@@ -656,7 +656,7 @@ fun SyncScreen(state: SaltAppState) {
                 }
                 val hasSaved = state.client.secretVault.hasSecret(state.webDavConfig.passwordKeyRef)
                 OutlinedTextField(
-                    shape = SaltContours.Chip,
+                    shape = SaltContours.Control,
                     value = passwordInput,
                     onValueChange = { passwordInput = it },
                     label = { Text(strings.passwordLabel) },
@@ -672,7 +672,7 @@ fun SyncScreen(state: SaltAppState) {
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     FilledTonalButton(
-                        shape = SaltContours.Pill,
+                        shape = SaltContours.Control,
                         onClick = {
                             state.saveWebDavConfig(
                                 WebDavConfigDto(
@@ -689,7 +689,7 @@ fun SyncScreen(state: SaltAppState) {
                     ) { Text(strings.saveConfig) }
 
                     Button(
-                        shape = SaltContours.Pill,
+                        shape = SaltContours.Control,
                         onClick = { state.triggerWebDavSync() },
                         enabled = !state.isSyncingWebDav && webDavEnabled,
                     ) {
@@ -703,7 +703,7 @@ fun SyncScreen(state: SaltAppState) {
                     Surface(
                         color = reportEnergy.soft,
                         contentColor = reportEnergy.onSoft,
-                        shape = SaltContours.Chip,
+                        shape = SaltContours.Control,
                         border = BorderStroke(1.dp, reportEnergy.border),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -757,15 +757,15 @@ fun SyncScreen(state: SaltAppState) {
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     FilledTonalButton(
-                        shape = SaltContours.Pill,
+                        shape = SaltContours.Control,
                         onClick = { state.showFullBackupDialog = true },
                     ) { Text(rec.createFullBackupAction) }
                     FilledTonalButton(
-                        shape = SaltContours.Pill,
+                        shape = SaltContours.Control,
                         onClick = { state.showRecoveryWizardDialog = true },
                     ) { Text(rec.restoreFromBackupAction) }
                     OutlinedButton(
-                        shape = SaltContours.Pill,
+                        shape = SaltContours.Control,
                         onClick = {
                             state.maintenanceState.checkWebDavRemoteCompatibility(
                                 okToast = rec.remoteCompatOkToast,
@@ -790,7 +790,7 @@ fun SyncScreen(state: SaltAppState) {
                     energy = extColors.energyAmber,
                     trailing = {
                         FilledTonalButton(
-                            shape = SaltContours.Pill,
+                            shape = SaltContours.Control,
                             onClick = {
                                 exportMarkdownBackupWithPicker(
                                     client = state.client,
@@ -833,7 +833,7 @@ fun SyncScreen(state: SaltAppState) {
                         style = MaterialTheme.typography.bodyMedium.saltTabularNums(),
                     )
                     OutlinedTextField(
-                        shape = SaltContours.Chip,
+                        shape = SaltContours.Control,
                         value = pairPinInput,
                         textStyle = MaterialTheme.typography.bodyLarge.saltTabularNums(),
                         onValueChange = { pairPinInput = it },
@@ -845,7 +845,7 @@ fun SyncScreen(state: SaltAppState) {
             },
             confirmButton = {
                 Button(
-                    shape = SaltContours.Pill,
+                    shape = SaltContours.Control,
                     onClick = {
                         val secret = pairPinInput.trim()
                         pendingPairPeer = null
@@ -857,7 +857,7 @@ fun SyncScreen(state: SaltAppState) {
                 ) { Text(strings.pairAndSyncAction) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingPairPeer = null }, shape = SaltContours.Pill) { Text(strings.cancel) }
+                TextButton(onClick = { pendingPairPeer = null }, shape = SaltContours.Control) { Text(strings.cancel) }
             },
         )
     }
@@ -869,7 +869,7 @@ private fun RelayBadge() {
     Surface(
         color = energy.soft,
         contentColor = energy.onSoft,
-        shape = SaltContours.Pill,
+        shape = SaltContours.Control,
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),

@@ -14,6 +14,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Edit
@@ -56,27 +57,85 @@ import com.saltnote.ui.platform.copyTextToClipboard
 import com.saltnote.ui.platform.exportMarkdownBackupWithPicker
 import com.saltnote.ui.platform.formatUtcTimestamp
 import com.saltnote.ui.platform.isDesktopPlatform
+import com.saltnote.ui.platform.isMacOsPlatform
 import com.saltnote.ui.platform.pickVaultDirectory
 import com.saltnote.ui.state.SaltAppState
 import com.saltnote.ui.state.sanitizeProviderBaseUrlForStorage
+import com.saltnote.ui.theme.AppearanceMode
+import com.saltnote.ui.theme.ReadingFace
 import com.saltnote.ui.theme.SaltContours
 import com.saltnote.ui.theme.SaltEnergyPair
 import com.saltnote.ui.theme.saltTabularNums
 
-const val SALTNOTE_VERSION_LABEL = "v1.0.0-rc.1"
-const val SALTNOTE_VERSION_NAME = "1.0.0-rc.1"
+const val SALTNOTE_VERSION_LABEL = "v1.0.1-RC"
+const val SALTNOTE_VERSION_NAME = "1.0.1-RC"
 
 @Composable
 internal fun GeneralSettingsSection(state: SaltAppState, energy: SaltEnergyPair) {
     val strings = LocalSaltStrings.current
     val labels = strings.v071BetaStrings
+    val v4 = strings.v4Strings
+    val effectiveModeLabel = if (state.resolveDarkTheme()) v4.appearanceDark else v4.appearanceLight
+    val shortcutPrefix = if (isMacOsPlatform()) "⌘ + " else "Ctrl + "
+
     SaltTonalSection {
         SaltSectionHeader(icon = Icons.Rounded.DarkMode, title = strings.v05BetaStrings.appearanceTitle, energy = energy)
-        SettingsSwitchRow(
-            title = strings.darkThemeTitle,
-            checked = state.darkTheme,
-            onCheckedChange = { state.darkTheme = it },
-        )
+        Column(
+            modifier = Modifier.fillMaxWidth().selectableGroup(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SettingsRadioOptionRow(
+                title = v4.appearanceFollowSystem,
+                description = v4.appearanceFollowingFormat.format(effectiveModeLabel),
+                selected = state.appearancePrefs.mode == AppearanceMode.System,
+                energy = energy,
+                onSelect = { state.setAppearanceMode(AppearanceMode.System) },
+            )
+            SettingsRadioOptionRow(
+                title = v4.appearanceLight,
+                description = strings.lightThemeTitle,
+                selected = state.appearancePrefs.mode == AppearanceMode.Light,
+                energy = energy,
+                onSelect = { state.setAppearanceMode(AppearanceMode.Light) },
+            )
+            SettingsRadioOptionRow(
+                title = v4.appearanceDark,
+                description = strings.darkThemeTitle,
+                selected = state.appearancePrefs.mode == AppearanceMode.Dark,
+                energy = energy,
+                onSelect = { state.setAppearanceMode(AppearanceMode.Dark) },
+            )
+        }
+        SaltHairlineDivider()
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(Icons.Rounded.AutoStories, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Text(v4.readingFaceTitle, style = MaterialTheme.typography.titleSmall)
+        }
+        Column(
+            modifier = Modifier.fillMaxWidth().selectableGroup(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SettingsRadioOptionRow(
+                title = v4.readingFaceSans,
+                description = v4.readingFaceSansDesc,
+                selected = state.appearancePrefs.reading == ReadingFace.Sans,
+                energy = energy,
+                onSelect = { state.setReadingFace(ReadingFace.Sans) },
+            )
+            SettingsRadioOptionRow(
+                title = v4.readingFaceSerif,
+                description = v4.readingFaceSerifDesc,
+                selected = state.appearancePrefs.reading == ReadingFace.Serif,
+                energy = energy,
+                onSelect = { state.setReadingFace(ReadingFace.Serif) },
+            )
+        }
+        state.appearanceSaveError?.let { error ->
+            SettingsInlineErrorRetry(v4.appearanceSessionOnlyError, error, state::retryAppearanceSave)
+        }
         if (isDesktopPlatform()) {
             SaltHairlineDivider()
             Row(
@@ -88,7 +147,7 @@ internal fun GeneralSettingsSection(state: SaltAppState, energy: SaltEnergyPair)
             ) {
                 Icon(Icons.Rounded.Keyboard, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 Text(strings.cmdShortcutsTitle, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                SaltKeycapHint(keys = "Ctrl + /")
+                SaltKeycapHint(keys = "${shortcutPrefix}/")
             }
         }
     }

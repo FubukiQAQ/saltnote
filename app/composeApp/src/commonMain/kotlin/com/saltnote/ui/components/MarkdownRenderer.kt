@@ -177,31 +177,49 @@ private sealed interface MarkdownImageState {
  * Convenience composable for rendering a full Markdown + LaTeX string
  * (used in Salt Halo popups, FSRS flashcards, and document split preview).
  */
+internal fun stripDuplicateLeadingH1(
+    blocks: List<MdBlock>,
+    pageTitle: String?,
+): List<MdBlock> {
+    val cleanTitle = pageTitle?.trim()?.takeIf { it.isNotEmpty() } ?: return blocks
+    val firstIdx = blocks.indexOfFirst { it !is MdBlock.SpacerBlock }
+    if (firstIdx < 0) return blocks
+    val first = blocks[firstIdx]
+    return if (first is MdBlock.Heading && first.level == 1 && first.text.trim().equals(cleanTitle, ignoreCase = true)) {
+        blocks.filterIndexed { idx, _ -> idx != firstIdx }
+    } else {
+        blocks
+    }
+}
+
+private val ChapterPrefixRegex = Regex("^(\\d+(?:\\.\\d+)*\\.?|第[0-9一二三四五六七八九十百]+[章节课讲])\\s+(.+)$")
+
 @Composable
 fun MarkdownContent(
     markdown: String,
     compact: Boolean = false,
     modifier: Modifier = Modifier,
+    dedupeHeadingTitle: String? = null,
 ) {
     val lines = remember(markdown) { markdown.lines() }
-    MarkdownLinesPreview(lines = lines, compact = compact, modifier = modifier)
+    MarkdownLinesPreview(
+        lines = lines,
+        compact = compact,
+        modifier = modifier,
+        dedupeHeadingTitle = dedupeHeadingTitle,
+    )
 }
 
-/**
- * Full-featured Material Design 3 Markdown + LaTeX renderer supporting:
- * - Headings H1..H6, paragraphs, nested unordered/ordered/task lists
- * - Recursive blockquotes & semantic Salt Halo callouts (both new `[!salt-*]` and legacy `Salt Halo (builtin.*)`)
- * - Legacy glacier flashcard JSON auto-recovery inside fused callouts
- * - Display LaTeX (`$$...$$`, `\[...\]`, ```latex / ```math) and inline LaTeX (`$...$`, `\(...\)`)
- * - GFM pipe tables, fenced code blocks with language badges, horizontal rules
- */
 @Composable
 fun MarkdownLinesPreview(
     lines: List<String>,
     compact: Boolean = false,
     modifier: Modifier = Modifier,
+    dedupeHeadingTitle: String? = null,
 ) {
-    val blocks = remember(lines) { parseMarkdownBlocks(lines) }
+    val blocks = remember(lines, dedupeHeadingTitle) {
+        stripDuplicateLeadingH1(parseMarkdownBlocks(lines), dedupeHeadingTitle)
+    }
     MarkdownBlocksColumn(blocks = blocks, compact = compact, modifier = modifier)
 }
 
@@ -212,11 +230,13 @@ private fun MarkdownBlocksColumn(
     modifier: Modifier = Modifier,
 ) {
     val extColors = SaltTheme.colors
-    val codeBg = MaterialTheme.colorScheme.surfaceContainerHigh
-    val codeFg = MaterialTheme.colorScheme.onSurface
-    val linkColor = MaterialTheme.colorScheme.primary
-    val bodyStyle = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge
-    val spacing = if (compact) 5.dp else 7.dp
+    val textStyles = SaltTheme.textStyles
+    val readingFace = SaltTheme.readingFace
+    val codeBg = extColors.subtle
+    val codeFg = extColors.title
+    val linkColor = extColors.link
+    val bodyStyle = textStyles.activeReading(readingFace)
+    val spacing = if (compact) 8.dp else 10.dp
 
     Column(
         modifier = modifier,
@@ -226,32 +246,51 @@ private fun MarkdownBlocksColumn(
             when (block) {
                 is MdBlock.Heading -> {
                     val style = when (block.level) {
-                        1 -> if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium
-                        2 -> if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineSmall
-                        3 -> if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleLarge
-                        else -> MaterialTheme.typography.titleMedium
+                        1 -> textStyles.noteTitle
+                        2 -> textStyles.chapter
+                        3 -> textStyles.uiTitle
+                        else -> textStyles.uiTitle
                     }
-                    val color = if (block.level == 1) {
-                        MaterialTheme.colorScheme.primary
+                    val chapterMatch = if (block.level == 2) ChapterPrefixRegex.matchEntire(block.text.trim()) else null
+                    if (chapterMatch != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = chapterMatch.groupValues[1],
+                                style = textStyles.chapterNumber,
+                                color = extColors.link,
+                            )
+                            SaltRichInlineText(
+                                input = chapterMatch.groupValues[2],
+                                style = style,
+                                color = extColors.title,
+                                codeBg = codeBg,
+                                codeFg = codeFg,
+                                linkColor = linkColor,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     } else {
-                        MaterialTheme.colorScheme.onSurface
+                        SaltRichInlineText(
+                            input = block.text,
+                            style = style,
+                            color = extColors.title,
+                            codeBg = codeBg,
+                            codeFg = codeFg,
+                            linkColor = linkColor,
+                            modifier = Modifier.padding(top = if (block.level <= 2) 8.dp else 4.dp),
+                        )
                     }
-                    SaltRichInlineText(
-                        input = block.text,
-                        style = style,
-                        color = color,
-                        codeBg = codeBg,
-                        codeFg = codeFg,
-                        linkColor = linkColor,
-                        modifier = Modifier.padding(top = if (block.level <= 2) 4.dp else 2.dp),
-                    )
                 }
 
                 is MdBlock.Paragraph -> {
                     SaltRichInlineText(
                         input = block.text,
                         style = bodyStyle,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = extColors.body,
                         codeBg = codeBg,
                         codeFg = codeFg,
                         linkColor = linkColor,
@@ -269,13 +308,13 @@ private fun MarkdownBlocksColumn(
                         Text(
                             text = if (block.indentLevel == 0) "•" else "◦",
                             style = bodyStyle,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = extColors.link,
                             modifier = Modifier.width(16.dp),
                         )
                         SaltRichInlineText(
                             input = block.text,
                             style = bodyStyle,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = extColors.body,
                             codeBg = codeBg,
                             codeFg = codeFg,
                             linkColor = linkColor,
@@ -296,13 +335,13 @@ private fun MarkdownBlocksColumn(
                             text = "${block.number}.",
                             style = bodyStyle,
                             fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = extColors.link,
                             modifier = Modifier.padding(end = 6.dp),
                         )
                         SaltRichInlineText(
                             input = block.text,
                             style = bodyStyle,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = extColors.body,
                             codeBg = codeBg,
                             codeFg = codeFg,
                             linkColor = linkColor,
@@ -313,24 +352,28 @@ private fun MarkdownBlocksColumn(
 
                 is MdBlock.Blockquote -> {
                     Surface(
-                        color = extColors.surfaceSubtle,
-                        shape = SaltContours.Chip,
-                        border = BorderStroke(1.dp, extColors.cardBorderSubtle),
+                        color = extColors.note,
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(
+                            topStart = 2.dp,
+                            bottomStart = 2.dp,
+                            topEnd = 8.dp,
+                            bottomEnd = 8.dp,
+                        ),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(modifier = Modifier.height(IntrinsicSize.Min)) {
                             Box(
                                 modifier = Modifier
-                                    .width(4.dp)
+                                    .width(3.dp)
                                     .fillMaxHeight()
-                                    .background(MaterialTheme.colorScheme.primary),
+                                    .background(extColors.caution),
                             )
                             MarkdownBlocksColumn(
                                 blocks = block.children,
                                 compact = true,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
                             )
                         }
                     }
@@ -343,27 +386,28 @@ private fun MarkdownBlocksColumn(
                 is MdBlock.MathBlock -> {
                     SaltBlockMath(
                         latex = block.latex,
-                        fontSize = if (compact) 16.sp else 18.sp,
+                        textColor = extColors.formula,
+                        fontSize = if (compact) 17.sp else 19.sp,
                     )
                 }
 
                 is MdBlock.CodeBlock -> {
                     Surface(
-                        color = extColors.surfaceSubtle,
-                        shape = SaltContours.Card,
-                        border = BorderStroke(1.dp, extColors.cardBorderSubtle),
+                        color = extColors.subtle,
+                        shape = SaltContours.Block,
+                        border = BorderStroke(1.dp, extColors.divider),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             if (block.lang.isNotBlank()) {
                                 Surface(
-                                    color = extColors.surfaceSection,
+                                    color = extColors.panel,
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Text(
                                         text = block.lang.lowercase(),
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = SaltTheme.fonts.mono),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = textStyles.meta.copy(fontFamily = SaltTheme.fonts.mono),
+                                        color = extColors.secondary,
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                                     )
                                 }
@@ -376,8 +420,8 @@ private fun MarkdownBlocksColumn(
                             ) {
                                 Text(
                                     text = block.code,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = SaltTheme.fonts.mono),
-                                    color = MaterialTheme.colorScheme.onSurface,
+                                    style = textStyles.code,
+                                    color = extColors.body,
                                 )
                             }
                         }

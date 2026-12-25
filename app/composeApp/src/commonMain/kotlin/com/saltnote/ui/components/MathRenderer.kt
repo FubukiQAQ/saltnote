@@ -83,11 +83,11 @@ private fun isLikelyCompleteLatex(expr: String): Boolean {
 fun SaltBlockMath(
     latex: String,
     modifier: Modifier = Modifier,
-    textColor: Color = MaterialTheme.colorScheme.onSurface,
-    fontSize: TextUnit = 18.sp,
+    textColor: Color = SaltTheme.colors.formula,
+    fontSize: TextUnit = 19.sp,
 ) {
     val clean = remember(latex) { stripMathDelimiters(latex) }
-    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val isDark = SaltTheme.colors.isDark
     val theme = remember(textColor, isDark) {
         if (isDark) {
             LatexTheme.dark(color = textColor, backgroundColor = Color.Transparent)
@@ -102,33 +102,25 @@ fun SaltBlockMath(
         )
     }
 
-    val colors = SaltTheme.colors
-    Surface(
-        color = colors.surfaceSubtle,
-        shape = SaltContours.Card,
-        border = BorderStroke(1.dp, colors.cardBorderSubtle),
-        modifier = modifier.fillMaxWidth(),
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (isLikelyCompleteLatex(clean)) {
-                Latex(
-                    latex = clean,
-                    config = config,
-                    isDarkTheme = isDark,
-                )
-            } else {
-                Text(
-                    text = clean,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = SaltTheme.fonts.mono),
-                    color = textColor.copy(alpha = 0.85f),
-                )
-            }
+        if (isLikelyCompleteLatex(clean)) {
+            Latex(
+                latex = clean,
+                config = config,
+                isDarkTheme = isDark,
+            )
+        } else {
+            Text(
+                text = clean,
+                style = SaltTheme.textStyles.code,
+                color = textColor.copy(alpha = 0.85f),
+            )
         }
     }
 }

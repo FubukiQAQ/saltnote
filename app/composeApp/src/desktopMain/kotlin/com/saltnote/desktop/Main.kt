@@ -67,7 +67,9 @@ fun main() = application {
         title = "SaltNote",
         icon = windowIcon,
     ) {
-        DisposableEffect(window) {
+        DisposableEffect(window, appState.resolveDarkTheme()) {
+            val dark = appState.resolveDarkTheme()
+            window.background = if (dark) java.awt.Color(0x19, 0x1C, 0x22) else java.awt.Color(0xFF, 0xFD, 0xF8)
             val listener = object : WindowAdapter() {
                 override fun windowLostFocus(event: WindowEvent) = appState.onAppPaused()
                 override fun windowGainedFocus(event: WindowEvent) = appState.onAppResumed()

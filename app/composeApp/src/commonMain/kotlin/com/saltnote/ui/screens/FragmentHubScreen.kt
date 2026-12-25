@@ -129,7 +129,7 @@ fun FragmentHubScreen(
     val strings = LocalSaltStrings.current
     val extColors = SaltTheme.colors
     var previewPhotoItem by remember { mutableStateOf<InboxItemViewDto?>(null) }
-    var kindFilter by remember { mutableStateOf(InboxKindFilter.All) }
+    val kindFilter = InboxKindFilter.entries.getOrElse(state.hubKindFilterIndex) { InboxKindFilter.All }
 
     val filteredItems = remember(state.inboxItems.toList(), kindFilter) {
         filterInboxByKind(state.inboxItems, kindFilter)
@@ -188,18 +188,6 @@ fun FragmentHubScreen(
                 }
             }
 
-            if (!isWideScreen) {
-                item(key = "hub-micro-review") {
-                    MicroReviewEntryCard(
-                        state = state,
-                        onStartReview = {
-                            state.selectedTab = NavTab.Review
-                            state.startMicroReviewSession(budgetSeconds = state.microSessionBudgetSecs)
-                        },
-                    )
-                }
-            }
-
             // Single Capture Strip
             item(key = "hub-quick-capture") {
                 Row(
@@ -208,43 +196,43 @@ fun FragmentHubScreen(
                 ) {
                     FilledTonalButton(
                         onClick = { state.showCameraCaptureModal = true },
-                        shape = SaltContours.Pill,
+                        shape = SaltContours.Control,
                         colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = extColors.energyCobalt.soft,
-                            contentColor = extColors.energyCobalt.onSoft,
+                            containerColor = extColors.subtle,
+                            contentColor = extColors.title,
                         ),
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     ) {
-                        Icon(Icons.Rounded.CameraAlt, null, modifier = Modifier.size(17.dp))
+                        Icon(Icons.Rounded.CameraAlt, null, modifier = Modifier.size(17.dp), tint = extColors.link)
                         Spacer(Modifier.width(6.dp))
                         Text(strings.capturePhoto, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     FilledTonalButton(
                         onClick = { state.showVoiceCaptureModal = true },
-                        shape = SaltContours.Pill,
+                        shape = SaltContours.Control,
                         colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = extColors.energyEmerald.soft,
-                            contentColor = extColors.energyEmerald.onSoft,
+                            containerColor = extColors.subtle,
+                            contentColor = extColors.title,
                         ),
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     ) {
-                        Icon(Icons.Rounded.Mic, null, modifier = Modifier.size(17.dp))
+                        Icon(Icons.Rounded.Mic, null, modifier = Modifier.size(17.dp), tint = extColors.success)
                         Spacer(Modifier.width(6.dp))
                         Text(strings.captureVoice, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     FilledTonalButton(
                         onClick = { state.showQuickTextCaptureModal = true },
-                        shape = SaltContours.Pill,
+                        shape = SaltContours.Control,
                         colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = extColors.energyAmber.soft,
-                            contentColor = extColors.energyAmber.onSoft,
+                            containerColor = extColors.subtle,
+                            contentColor = extColors.title,
                         ),
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     ) {
-                        Icon(Icons.Rounded.EditNote, null, modifier = Modifier.size(17.dp))
+                        Icon(Icons.Rounded.EditNote, null, modifier = Modifier.size(17.dp), tint = extColors.caution)
                         Spacer(Modifier.width(6.dp))
                         Text(strings.captureText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
@@ -255,7 +243,7 @@ fun FragmentHubScreen(
             item(key = "hub-filter-bar") {
                 InboxKindFilterBar(
                     selectedFilter = kindFilter,
-                    onSelectFilter = { kindFilter = it },
+                    onSelectFilter = { state.hubKindFilterIndex = it.ordinal },
                     showArchived = state.showArchivedInbox,
                     onToggleArchived = { state.toggleShowArchivedInbox(it) },
                 )

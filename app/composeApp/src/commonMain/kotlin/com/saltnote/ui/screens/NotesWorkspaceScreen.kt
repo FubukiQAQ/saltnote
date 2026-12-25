@@ -18,6 +18,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -39,6 +40,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.MenuOpen
+import androidx.compose.material.icons.automirrored.rounded.Subject
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -110,16 +112,23 @@ import com.saltnote.ui.components.SaltFloatingPill
 import com.saltnote.ui.components.SaltHairlineDivider
 import com.saltnote.ui.components.SaltHaloCrystalOverlay
 import com.saltnote.ui.components.SaltPanelDurationMs
+import com.saltnote.ui.components.SaltSegment
 import com.saltnote.ui.components.SaltSegmentedPill
 import com.saltnote.ui.components.SaltTrayDrawer
 import com.saltnote.ui.components.SidebarAllMaterialsView
+import com.saltnote.ui.components.displayTitle
+import com.saltnote.ui.components.parseDocumentOutlineHeadings
 import com.saltnote.ui.components.saltPanelEnter
 import com.saltnote.ui.components.saltPanelExit
 import com.saltnote.ui.i18n.LocalSaltStrings
 import com.saltnote.ui.platform.formatUtcTimestamp
+import com.saltnote.ui.state.DocumentLayoutMode
+import com.saltnote.ui.state.DocumentSaveStatus
 import com.saltnote.ui.state.EditorViewMode
+import com.saltnote.ui.state.NotesInspectorTab
 import com.saltnote.ui.state.SaltAppState
 import com.saltnote.ui.state.WindowTier
+import com.saltnote.ui.state.resolveInspectorPaneLayout
 import com.saltnote.ui.theme.SaltContours
 import com.saltnote.ui.theme.SaltEnergyPair
 import com.saltnote.ui.theme.SaltMotion
@@ -250,24 +259,26 @@ fun NotesWorkspaceScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .background(SaltTheme.colors.paper)
                         .padding(
                             start = startPadding,
                             end = endPadding,
                             top = topPadding,
-                            bottom = if (isCanvasOverlayMode) 4.dp else if (isCompact) 8.dp else 10.dp,
+                            bottom = if (isCanvasOverlayMode) 6.dp else 8.dp,
                         ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(if (isCompact) 6.dp else 10.dp),
             ) {
-                SaltFloatingPill(
-                    shape = SaltContours.Pill,
-                    shadowElevation = 3.dp,
+                Surface(
+                    shape = SaltContours.Control,
+                    color = SaltTheme.colors.paper,
+                    border = BorderStroke(1.dp, SaltTheme.colors.divider),
                     modifier = Modifier.weight(1f),
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(42.dp)
+                            .height(40.dp)
                             .padding(horizontal = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -279,6 +290,7 @@ fun NotesWorkspaceScreen(
                                     state.showVaultSidebar = next
                                     if (isMedium && next) {
                                         state.showSaltTray = false
+                                        state.showNotesInspector = false
                                     }
                                 } else {
                                     showSidebarOnCompact = !showSidebarOnCompact
@@ -290,6 +302,7 @@ fun NotesWorkspaceScreen(
                             Icon(
                                 imageVector = if (sidebarVisible) Icons.AutoMirrored.Rounded.MenuOpen else Icons.Rounded.Menu,
                                 contentDescription = strings.toggleSidebarDesc,
+                                tint = SaltTheme.colors.secondary,
                                 modifier = Modifier.size(18.dp),
                             )
                         }
@@ -310,21 +323,52 @@ fun NotesWorkspaceScreen(
                                     state.updatePageTitle(it)
                                 },
                                 singleLine = true,
-                                textStyle = MaterialTheme.typography.titleSmall.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface,
+                                textStyle = SaltTheme.textStyles.uiTitle.copy(
+                                    color = SaltTheme.colors.title,
                                 ),
-                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                cursorBrush = SolidColor(SaltTheme.colors.link),
                                 modifier = Modifier
                                     .weight(1f)
                                     .padding(end = 6.dp),
                             )
 
+                            if (!isCompact && state.editorMode == EditorViewMode.Document) {
+                                val v4 = strings.v4Strings
+                                val saveStatus = state.documentSaveStatus
+                                if (saveStatus != DocumentSaveStatus.Idle) {
+                                    val statusText = when (saveStatus) {
+                                        DocumentSaveStatus.Saving -> v4.saveStatusSaving
+                                        DocumentSaveStatus.SavedLocal -> v4.saveStatusLocalSaved
+                                        DocumentSaveStatus.Failed -> "${v4.saveStatusFailed} · ${v4.retryAction}"
+                                        DocumentSaveStatus.Idle -> ""
+                                    }
+                                    val statusColor = when (saveStatus) {
+                                        DocumentSaveStatus.Failed -> SaltTheme.colors.error
+                                        DocumentSaveStatus.Saving -> SaltTheme.colors.caution
+                                        else -> SaltTheme.colors.tertiary
+                                    }
+                                    Text(
+                                        text = statusText,
+                                        style = SaltTheme.textStyles.meta,
+                                        color = statusColor,
+                                        maxLines = 1,
+                                        modifier = Modifier
+                                            .clip(SaltContours.Micro)
+                                            .then(
+                                                if (saveStatus == DocumentSaveStatus.Failed) {
+                                                    Modifier.clickable { state.retrySavePendingDocument() }
+                                                } else Modifier,
+                                            )
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+
                             if (active.meta.isPrivate) {
                                 Icon(
                                     imageVector = Icons.Rounded.Lock,
                                     contentDescription = strings.privateLabel,
-                                    tint = MaterialTheme.colorScheme.error,
+                                    tint = SaltTheme.colors.error,
                                     modifier = Modifier
                                         .padding(end = 6.dp)
                                         .size(15.dp),
@@ -333,8 +377,8 @@ fun NotesWorkspaceScreen(
                         } else {
                             Text(
                                 text = strings.selectOrCreateNote,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = SaltTheme.textStyles.uiBody,
+                                color = SaltTheme.colors.tertiary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier
@@ -346,7 +390,7 @@ fun NotesWorkspaceScreen(
                 }
 
                 if (active != null) {
-                    SaltSegmentedPill(
+                    SaltSegment(
                         options = listOf(
                             EditorViewMode.Canvas to strings.modeCanvas,
                             EditorViewMode.Document to if (isCompact) labels.modeDocumentCompact else strings.modeDocument,
@@ -354,15 +398,17 @@ fun NotesWorkspaceScreen(
                         ),
                         selected = state.editorMode,
                         onSelect = state::selectEditorMode,
+                        compact = isCompact,
                     )
 
-                    SaltFloatingPill(
-                        shape = SaltContours.Pill,
-                        shadowElevation = 3.dp,
+                    Surface(
+                        shape = SaltContours.Control,
+                        color = SaltTheme.colors.paper,
+                        border = BorderStroke(1.dp, SaltTheme.colors.divider),
                     ) {
                         Row(
                             modifier = Modifier
-                                .height(42.dp)
+                                .height(40.dp)
                                 .padding(horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -385,6 +431,21 @@ fun NotesWorkspaceScreen(
                                         } else {
                                             strings.largeScreenMode
                                         },
+                                        tint = SaltTheme.colors.secondary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+
+                            if (isWideScreen && state.editorMode == EditorViewMode.Document) {
+                                IconButton(
+                                    onClick = { state.toggleNotesInspector() },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.Subject,
+                                        contentDescription = strings.v4Strings.inspectorOutlineTab,
+                                        tint = if (state.showNotesInspector) SaltTheme.colors.link else SaltTheme.colors.secondary,
                                         modifier = Modifier.size(18.dp),
                                     )
                                 }
@@ -393,17 +454,16 @@ fun NotesWorkspaceScreen(
                             if (isWideScreen) {
                                 val trayIconTint by animateColorAsState(
                                     targetValue = if (state.showSaltTray) {
-                                        MaterialTheme.colorScheme.primary
+                                        SaltTheme.colors.link
                                     } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                        SaltTheme.colors.secondary
                                     },
                                     animationSpec = tween(200),
                                 )
                                 IconButton(
                                     onClick = {
-                                        val next = !state.showSaltTray
-                                        state.showSaltTray = next
-                                        if (isMedium && next) {
+                                        state.toggleSaltTrayInNotes()
+                                        if (isMedium && state.showSaltTray) {
                                             state.showVaultSidebar = false
                                         }
                                     },
@@ -499,7 +559,7 @@ fun NotesWorkspaceScreen(
                                         },
                                         onClick = {
                                             showHeaderOverflow = false
-                                            state.studyPlanState.addScopeToActiveOrNewGoal(
+                                            state.requestAddScopeToGoal(
                                                 scopeItem = com.saltnote.bridge.StudyGoalScopeDto.Page(active.meta.pageId),
                                                 defaultGoalTitle = active.meta.title.ifBlank { strings.studyNote },
                                                 successToast = strings.v10RcStrings.plan.addedToPlanToast,
@@ -706,128 +766,171 @@ fun NotesWorkspaceScreen(
                 )
             }
         } else {
-            Row(modifier = Modifier.fillMaxSize()) {
-                AnimatedVisibility(
-                    visible = showWideSidebar,
-                    enter = saltPanelEnter(Alignment.Start),
-                    exit = saltPanelExit(Alignment.Start),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .requiredWidth(sidebarWidth + 24.dp)
-                            .fillMaxHeight()
-                            .padding(12.dp),
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val workspaceWidthDp = maxWidth.value
+                val showInspector = isWideScreen && !state.isImmersiveEditorMode &&
+                    state.showNotesInspector && !state.showSaltTray &&
+                    active != null && state.editorMode == EditorViewMode.Document
+                val inspectorLayout = resolveInspectorPaneLayout(
+                    workspaceWidthDp = workspaceWidthDp - if (showWideSidebar) sidebarWidth.value else 0f,
+                    requestedSplit = state.documentLayoutMode == DocumentLayoutMode.Split,
+                )
+                val dockInspectorInline = showInspector && inspectorLayout.canDockPersistently
+
+                Row(modifier = Modifier.fillMaxSize()) {
+                    AnimatedVisibility(
+                        visible = showWideSidebar,
+                        enter = saltPanelEnter(Alignment.Start),
+                        exit = saltPanelExit(Alignment.Start),
                     ) {
-                        SaltFloatingPill(
-                            shape = SaltContours.Section,
-                            shadowElevation = 6.dp,
-                            modifier = Modifier.fillMaxSize(),
-                        ) {
-                            VaultSidebar(
-                                state = state,
-                                allTags = allVaultTags,
-                                onRequestNewPage = { showNewPageDialog = true },
-                                onRequestDeletePage = { summary ->
-                                    pendingDeletePage = summary.meta.pageId to summary.meta.title
-                                },
-                                onPageSelected = { pid -> state.openPage(pid) },
-                                onChildNavigated = {},
-                                onCollapseSidebar = { state.showVaultSidebar = false },
-                                modifier = Modifier.fillMaxSize(),
-                            )
+                        Row(modifier = Modifier.requiredWidth(sidebarWidth).fillMaxHeight()) {
+                            Surface(
+                                color = SaltTheme.colors.panel,
+                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                            ) {
+                                VaultSidebar(
+                                    state = state,
+                                    allTags = allVaultTags,
+                                    onRequestNewPage = { showNewPageDialog = true },
+                                    onRequestDeletePage = { summary ->
+                                        pendingDeletePage = summary.meta.pageId to summary.meta.title
+                                    },
+                                    onPageSelected = { pid -> state.openPage(pid) },
+                                    onChildNavigated = {},
+                                    onCollapseSidebar = { state.showVaultSidebar = false },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                            Box(Modifier.width(1.dp).fillMaxHeight().background(SaltTheme.colors.divider))
+                        }
+                    }
+
+                    Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                        workspaceHeaderOverlay(
+                            Modifier.fillMaxWidth(),
+                            if (isCompact) 10.dp else 14.dp,
+                            if (isCompact) 10.dp else 14.dp,
+                            if (isCompact) 8.dp else 10.dp,
+                        )
+                        if (!state.isImmersiveEditorMode) {
+                            SaltHairlineDivider()
+                        }
+
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            if (active != null && state.editorMode == EditorViewMode.Materials) {
+                                PageMaterialsView(state, windowTier)
+                            } else if (active != null) {
+                                DocumentEditorView(
+                                    client = state.client,
+                                    pageId = active.meta.pageId,
+                                    pageTitle = active.meta.title,
+                                    markdown = state.editableBody,
+                                    syncVersion = state.syncUiVersion,
+                                    stylusOnlyMode = state.stylusOnlyMode,
+                                    onToggleStylusOnly = { state.stylusOnlyMode = !state.stylusOnlyMode },
+                                    onMarkdownChange = { state.onBodyMarkdownEdited(it) },
+                                    onInsertInlineCanvas = { state.insertInlineCanvasBlock() },
+                                    onTriggerTextHalo = state::triggerTextHalo,
+                                    onInlineStrokePersisted = { state.notifyInlineStrokePersisted() },
+                                    autoPairDelimiters = state.editorAutoPairDelimiters,
+                                    documentSelection = state.activeDocumentSelection,
+                                    onSelectionChanged = { state.activeDocumentSelection = it },
+                                    pageMaterials = state.pageMaterials,
+                                    onInsertMaterialLink = state::insertMaterialLinkIntoActiveDoc,
+                                    onOpenMaterialsTab = { state.selectEditorMode(EditorViewMode.Materials) },
+                                    documents = active.documents,
+                                    activeDocId = state.activeDocId,
+                                    onSwitchDoc = { state.switchDocument(it) },
+                                    onCreateDoc = { state.createDocument() },
+                                    onRenameDoc = { did, title -> state.renameDocument(did, title) },
+                                    onDeleteDoc = { did -> state.deleteDocument(did) },
+                                    layoutMode = state.documentLayoutMode,
+                                    onLayoutModeChange = { state.documentLayoutMode = it },
+                                    splitRatio = state.documentSplitRatio,
+                                    onSplitRatioChange = { state.documentSplitRatio = it },
+                                    isLargeScreenMode = state.isDocumentLargeScreenMode,
+                                    onToggleLargeScreenMode = { state.isDocumentLargeScreenMode = !state.isDocumentLargeScreenMode },
+                                    isCompact = isCompact,
+                                    windowTier = windowTier,
+                                    useMonoSource = state.editorUseMonoSource,
+                                    onToggleMonoSource = { state.editorUseMonoSource = it },
+                                    readingFace = state.appearancePrefs.reading,
+                                    onSelectReadingFace = state::setReadingFace,
+                                    autoFocusNewDoc = state.pendingNewDocAutoFocusPageId == active.meta.pageId,
+                                    onAutoFocusConsumed = { state.pendingNewDocAutoFocusPageId = null },
+                                    externalJumpLine = state.pendingOutlineScrollLine,
+                                    onExternalJumpConsumed = { state.pendingOutlineScrollLine = null },
+                                )
+                            }
+
+                            state.activeCrystal?.let { crystal ->
+                                SaltHaloCrystalOverlay(
+                                    bubble = crystal,
+                                    onToggleCollapse = { state.toggleCrystalCollapsed() },
+                                    onDeleteHalo = { state.deleteActiveCrystalHalo() },
+                                    onCloseAndCancel = { state.closeCrystalBubble() },
+                                    onFuseIntoBody = { state.fuseActiveCrystalIntoBody() },
+                                    onImportCards = { state.importCrystalDraftCardsToFsrs() },
+                                    onRemoveDraftCard = { idx -> state.removeCrystalDraftCard(idx) },
+                                    onSendFollowUp = { state.sendHaloFollowUp(it) },
+                                    onQuickAction = { state.sendHaloFollowUp("", quickAction = it) },
+                                    onCrystallizeCards = state::crystallizeMisconceptionCards,
+                                    onOpenCitation = { state.openPage(it) },
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(top = 72.dp, end = 16.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = dockInspectorInline,
+                        enter = saltPanelEnter(Alignment.End),
+                        exit = saltPanelExit(Alignment.End),
+                    ) {
+                        NotesRightInspectorPane(
+                            state = state,
+                            isOverlay = false,
+                            onClose = { state.showNotesInspector = false },
+                            modifier = Modifier.requiredWidth(inspectorLayout.widthDp.dp).fillMaxHeight(),
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = showWideTray,
+                        enter = saltPanelEnter(Alignment.End),
+                        exit = saltPanelExit(Alignment.End),
+                    ) {
+                        Row(modifier = Modifier.requiredWidth(312.dp).fillMaxHeight()) {
+                            Box(Modifier.width(1.dp).fillMaxHeight().background(SaltTheme.colors.divider))
+                            Surface(
+                                color = SaltTheme.colors.panel,
+                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                            ) {
+                                SaltTrayDrawer(
+                                    state = state,
+                                    onClose = { state.toggleSaltTrayInNotes() },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
                         }
                     }
                 }
 
-                Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    workspaceHeaderOverlay(
-                        Modifier.fillMaxWidth(),
-                        if (isCompact) 10.dp else 14.dp,
-                        if (isCompact) 10.dp else 14.dp,
-                        if (isCompact) 8.dp else 10.dp,
-                    )
-
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        if (active != null && state.editorMode == EditorViewMode.Materials) {
-                            PageMaterialsView(state, windowTier)
-                        } else if (active != null) {
-                            DocumentEditorView(
-                                client = state.client,
-                                pageId = active.meta.pageId,
-                                markdown = state.editableBody,
-                                syncVersion = state.syncUiVersion,
-                                stylusOnlyMode = state.stylusOnlyMode,
-                                onToggleStylusOnly = { state.stylusOnlyMode = !state.stylusOnlyMode },
-                                onMarkdownChange = { state.onBodyMarkdownEdited(it) },
-                                onInsertInlineCanvas = { state.insertInlineCanvasBlock() },
-                                onTriggerTextHalo = state::triggerTextHalo,
-                                onInlineStrokePersisted = { state.notifyInlineStrokePersisted() },
-                                autoPairDelimiters = state.editorAutoPairDelimiters,
-                                documentSelection = state.activeDocumentSelection,
-                                onSelectionChanged = { state.activeDocumentSelection = it },
-                                pageMaterials = state.pageMaterials,
-                                onInsertMaterialLink = state::insertMaterialLinkIntoActiveDoc,
-                                onOpenMaterialsTab = { state.selectEditorMode(EditorViewMode.Materials) },
-                                documents = active.documents,
-                                activeDocId = state.activeDocId,
-                                onSwitchDoc = { state.switchDocument(it) },
-                                onCreateDoc = { state.createDocument() },
-                                onRenameDoc = { did, title -> state.renameDocument(did, title) },
-                                onDeleteDoc = { did -> state.deleteDocument(did) },
-                                layoutMode = state.documentLayoutMode,
-                                onLayoutModeChange = { state.documentLayoutMode = it },
-                                splitRatio = state.documentSplitRatio,
-                                onSplitRatioChange = { state.documentSplitRatio = it },
-                                isLargeScreenMode = state.isDocumentLargeScreenMode,
-                                onToggleLargeScreenMode = { state.isDocumentLargeScreenMode = !state.isDocumentLargeScreenMode },
-                                isCompact = isCompact,
-                            )
-                        }
-
-                        state.activeCrystal?.let { crystal ->
-                            SaltHaloCrystalOverlay(
-                                bubble = crystal,
-                                onToggleCollapse = { state.toggleCrystalCollapsed() },
-                                onDeleteHalo = { state.deleteActiveCrystalHalo() },
-                                onCloseAndCancel = { state.closeCrystalBubble() },
-                                onFuseIntoBody = { state.fuseActiveCrystalIntoBody() },
-                                onImportCards = { state.importCrystalDraftCardsToFsrs() },
-                                onRemoveDraftCard = { idx -> state.removeCrystalDraftCard(idx) },
-                                onSendFollowUp = { state.sendHaloFollowUp(it) },
-                                onQuickAction = { state.sendHaloFollowUp("", quickAction = it) },
-                                onCrystallizeCards = state::crystallizeMisconceptionCards,
-                                onOpenCitation = { state.openPage(it) },
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(top = 72.dp, end = 16.dp),
-                            )
-                        }
-                    }
-                }
-
+                // Overlay inspector when window width cannot persistently fit both split panes & inspector
                 AnimatedVisibility(
-                    visible = showWideTray,
+                    visible = showInspector && !dockInspectorInline,
                     enter = saltPanelEnter(Alignment.End),
                     exit = saltPanelExit(Alignment.End),
+                    modifier = Modifier.align(Alignment.TopEnd),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .requiredWidth(324.dp)
-                            .fillMaxHeight()
-                            .padding(12.dp),
-                    ) {
-                        SaltFloatingPill(
-                            shape = SaltContours.Section,
-                            shadowElevation = 6.dp,
-                            modifier = Modifier.fillMaxSize(),
-                        ) {
-                            SaltTrayDrawer(
-                                state = state,
-                                onClose = { state.showSaltTray = false },
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                    }
+                    NotesRightInspectorPane(
+                        state = state,
+                        isOverlay = true,
+                        onClose = { state.showNotesInspector = false },
+                        modifier = Modifier.requiredWidth(inspectorLayout.widthDp.dp).fillMaxHeight(),
+                    )
                 }
             }
         }
@@ -897,6 +1000,7 @@ fun NotesWorkspaceScreen(
 
     if (showNewPageDialog) {
         NewPageDialog(
+            isCompact = isCompact,
             onDismiss = { showNewPageDialog = false },
             onCreate = { title, mode, isPrivate, tags ->
                 state.createNewPage(title, mode, isPrivate, tags)
@@ -1466,9 +1570,178 @@ private fun SidebarChildItemRow(
 }
 
 @Composable
+private fun NotesRightInspectorPane(
+    state: SaltAppState,
+    isOverlay: Boolean,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val strings = LocalSaltStrings.current
+    val v4 = strings.v4Strings
+    val colors = SaltTheme.colors
+    val headings = remember(state.editableBody) { parseDocumentOutlineHeadings(state.editableBody) }
+    val activePageId = state.activePage?.meta?.pageId
+    val pageCards = remember(state.allCards.toList(), activePageId) {
+        if (activePageId == null) emptyList() else state.allCards.filter { it.pageId == activePageId }
+    }
+
+    Surface(
+        modifier = modifier,
+        color = colors.panel,
+        shadowElevation = if (isOverlay) 10.dp else 0.dp,
+    ) {
+        Row(modifier = Modifier.fillMaxSize()) {
+            Box(Modifier.width(1.dp).fillMaxHeight().background(colors.divider))
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    SaltSegment(
+                        options = listOf(
+                            NotesInspectorTab.Outline to v4.inspectorOutlineTab,
+                            NotesInspectorTab.Related to v4.inspectorRelatedTab,
+                        ),
+                        selected = state.activeInspectorTab,
+                        onSelect = { state.activeInspectorTab = it },
+                    )
+                    IconButton(onClick = onClose, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = strings.close, tint = colors.secondary, modifier = Modifier.size(16.dp))
+                    }
+                }
+                SaltHairlineDivider()
+
+                when (state.activeInspectorTab) {
+                    NotesInspectorTab.Outline -> {
+                        if (headings.isEmpty()) {
+                            Text(
+                                text = v4.inspectorEmptyOutlineHint,
+                                style = SaltTheme.textStyles.meta,
+                                color = colors.tertiary,
+                                modifier = Modifier.padding(vertical = 8.dp),
+                            )
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                items(headings, key = { "${it.lineIndex}-${it.text}" }) { h ->
+                                    Text(
+                                        text = h.text,
+                                        style = SaltTheme.textStyles.uiBody.copy(
+                                            fontWeight = if (h.level == 1) FontWeight.SemiBold else FontWeight.Normal,
+                                        ),
+                                        color = if (h.level == 1) colors.title else colors.body,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(SaltContours.Control)
+                                            .clickable { state.pendingOutlineScrollLine = h.lineIndex }
+                                            .padding(start = ((h.level - 1) * 12 + 6).dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    NotesInspectorTab.Related -> {
+                        val materials = state.pageMaterials.toList()
+                        val hasAnything = materials.isNotEmpty() || pageCards.isNotEmpty() || state.relatedSparks.isNotEmpty()
+                        if (!hasAnything) {
+                            Text(
+                                text = v4.inspectorEmptyRelatedHint,
+                                style = SaltTheme.textStyles.meta,
+                                color = colors.tertiary,
+                                modifier = Modifier.padding(vertical = 8.dp),
+                            )
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                if (materials.isNotEmpty()) {
+                                    item(key = "rel-mat-header") {
+                                        Text(
+                                            text = "${strings.v05BetaStrings.modeMaterials} (${materials.size})",
+                                            style = SaltTheme.textStyles.meta.saltTabularNums(),
+                                            color = colors.secondary,
+                                        )
+                                    }
+                                    items(materials, key = { it.material.materialId }) { item ->
+                                        Surface(
+                                            onClick = { state.openMaterial(item) },
+                                            shape = SaltContours.Control,
+                                            color = colors.card,
+                                            border = BorderStroke(1.dp, colors.divider),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Icon(Icons.Rounded.FolderOpen, null, tint = colors.link, modifier = Modifier.size(16.dp))
+                                                Text(
+                                                    text = item.material.displayTitle(),
+                                                    style = SaltTheme.textStyles.uiBody,
+                                                    color = colors.body,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                if (pageCards.isNotEmpty()) {
+                                    item(key = "rel-cards-summary") {
+                                        Surface(
+                                            onClick = {
+                                                state.activePage?.meta?.let { m ->
+                                                    state.startFocusedMicroReview(m.pageId, null, m.title.ifBlank { strings.studyNote })
+                                                }
+                                            },
+                                            shape = SaltContours.Control,
+                                            color = colors.subtle,
+                                            border = BorderStroke(1.dp, colors.divider),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                            ) {
+                                                Text(strings.navReview, style = SaltTheme.textStyles.uiBody, color = colors.title)
+                                                Text(
+                                                    "${pageCards.size}",
+                                                    style = SaltTheme.textStyles.meta.saltTabularNums(),
+                                                    color = colors.link,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 internal fun NewPageDialog(
     onDismiss: () -> Unit,
     onCreate: (title: String, mode: String, isPrivate: Boolean, tags: List<String>) -> Unit,
+    isCompact: Boolean = false,
 ) {
     val strings = LocalSaltStrings.current
     val colors = SaltTheme.colors
@@ -1513,6 +1786,13 @@ internal fun NewPageDialog(
                         onClick = { mode = "journal" },
                         label = { Text(strings.journalCanvas) },
                         energy = colors.energyAmber,
+                    )
+                }
+                if (isCompact && mode == "journal") {
+                    Text(
+                        text = strings.v4Strings.mobileBrowseCanvasNotice,
+                        style = SaltTheme.textStyles.meta,
+                        color = colors.caution,
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {

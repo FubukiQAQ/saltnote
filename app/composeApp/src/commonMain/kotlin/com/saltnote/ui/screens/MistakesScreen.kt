@@ -101,7 +101,7 @@ fun MistakesDialog(
                                     retryMistakeIds = targetIds,
                                 )
                             },
-                            shape = SaltContours.Pill,
+                            shape = SaltContours.Control,
                         ) {
                             Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.size(4.dp))
@@ -172,9 +172,9 @@ fun MistakesDialog(
                             }
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = SaltContours.Card,
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                border = BorderStroke(1.dp, stageColor.border),
+                                shape = SaltContours.Block,
+                                color = colors.card,
+                                border = BorderStroke(1.dp, colors.divider),
                             ) {
                                 Column(
                                     modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -216,7 +216,7 @@ fun MistakesDialog(
                                     }
                                     Text(
                                         text = item.promptPreview,
-                                        style = MaterialTheme.typography.bodyMedium,
+                                        style = SaltTheme.textStyles.activeReading(SaltTheme.readingFace),
                                         maxLines = 3,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -239,7 +239,7 @@ fun MistakesDialog(
                                                     retryMistakeIds = listOf(item.mistakeId),
                                                 )
                                             },
-                                            shape = SaltContours.Pill,
+                                            shape = SaltContours.Control,
                                             modifier = Modifier.heightIn(min = 36.dp),
                                         ) { Text(e.startMistakeRetryAction) }
                                         TextButton(
@@ -247,7 +247,7 @@ fun MistakesDialog(
                                                 val nextDate = currentDayWindow(dayOffset = 3).localDate
                                                 mState.recordAction(item, MistakeEventKindDto.Deferred, nextRetryDate = nextDate)
                                             },
-                                            shape = SaltContours.Pill,
+                                            shape = SaltContours.Control,
                                         ) {
                                             Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.size(4.dp))
@@ -256,7 +256,7 @@ fun MistakesDialog(
                                         if (item.stage == MistakeStageDto.Archived || item.stage == MistakeStageDto.Mastered) {
                                             TextButton(
                                                 onClick = { mState.recordAction(item, MistakeEventKindDto.Restarted) },
-                                                shape = SaltContours.Pill,
+                                                shape = SaltContours.Control,
                                             ) {
                                                 Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                                 Spacer(Modifier.size(4.dp))
@@ -265,7 +265,7 @@ fun MistakesDialog(
                                         } else {
                                             TextButton(
                                                 onClick = { mState.recordAction(item, MistakeEventKindDto.Archived) },
-                                                shape = SaltContours.Pill,
+                                                shape = SaltContours.Control,
                                             ) {
                                                 Icon(Icons.Rounded.Archive, contentDescription = null, modifier = Modifier.size(16.dp))
                                                 Spacer(Modifier.size(4.dp))
@@ -278,7 +278,7 @@ fun MistakesDialog(
                                                 state.selectedTab = NavTab.Notes
                                                 state.openPage(item.pageId)
                                             },
-                                            shape = SaltContours.Pill,
+                                            shape = SaltContours.Control,
                                         ) {
                                             Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.size(4.dp))

@@ -61,6 +61,11 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> SaltResult<()> {
         f.write_all(&encode(value)?)
             .and_then(|_| f.sync_all())
             .map_err(write_error)?;
+        drop(f);
+        #[cfg(windows)]
+        if path.exists() {
+            fs::remove_file(path).map_err(write_error)?;
+        }
         fs::rename(&temp, path).map_err(write_error)
     })();
     if result.is_err() {
@@ -685,10 +690,10 @@ fn stage_restore(
             let source = unpack.path().join(object_path(hash)?);
             let destination = vault.asset_abs_path_checked(rel)?;
             fs::create_dir_all(destination.parent().unwrap()).map_err(write_error)?;
-            fs::copy(&source, &destination).map_err(write_error)?;
-            File::open(&destination)
-                .and_then(|f| f.sync_all())
-                .map_err(write_error)?;
+            let mut src = File::open(&source).map_err(write_error)?;
+            let mut dst = File::create(&destination).map_err(write_error)?;
+            io::copy(&mut src, &mut dst).map_err(write_error)?;
+            dst.sync_all().map_err(write_error)?;
         }
         if !links.is_empty() {
             let dir = vault.paths().local_dir().join("restored_local_links");

@@ -13,6 +13,175 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+enum class GoalPrivacyStatus {
+    Public,
+    Private,
+    Unknown,
+}
+
+data class SafeGoalSummary(
+    val goalId: String,
+    val status: StudyGoalStatusDto,
+    val privacy: GoalPrivacyStatus,
+    val publicTitle: String?,
+    val dailyMinutes: Int,
+    val targetDate: String?,
+) {
+    val isPrivateOrUnknown: Boolean
+        get() = privacy != GoalPrivacyStatus.Public
+
+    fun displayTitle(hiddenLabel: String): String =
+        if (privacy == GoalPrivacyStatus.Public && !publicTitle.isNullOrBlank()) {
+            publicTitle
+        } else {
+            hiddenLabel
+        }
+}
+
+data class PendingAddScopeRequest(
+    val scopeItem: StudyGoalScopeDto,
+    val defaultGoalTitle: String,
+    val successToast: String,
+)
+
+private fun PageSummaryDto.isMarkedPrivate(): Boolean =
+    meta.isPrivate || meta.tags.any { it.trim().trimStart('#').equals("private", ignoreCase = true) }
+
+/**
+ * Authoritatively evaluates per-goal privacy independent of today's budget shares,
+ * selected filter chips, inactive weekdays, or start dates. Fails closed (`Unknown`)
+ * whenever required local metadata (`pages` or `materials`) is unavailable.
+ */
+fun resolveGoalSafeSummaries(
+    goals: List<StudyGoalDto>,
+    pages: List<PageSummaryDto>?,
+    materials: List<MaterialItemViewDto>?,
+    cards: List<ReviewCardViewDto>? = null,
+    privateMaterialIds: Set<String> = emptySet(),
+    budgetShares: List<GoalBudgetShareDto> = emptyList(),
+): Map<String, SafeGoalSummary> {
+    val shareByGoalId = budgetShares.associateBy { it.goalId }
+    val pageById = pages?.associateBy { it.meta.pageId }
+    val materialById = materials?.associateBy { it.material.materialId }
+    val privateMaterialIdsFromCards = if (pageById != null && cards != null) {
+        cards.mapNotNull { card ->
+            val mid = card.materialId ?: return@mapNotNull null
+            if (pageById[card.pageId]?.isMarkedPrivate() == true) mid else null
+        }.toSet()
+    } else {
+        emptySet()
+    }
+    val allPrivateMaterialIds = privateMaterialIds + privateMaterialIdsFromCards
+
+    return goals.associate { goal ->
+        val share = shareByGoalId[goal.goalId]
+        val allScopes = goal.scopes + goal.conflictCandidates.flatMap { it.goal.scopes }
+        val privacy = when {
+            share?.isPrivate == true -> GoalPrivacyStatus.Private
+            pages == null || materials == null -> GoalPrivacyStatus.Unknown
+            else -> {
+                var isPriv = false
+                for (scope in allScopes) {
+                    when (scope) {
+                        is StudyGoalScopeDto.Page -> {
+                            val page = pageById?.get(scope.pageId)
+                            if (page?.isMarkedPrivate() == true) {
+                                isPriv = true
+                                break
+                            }
+                        }
+                        is StudyGoalScopeDto.Tag -> {
+                            val norm = scope.tag.trim().trimStart('#').lowercase()
+                            if (norm == "private" || pages.any { p ->
+                                    p.isMarkedPrivate() && p.meta.tags.any {
+                                        it.trim().trimStart('#').lowercase() == norm
+                                    }
+                                }
+                            ) {
+                                isPriv = true
+                                break
+                            }
+                        }
+                        is StudyGoalScopeDto.Material -> {
+                            val mat = materialById?.get(scope.materialId)
+                            val ownerPrivate = mat != null && (mat.pageIsPrivate || pageById?.get(mat.material.pageId)?.isMarkedPrivate() == true)
+                            val cardPrivate = scope.materialId in allPrivateMaterialIds
+                            if (ownerPrivate || cardPrivate) {
+                                isPriv = true
+                                break
+                            }
+                        }
+                    }
+                }
+                if (isPriv) GoalPrivacyStatus.Private else GoalPrivacyStatus.Public
+            }
+        }
+        goal.goalId to SafeGoalSummary(
+            goalId = goal.goalId,
+            status = goal.status,
+            privacy = privacy,
+            publicTitle = if (privacy == GoalPrivacyStatus.Public) goal.title else null,
+            dailyMinutes = goal.dailyMinutes,
+            targetDate = goal.targetDate,
+        )
+    }
+}
+
+/**
+ * Merges edited page & material selections into [originalScopes] without dropping
+ * `Tag` scopes, `Material.sourceHash`, or `Material.ranges`. When nothing in
+ * [selectedPageIds] / [selectedMaterialIds] changes, the output equals [originalScopes]
+ * item-for-item.
+ */
+fun mergeStudyGoalScopes(
+    originalScopes: List<StudyGoalScopeDto>,
+    selectedPageIds: Set<String>,
+    selectedMaterialIds: Set<String>,
+    availableMaterialsById: Map<String, MaterialItemViewDto> = emptyMap(),
+): List<StudyGoalScopeDto> {
+    val keptPageIds = mutableSetOf<String>()
+    val keptMaterialIds = mutableSetOf<String>()
+    val result = mutableListOf<StudyGoalScopeDto>()
+
+    for (scope in originalScopes) {
+        when (scope) {
+            is StudyGoalScopeDto.Page -> {
+                if (scope.pageId in selectedPageIds) {
+                    result.add(scope)
+                    keptPageIds.add(scope.pageId)
+                }
+            }
+            is StudyGoalScopeDto.Material -> {
+                if (scope.materialId in selectedMaterialIds) {
+                    result.add(scope)
+                    keptMaterialIds.add(scope.materialId)
+                }
+            }
+            is StudyGoalScopeDto.Tag -> {
+                result.add(scope)
+            }
+        }
+    }
+
+    for (pageId in selectedPageIds) {
+        if (pageId !in keptPageIds) {
+            result.add(StudyGoalScopeDto.Page(pageId))
+        }
+    }
+    for (materialId in selectedMaterialIds) {
+        if (materialId !in keptMaterialIds) {
+            val mat = availableMaterialsById[materialId]
+            result.add(
+                StudyGoalScopeDto.Material(
+                    materialId = materialId,
+                    sourceHash = mat?.material?.assetHash.orEmpty(),
+                ),
+            )
+        }
+    }
+    return result
+}
+
 class StudyPlanState internal constructor(
     private val scope: CoroutineScope,
     private var clientProvider: () -> SaltNoteClient,
@@ -20,6 +189,10 @@ class StudyPlanState internal constructor(
     private val onVaultMutated: () -> Unit,
 ) {
     var goals by mutableStateOf<List<StudyGoalDto>>(emptyList())
+        private set
+    var goalSafeSummaries by mutableStateOf<Map<String, SafeGoalSummary>>(emptyMap())
+        private set
+    var lastUpdatedUtc by mutableStateOf<Long?>(null)
         private set
     var selectedGoalIds by mutableStateOf<List<String>>(emptyList())
         private set
@@ -46,9 +219,19 @@ class StudyPlanState internal constructor(
     val conflictingGoals: List<StudyGoalDto>
         get() = goals.filter { it.conflictCandidates.isNotEmpty() }
 
+    fun safeGoalSummary(goalId: String): SafeGoalSummary? = goalSafeSummaries[goalId]
+
+    fun safeGoalTitle(goalId: String, hiddenLabel: String): String =
+        goalSafeSummaries[goalId]?.displayTitle(hiddenLabel) ?: hiddenLabel
+
+    fun isGoalPrivateOrUnknown(goalId: String): Boolean =
+        goalSafeSummaries[goalId]?.isPrivateOrUnknown != false
+
     internal fun rebindClient(provider: () -> SaltNoteClient) {
         clientProvider = provider
         goals = emptyList()
+        goalSafeSummaries = emptyMap()
+        lastUpdatedUtc = null
         selectedGoalIds = emptyList()
         dayPreview = null
         weekPreview = null
@@ -59,6 +242,14 @@ class StudyPlanState internal constructor(
         errorMessage = null
     }
 
+    private data class PlanRefreshPayload(
+        val goals: List<StudyGoalDto>,
+        val effectiveSelected: List<String>,
+        val preview: DayPlanPreviewDto,
+        val safeSummaries: Map<String, SafeGoalSummary>,
+        val updatedAtUtc: Long,
+    )
+
     fun refresh() {
         val client = clientProvider()
         isLoading = true
@@ -66,6 +257,20 @@ class StudyPlanState internal constructor(
             runCatching {
                 withContext(Dispatchers.IO) {
                     val loadedGoals = client.listStudyGoals()
+                    val loadedPages = runCatching { client.listPages() }.getOrNull()
+                    val loadedMaterials = runCatching { client.listAllMaterials() }.getOrNull()
+                    val scopedMaterialIds = loadedGoals
+                        .flatMap { it.scopes + it.conflictCandidates.flatMap { c -> c.goal.scopes } }
+                        .filterIsInstance<StudyGoalScopeDto.Material>()
+                        .map { it.materialId }
+                        .distinct()
+                    val privateMaterialIds = scopedMaterialIds.filter { mid ->
+                        runCatching {
+                            client.listMaterialBacklinks(
+                                ListMaterialBacklinksRequest(materialId = mid, includePrivate = true),
+                            ).items.any { it.isPrivateSource }
+                        }.getOrDefault(false)
+                    }.toSet()
                     val activeIdSet = loadedGoals
                         .filter { it.status == StudyGoalStatusDto.Active }
                         .map { it.goalId }
@@ -77,15 +282,43 @@ class StudyPlanState internal constructor(
                         dayWindow = window,
                         budgetSeconds = budgetOverrideMinutes?.let { it * 60 },
                     )
-                    Triple(loadedGoals, effectiveSelected, preview)
+                    val summaries = resolveGoalSafeSummaries(
+                        goals = loadedGoals,
+                        pages = loadedPages,
+                        materials = loadedMaterials,
+                        privateMaterialIds = privateMaterialIds,
+                        budgetShares = preview.goalBudgetShares,
+                    )
+                    PlanRefreshPayload(
+                        goals = loadedGoals,
+                        effectiveSelected = effectiveSelected,
+                        preview = preview,
+                        safeSummaries = summaries,
+                        updatedAtUtc = currentUtcMillis(),
+                    )
                 }
-            }.onSuccess { (loadedGoals, effectiveSelected, preview) ->
-                goals = loadedGoals
-                selectedGoalIds = effectiveSelected
-                dayPreview = preview
+            }.onSuccess { payload ->
+                if (client !== clientProvider()) return@onSuccess
+                goals = payload.goals
+                selectedGoalIds = payload.effectiveSelected
+                dayPreview = payload.preview
+                goalSafeSummaries = payload.safeSummaries
+                lastUpdatedUtc = payload.updatedAtUtc
                 errorMessage = null
                 isLoading = false
             }.onFailure { err ->
+                if (client !== clientProvider()) return@onFailure
+                // Fail closed: mask goal titles when refresh fails so private goals cannot leak
+                goalSafeSummaries = goals.associate { goal ->
+                    goal.goalId to SafeGoalSummary(
+                        goalId = goal.goalId,
+                        status = goal.status,
+                        privacy = GoalPrivacyStatus.Unknown,
+                        publicTitle = null,
+                        dailyMinutes = goal.dailyMinutes,
+                        targetDate = goal.targetDate,
+                    )
+                }
                 errorMessage = err.message
                 isLoading = false
             }
@@ -177,6 +410,26 @@ class StudyPlanState internal constructor(
                 onNotify(err.message ?: "Conflict resolution failed")
             }
         }
+    }
+
+    fun addScopeToGoal(
+        goalId: String,
+        scopeItem: StudyGoalScopeDto,
+        successToast: String,
+        onCompleted: () -> Unit = {},
+    ) {
+        val existing = goals.firstOrNull { it.goalId == goalId } ?: return
+        if (existing.scopes.contains(scopeItem)) {
+            onNotify(successToast)
+            onCompleted()
+            return
+        }
+        saveGoal(
+            goal = existing.copy(scopes = existing.scopes + scopeItem),
+            expectedRevision = existing.revision,
+            successToast = successToast,
+            onSaved = { onCompleted() },
+        )
     }
 
     fun addScopeToActiveOrNewGoal(

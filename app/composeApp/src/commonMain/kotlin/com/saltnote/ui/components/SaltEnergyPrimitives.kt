@@ -205,7 +205,24 @@ fun SaltFacetIcon(
     containerSize: Dp = 32.dp,
     iconSize: Dp = 17.dp,
     active: Boolean = true,
+    monochrome: Boolean = false,
 ) {
+    if (monochrome) {
+        val bg = if (active) SaltTheme.colors.selected else SaltTheme.colors.subtle
+        val fg = if (active) SaltTheme.colors.onSelected else SaltTheme.colors.secondary
+        Box(
+            modifier = modifier.size(containerSize).clip(SaltContours.Control).background(bg),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.size(iconSize),
+                tint = fg,
+            )
+        }
+        return
+    }
     val background = if (active) energy.soft else SaltTheme.colors.surfaceSubtle
     Box(
         modifier = modifier.size(containerSize).clip(SaltContours.Badge).background(background),

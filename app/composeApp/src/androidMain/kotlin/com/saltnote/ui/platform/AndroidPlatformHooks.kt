@@ -14,6 +14,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
+import androidx.compose.foundation.isSystemInDarkTheme
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas as AndroidCanvas
@@ -117,7 +119,13 @@ import com.saltnote.compose.R
 import com.saltnote.ui.components.SaltFilterChip
 import com.saltnote.ui.components.StrokeGeometry
 import com.saltnote.ui.i18n.SaltStrings
+import com.saltnote.ui.theme.APPEARANCE_KEY_MODE
+import com.saltnote.ui.theme.APPEARANCE_KEY_READING
+import com.saltnote.ui.theme.AppearancePrefs
+import com.saltnote.ui.theme.AppearanceStore
 import com.saltnote.ui.theme.SaltFontFamilies
+import com.saltnote.ui.theme.parseAppearanceMode
+import com.saltnote.ui.theme.parseReadingFace
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -148,10 +156,53 @@ private val cachedAndroidFontFamilies: SaltFontFamilies by lazy {
                 Font(R.font.jetbrains_mono_semibold, FontWeight.SemiBold),
             )
         }.getOrDefault(FontFamily.Monospace),
+        headingCjk = FontFamily.Serif,
+        bodyCjk = FontFamily.SansSerif,
+        displayLatin = FontFamily.Serif,
     )
 }
 
 actual fun platformSaltFontFamilies(): SaltFontFamilies = cachedAndroidFontFamilies
+
+private val androidAppearanceStore: AppearanceStore = object : AppearanceStore {
+    override fun load(): AppearancePrefs {
+        if (!AndroidPlatformContext.isInitialized()) return AppearancePrefs()
+        return runCatching {
+            val prefs = AndroidPlatformContext.appContext
+                .getSharedPreferences(SALT_ANDROID_PREFS, Context.MODE_PRIVATE)
+            AppearancePrefs(
+                mode = parseAppearanceMode(prefs.getString(APPEARANCE_KEY_MODE, null)),
+                reading = parseReadingFace(prefs.getString(APPEARANCE_KEY_READING, null)),
+            )
+        }.getOrDefault(AppearancePrefs())
+    }
+
+    override fun save(prefs: AppearancePrefs): Result<Unit> = runCatching {
+        check(AndroidPlatformContext.isInitialized()) { "AndroidPlatformContext not initialized" }
+        val ok = AndroidPlatformContext.appContext
+            .getSharedPreferences(SALT_ANDROID_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(APPEARANCE_KEY_MODE, prefs.mode.key)
+            .putString(APPEARANCE_KEY_READING, prefs.reading.key)
+            .commit()
+        check(ok) { "SharedPreferences commit failed" }
+    }
+}
+
+actual fun platformAppearanceStore(): AppearanceStore = androidAppearanceStore
+
+actual fun platformSystemDarkTheme(): Boolean? {
+    if (!AndroidPlatformContext.isInitialized()) return null
+    val nightMask = AndroidPlatformContext.appContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+    return when (nightMask) {
+        Configuration.UI_MODE_NIGHT_YES -> true
+        Configuration.UI_MODE_NIGHT_NO -> false
+        else -> null
+    }
+}
+
+@Composable
+actual fun rememberPlatformSystemDarkTheme(): Boolean = isSystemInDarkTheme()
 
 object AndroidPlatformContext {
     lateinit var appContext: Context
@@ -200,6 +251,8 @@ actual fun systemLanguageTag(): String {
 }
 
 actual fun isDesktopPlatform(): Boolean = false
+
+actual fun isMacOsPlatform(): Boolean = false
 
 @Composable
 actual fun PlatformBackHandler(enabled: Boolean, onBack: () -> Unit) {

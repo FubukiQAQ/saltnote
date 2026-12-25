@@ -308,7 +308,7 @@ jobs:
           case "$TAG" in
             *-alpha|*-alpha.*) TITLE="SaltNote Alpha ($TAG)"; PRERELEASE_FLAG="--prerelease" ;;
             *-beta|*-beta.*) TITLE="SaltNote Beta ($TAG)"; PRERELEASE_FLAG="--prerelease" ;;
-            *-rc|*-rc.*) TITLE="SaltNote Release Candidate ($TAG)"; PRERELEASE_FLAG="--prerelease" ;;
+            *-rc|*-rc.*|*-RC|*-RC.*) TITLE="SaltNote Release Candidate ($TAG)"; PRERELEASE_FLAG="--prerelease" ;;
           esac
 
           NOTES_FILE="$(mktemp)"

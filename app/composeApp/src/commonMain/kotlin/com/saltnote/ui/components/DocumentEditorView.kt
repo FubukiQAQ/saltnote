@@ -20,10 +20,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -101,6 +104,9 @@ import com.saltnote.bridge.StrokeSample
 import com.saltnote.ui.i18n.LocalSaltStrings
 import com.saltnote.ui.platform.PlatformInkSurface
 import com.saltnote.ui.state.DocumentLayoutMode
+import com.saltnote.ui.state.WindowTier
+import com.saltnote.ui.state.resolveDocumentSplitLayout
+import com.saltnote.ui.theme.ReadingFace
 import com.saltnote.ui.theme.SaltContours
 import com.saltnote.ui.theme.SaltTheme
 import kotlinx.coroutines.Dispatchers
@@ -206,15 +212,28 @@ fun DocumentEditorView(
     isLargeScreenMode: Boolean = false,
     onToggleLargeScreenMode: () -> Unit = {},
     isCompact: Boolean = false,
+    pageTitle: String = "",
+    windowTier: WindowTier = if (isCompact) WindowTier.Compact else WindowTier.Expanded,
+    useMonoSource: Boolean = false,
+    onToggleMonoSource: (Boolean) -> Unit = {},
+    readingFace: ReadingFace = SaltTheme.readingFace,
+    onSelectReadingFace: (ReadingFace) -> Unit = {},
+    autoFocusNewDoc: Boolean = false,
+    onAutoFocusConsumed: () -> Unit = {},
+    externalJumpLine: Int? = null,
+    onExternalJumpConsumed: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalSaltStrings.current
+    val v4 = strings.v4Strings
+    val colors = SaltTheme.colors
     val visibleDocs = remember(documents, activeDocId) {
         val activeOnly = documents.filter { !it.deleted }
         activeOnly.ifEmpty { listOf(PageDocumentSnapshotDto(docId = activeDocId, title = "")) }
     }
     var renamingDoc by remember { mutableStateOf<PageDocumentSnapshotDto?>(null) }
     var deletingDoc by remember { mutableStateOf<PageDocumentSnapshotDto?>(null) }
+    var isEditorFocused by remember { mutableStateOf(false) }
     val escapeFocusRequester = remember { FocusRequester() }
     val editorFocusRequester = remember(pageId, activeDocId) { FocusRequester() }
     var textFieldValue by remember(pageId, activeDocId) {
@@ -250,9 +269,23 @@ fun DocumentEditorView(
         updateEditorValue(processAutoPairEdit(textFieldValue, value, autoPairDelimiters))
     }
 
+    // One-shot new study note intent: enter EditOnly, place cursor after "# Title\n\n", and focus once.
+    LaunchedEffect(pageId, autoFocusNewDoc) {
+        if (autoFocusNewDoc) {
+            if (layoutMode != DocumentLayoutMode.EditOnly) {
+                onLayoutModeChange(DocumentLayoutMode.EditOnly)
+            }
+            val cursorPos = markdown.length
+            updateEditorValue(TextFieldValue(markdown, TextRange(cursorPos)))
+            onAutoFocusConsumed()
+            withFrameNanos { }
+            runCatching { editorFocusRequester.requestFocus() }
+        }
+    }
+
     val compactBottomInset = LocalSaltCompactBottomBarInset.current
     val effectiveLayout = if (isCompact && layoutMode == DocumentLayoutMode.Split) {
-        DocumentLayoutMode.PreviewOnly
+        if (isEditorFocused || autoFocusNewDoc) DocumentLayoutMode.EditOnly else DocumentLayoutMode.PreviewOnly
     } else {
         layoutMode
     }
@@ -272,11 +305,11 @@ fun DocumentEditorView(
     val outlineHeadings = remember(markdown) { parseDocumentOutlineHeadings(markdown) }
     val haloPayload = resolveDocumentTextHaloPayload(textFieldValue)
 
-    fun jumpToOutlineHeading(heading: DocumentOutlineHeading) {
+    fun jumpToLineIndex(lineIndex: Int) {
         val text = textFieldValue.text
         var offset = 0
         var line = 0
-        while (line < heading.lineIndex && offset < text.length) {
+        while (line < lineIndex && offset < text.length) {
             val nl = text.indexOf('\n', offset)
             if (nl < 0) {
                 offset = text.length
@@ -291,6 +324,16 @@ fun DocumentEditorView(
             onLayoutModeChange(if (isCompact) DocumentLayoutMode.EditOnly else DocumentLayoutMode.Split)
         }
         runCatching { editorFocusRequester.requestFocus() }
+    }
+
+    fun jumpToOutlineHeading(heading: DocumentOutlineHeading) {
+        jumpToLineIndex(heading.lineIndex)
+    }
+
+    LaunchedEffect(externalJumpLine) {
+        val line = externalJumpLine ?: return@LaunchedEffect
+        jumpToLineIndex(line)
+        onExternalJumpConsumed()
     }
 
     Box(
@@ -320,13 +363,18 @@ fun DocumentEditorView(
                 DocumentContentBody(
                     client = client,
                     pageId = pageId,
+                    pageTitle = pageTitle,
                     textFieldValue = textFieldValue,
                     editorFocusRequester = editorFocusRequester,
+                    onEditorFocusChanged = { isEditorFocused = it },
                     syncVersion = syncVersion,
                     stylusOnlyMode = stylusOnlyMode,
                     isCompact = isCompact,
-                    effectiveLayout = effectiveLayout,
-                    centeredMaxWidth = effectiveLayout != DocumentLayoutMode.Split,
+                    windowTier = windowTier,
+                    requestedLayout = layoutMode,
+                    isNewOrEditing = isEditorFocused || autoFocusNewDoc,
+                    useMonoSource = useMonoSource,
+                    readingFace = readingFace,
                     splitRatio = splitRatio,
                     onSplitRatioChange = onSplitRatioChange,
                     onEditorValueChange = ::onEditorValueChange,
@@ -471,25 +519,18 @@ fun DocumentEditorView(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(
-                        start = if (isCompact) 10.dp else 14.dp,
-                        end = if (isCompact) 10.dp else 14.dp,
-                        top = 8.dp,
-                        bottom = if (isCompact && compactBottomInset > 0.dp) 0.dp else 8.dp,
-                    ),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .background(colors.paper),
             ) {
-                // Single unified slim floating capsule document bar (tabs pill + right tools pill)
+                // Calm flat document toolbar row
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp)
+                        .padding(horizontal = if (isCompact) 10.dp else 16.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    SaltFloatingPill(
-                        shape = SaltContours.Pill,
-                        shadowElevation = 3.dp,
-                        modifier = Modifier.weight(1f),
-                    ) {
+                    if (visibleDocs.size > 1) {
                         DocumentTabStrip(
                             documents = visibleDocs,
                             activeDocId = activeDocId,
@@ -498,42 +539,50 @@ fun DocumentEditorView(
                             onCreateDoc = onCreateDoc,
                             onRequestRename = { renamingDoc = it },
                             onRequestDelete = { deletingDoc = it },
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        DocumentTextStyleMenuButton(
+                            readingFace = readingFace,
+                            onSelectReadingFace = onSelectReadingFace,
+                            useMonoSource = useMonoSource,
+                            onToggleMonoSource = onToggleMonoSource,
+                            onApplyParagraph = { action ->
+                                updateEditorValue(applyQuickFormat(textFieldValue, action))
+                                runCatching { editorFocusRequester.requestFocus() }
+                            },
+                        )
+
+                        DocumentOutlineButton(headings = outlineHeadings, onSelectHeading = ::jumpToOutlineHeading)
+
+                        DocumentSaltHaloButton(
+                            payload = haloPayload,
+                            onTrigger = onTriggerTextHalo,
+                        )
+
+                        DocumentLayoutModePill(
+                            effectiveLayout = effectiveLayout,
+                            isCompact = isCompact,
+                            onSelectLayout = onLayoutModeChange,
+                        )
+
+                        DocumentHiddenToolsMenuButton(
+                            stylusOnlyMode = stylusOnlyMode,
+                            onToggleStylusOnly = onToggleStylusOnly,
+                            onInsertInlineCanvas = onInsertInlineCanvas,
                         )
                     }
-
-                    SaltFloatingPill(
-                        shape = SaltContours.Pill,
-                        shadowElevation = 3.dp,
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            DocumentOutlineButton(headings = outlineHeadings, onSelectHeading = ::jumpToOutlineHeading)
-
-                            DocumentSaltHaloButton(
-                                payload = haloPayload,
-                                onTrigger = onTriggerTextHalo,
-                            )
-
-                            DocumentLayoutModePill(
-                                effectiveLayout = effectiveLayout,
-                                isCompact = isCompact,
-                                onSelectLayout = onLayoutModeChange,
-                            )
-
-                            DocumentHiddenToolsMenuButton(
-                                stylusOnlyMode = stylusOnlyMode,
-                                onToggleStylusOnly = onToggleStylusOnly,
-                                onInsertInlineCanvas = onInsertInlineCanvas,
-                            )
-                        }
-                    }
                 }
+                SaltHairlineDivider()
 
-                if (effectiveLayout != DocumentLayoutMode.PreviewOnly) {
+                if (!isCompact && effectiveLayout != DocumentLayoutMode.PreviewOnly) {
                     MarkdownQuickFormatStrip(
                         onFormat = { action ->
                             updateEditorValue(applyQuickFormat(textFieldValue, action))
@@ -546,25 +595,51 @@ fun DocumentEditorView(
                         },
                         onOpenMaterialsTab = onOpenMaterialsTab,
                         onInlineCanvas = onInsertInlineCanvas,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                     )
+                    SaltHairlineDivider()
                 }
 
                 DocumentContentBody(
                     client = client,
                     pageId = pageId,
+                    pageTitle = pageTitle,
                     textFieldValue = textFieldValue,
                     editorFocusRequester = editorFocusRequester,
+                    onEditorFocusChanged = { isEditorFocused = it },
                     syncVersion = syncVersion,
                     stylusOnlyMode = stylusOnlyMode,
                     isCompact = isCompact,
-                    effectiveLayout = effectiveLayout,
-                    centeredMaxWidth = effectiveLayout != DocumentLayoutMode.Split,
+                    windowTier = windowTier,
+                    requestedLayout = layoutMode,
+                    isNewOrEditing = isEditorFocused || autoFocusNewDoc,
+                    useMonoSource = useMonoSource,
+                    readingFace = readingFace,
                     splitRatio = splitRatio,
                     onSplitRatioChange = onSplitRatioChange,
                     onEditorValueChange = ::onEditorValueChange,
                     onInlineStrokePersisted = onInlineStrokePersisted,
-                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(horizontal = if (isCompact) 8.dp else 16.dp, vertical = 8.dp),
                 )
+
+                // Mobile compact bottom formatting strip with IME tracking & 6-target cap at 320dp
+                if (isCompact && effectiveLayout != DocumentLayoutMode.PreviewOnly) {
+                    CompactEditorBottomBar(
+                        onFormat = { action ->
+                            updateEditorValue(applyQuickFormat(textFieldValue, action))
+                            runCatching { editorFocusRequester.requestFocus() }
+                        },
+                        onInlineCanvas = onInsertInlineCanvas,
+                        onSwitchToPreview = { onLayoutModeChange(DocumentLayoutMode.PreviewOnly) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .imePadding()
+                            .padding(bottom = compactBottomInset),
+                    )
+                }
             }
         }
     }
@@ -598,13 +673,18 @@ fun DocumentEditorView(
 private fun DocumentContentBody(
     client: SaltNoteClient,
     pageId: String,
+    pageTitle: String,
     textFieldValue: TextFieldValue,
     editorFocusRequester: FocusRequester,
+    onEditorFocusChanged: (Boolean) -> Unit,
     syncVersion: Long,
     stylusOnlyMode: Boolean,
     isCompact: Boolean,
-    effectiveLayout: DocumentLayoutMode,
-    centeredMaxWidth: Boolean,
+    windowTier: WindowTier,
+    requestedLayout: DocumentLayoutMode,
+    isNewOrEditing: Boolean,
+    useMonoSource: Boolean,
+    readingFace: ReadingFace,
     splitRatio: Float,
     onSplitRatioChange: (Float) -> Unit,
     onEditorValueChange: (TextFieldValue) -> Unit,
@@ -612,70 +692,82 @@ private fun DocumentContentBody(
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalSaltStrings.current
-    val editorTextStyle = (if (isCompact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge)
-        .copy(
-            fontFamily = SaltTheme.fonts.mono,
-            color = MaterialTheme.colorScheme.onSurface,
+    val colors = SaltTheme.colors
+    val editorTextStyle = if (useMonoSource) {
+        SaltTheme.textStyles.code.copy(color = colors.body)
+    } else {
+        SaltTheme.textStyles.activeReading(readingFace).copy(color = colors.body)
+    }
+
+    BoxWithConstraints(modifier = modifier) {
+        val resolved = resolveDocumentSplitLayout(
+            contentWidthDp = maxWidth.value,
+            tier = windowTier,
+            requested = requestedLayout,
+            savedRatio = splitRatio,
+            isNewOrEditing = isNewOrEditing,
         )
+        val effectiveLayout = resolved.mode
+        val effectiveRatio = resolved.splitRatio
+        val centeredMaxWidth = effectiveLayout != DocumentLayoutMode.Split
 
-    when (effectiveLayout) {
-        DocumentLayoutMode.EditOnly -> {
-            Box(
-                modifier = modifier,
-                contentAlignment = if (centeredMaxWidth) Alignment.TopCenter else Alignment.TopStart,
-            ) {
-                FramelessPaperEditorPane(
-                    textFieldValue = textFieldValue,
-                    editorFocusRequester = editorFocusRequester,
-                    onValueChange = onEditorValueChange,
-                    placeholder = strings.editorPlaceholder,
-                    textStyle = editorTextStyle,
-                    modifier = (if (centeredMaxWidth) Modifier.widthIn(max = 780.dp) else Modifier)
-                        .fillMaxWidth()
-                        .fillMaxHeight(),
-                )
+        when (effectiveLayout) {
+            DocumentLayoutMode.EditOnly -> {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = if (centeredMaxWidth) Alignment.TopCenter else Alignment.TopStart,
+                ) {
+                    FramelessPaperEditorPane(
+                        textFieldValue = textFieldValue,
+                        editorFocusRequester = editorFocusRequester,
+                        onFocusChanged = onEditorFocusChanged,
+                        onValueChange = onEditorValueChange,
+                        placeholder = strings.editorPlaceholder,
+                        textStyle = editorTextStyle,
+                        modifier = (if (centeredMaxWidth) Modifier.widthIn(max = 780.dp) else Modifier)
+                            .fillMaxWidth()
+                            .fillMaxHeight(),
+                    )
+                }
             }
-        }
-        DocumentLayoutMode.PreviewOnly -> {
-            Box(
-                modifier = modifier,
-                contentAlignment = if (centeredMaxWidth) Alignment.TopCenter else Alignment.TopStart,
-            ) {
-                DocumentPreviewPane(
-                    client = client,
-                    pageId = pageId,
-                    markdown = textFieldValue.text,
-                    syncVersion = syncVersion,
-                    stylusOnlyMode = stylusOnlyMode,
-                    readOnlyInlineCanvas = isCompact,
-                    onInlineStrokePersisted = onInlineStrokePersisted,
-                    modifier = (if (centeredMaxWidth) Modifier.widthIn(max = 780.dp) else Modifier)
-                        .fillMaxWidth()
-                        .fillMaxHeight(),
-                )
+            DocumentLayoutMode.PreviewOnly -> {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = if (centeredMaxWidth) Alignment.TopCenter else Alignment.TopStart,
+                ) {
+                    DocumentPreviewPane(
+                        client = client,
+                        pageId = pageId,
+                        pageTitle = pageTitle,
+                        markdown = textFieldValue.text,
+                        syncVersion = syncVersion,
+                        stylusOnlyMode = stylusOnlyMode,
+                        readOnlyInlineCanvas = isCompact,
+                        onInlineStrokePersisted = onInlineStrokePersisted,
+                        modifier = (if (centeredMaxWidth) Modifier.widthIn(max = 780.dp) else Modifier)
+                            .fillMaxWidth()
+                            .fillMaxHeight(),
+                    )
+                }
             }
-        }
-        DocumentLayoutMode.Split -> {
-            val clampedRatio = splitRatio.coerceIn(0.28f, 0.72f)
-            val density = LocalDensity.current
-            val latestRatio by rememberUpdatedState(clampedRatio)
-            val latestOnRatioChange by rememberUpdatedState(onSplitRatioChange)
-
-            BoxWithConstraints(modifier = modifier) {
-                val totalWidthPx = with(density) { maxWidth.toPx().coerceAtLeast(320f) }
+            DocumentLayoutMode.Split -> {
+                val density = LocalDensity.current
+                val latestRatio by rememberUpdatedState(effectiveRatio)
+                val latestOnRatioChange by rememberUpdatedState(onSplitRatioChange)
+                val totalWidthPx = with(density) { (maxWidth - 12.dp).toPx().coerceAtLeast(320f) }
                 Row(modifier = Modifier.fillMaxSize()) {
                     FramelessPaperEditorPane(
                         textFieldValue = textFieldValue,
                         editorFocusRequester = editorFocusRequester,
+                        onFocusChanged = onEditorFocusChanged,
                         onValueChange = onEditorValueChange,
                         placeholder = strings.editorPlaceholder,
                         textStyle = editorTextStyle,
                         modifier = Modifier
-                            .weight(clampedRatio)
+                            .weight(effectiveRatio)
                             .fillMaxHeight(),
                     )
 
-                    // Interactive Split Drag Handle
                     Box(
                         modifier = Modifier
                             .width(12.dp)
@@ -693,27 +785,28 @@ private fun DocumentContentBody(
                             modifier = Modifier
                                 .width(1.dp)
                                 .fillMaxHeight()
-                                .background(SaltTheme.colors.hairlineDivider),
+                                .background(colors.divider),
                         )
                         Box(
                             modifier = Modifier
                                 .width(4.dp)
                                 .height(36.dp)
-                                .clip(SaltContours.Pill)
-                                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)),
+                                .clip(SaltContours.Micro)
+                                .background(colors.controlLine.copy(alpha = 0.55f)),
                         )
                     }
 
                     DocumentPreviewPane(
                         client = client,
                         pageId = pageId,
+                        pageTitle = pageTitle,
                         markdown = textFieldValue.text,
                         syncVersion = syncVersion,
                         stylusOnlyMode = stylusOnlyMode,
                         readOnlyInlineCanvas = false,
                         onInlineStrokePersisted = onInlineStrokePersisted,
                         modifier = Modifier
-                            .weight(1f - clampedRatio)
+                            .weight(1f - effectiveRatio)
                             .fillMaxHeight(),
                     )
                 }
@@ -726,16 +819,18 @@ private fun DocumentContentBody(
 private fun FramelessPaperEditorPane(
     textFieldValue: TextFieldValue,
     editorFocusRequester: FocusRequester,
+    onFocusChanged: (Boolean) -> Unit,
     onValueChange: (TextFieldValue) -> Unit,
     placeholder: String,
     textStyle: androidx.compose.ui.text.TextStyle,
     modifier: Modifier = Modifier,
 ) {
+    val colors = SaltTheme.colors
     Surface(
         modifier = modifier,
-        color = SaltTheme.colors.surfaceSection,
-        shape = SaltContours.Card,
-        border = BorderStroke(1.dp, SaltTheme.colors.cardBorderSubtle),
+        color = colors.paper,
+        shape = SaltContours.Block,
+        border = BorderStroke(1.dp, colors.divider),
     ) {
         Box(
             modifier = Modifier
@@ -745,22 +840,223 @@ private fun FramelessPaperEditorPane(
                     start = 24.dp,
                     end = 24.dp,
                     top = 20.dp,
-                    bottom = 20.dp + LocalSaltCompactBottomBarInset.current,
+                    bottom = 24.dp + LocalSaltCompactBottomBarInset.current,
                 ),
         ) {
             if (textFieldValue.text.isEmpty()) {
                 Text(
                     text = placeholder,
-                    style = textStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)),
+                    style = textStyle.copy(color = colors.tertiary),
                 )
             }
             BasicTextField(
                 value = textFieldValue,
                 onValueChange = onValueChange,
                 textStyle = textStyle,
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                modifier = Modifier.fillMaxWidth().focusRequester(editorFocusRequester),
+                cursorBrush = SolidColor(colors.link),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(editorFocusRequester)
+                    .onFocusChanged { onFocusChanged(it.isFocused) },
             )
+        }
+    }
+}
+
+@Composable
+private fun DocumentTextStyleMenuButton(
+    readingFace: ReadingFace,
+    onSelectReadingFace: (ReadingFace) -> Unit,
+    useMonoSource: Boolean,
+    onToggleMonoSource: (Boolean) -> Unit,
+    onApplyParagraph: (QuickFormatAction) -> Unit,
+) {
+    val strings = LocalSaltStrings.current
+    val v4 = strings.v4Strings
+    val colors = SaltTheme.colors
+    var expanded by remember { mutableStateOf(false) }
+
+    Box {
+        SaltCompactSurface(
+            onClick = { expanded = true },
+            shape = SaltContours.Control,
+            color = if (expanded) colors.selected else Color.Transparent,
+            contentColor = if (expanded) colors.onSelected else colors.secondary,
+        ) {
+            Text(
+                text = "Aa",
+                style = SaltTheme.textStyles.uiBody.copy(fontWeight = FontWeight.SemiBold),
+                modifier = Modifier
+                    .semantics { contentDescription = v4.textStyleMenuTitle }
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+            )
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            Text(
+                text = v4.readingFaceTitle,
+                style = SaltTheme.textStyles.meta,
+                color = colors.tertiary,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            )
+            DropdownMenuItem(
+                text = { Text(v4.readingFaceSans) },
+                trailingIcon = if (readingFace == ReadingFace.Sans) {
+                    { Icon(Icons.Rounded.Check, null, modifier = Modifier.size(16.dp), tint = colors.primary) }
+                } else null,
+                onClick = {
+                    expanded = false
+                    onSelectReadingFace(ReadingFace.Sans)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(v4.readingFaceSerif) },
+                trailingIcon = if (readingFace == ReadingFace.Serif) {
+                    { Icon(Icons.Rounded.Check, null, modifier = Modifier.size(16.dp), tint = colors.primary) }
+                } else null,
+                onClick = {
+                    expanded = false
+                    onSelectReadingFace(ReadingFace.Serif)
+                },
+            )
+            SaltHairlineDivider()
+            DropdownMenuItem(
+                text = { Text(v4.editorStyleReading) },
+                trailingIcon = if (!useMonoSource) {
+                    { Icon(Icons.Rounded.Check, null, modifier = Modifier.size(16.dp), tint = colors.primary) }
+                } else null,
+                onClick = {
+                    expanded = false
+                    onToggleMonoSource(false)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(v4.editorStyleMono) },
+                trailingIcon = if (useMonoSource) {
+                    { Icon(Icons.Rounded.Check, null, modifier = Modifier.size(16.dp), tint = colors.primary) }
+                } else null,
+                onClick = {
+                    expanded = false
+                    onToggleMonoSource(true)
+                },
+            )
+            SaltHairlineDivider()
+            Text(
+                text = v4.paragraphStyleSection,
+                style = SaltTheme.textStyles.meta,
+                color = colors.tertiary,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            )
+            DropdownMenuItem(
+                text = { Text(strings.formatHeading) },
+                onClick = {
+                    expanded = false
+                    onApplyParagraph(QuickFormatAction.Heading)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(strings.formatList) },
+                onClick = {
+                    expanded = false
+                    onApplyParagraph(QuickFormatAction.BulletList)
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompactEditorBottomBar(
+    onFormat: (QuickFormatAction) -> Unit,
+    onInlineCanvas: () -> Unit,
+    onSwitchToPreview: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val strings = LocalSaltStrings.current
+    val v4 = strings.v4Strings
+    val labels = strings.v05BetaStrings
+    val colors = SaltTheme.colors
+    var moreExpanded by remember { mutableStateOf(false) }
+
+    Surface(
+        modifier = modifier,
+        color = colors.dock,
+        tonalElevation = 0.dp,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            SaltHairlineDivider()
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val maxTargets = (maxWidth.value / 48f).toInt().coerceIn(4, 6)
+                val primaryTools = listOf(
+                    Triple(Icons.Rounded.Title, strings.formatHeading, QuickFormatAction.Heading),
+                    Triple(Icons.Rounded.FormatBold, strings.formatBold, QuickFormatAction.Bold),
+                    Triple(Icons.AutoMirrored.Rounded.FormatListBulleted, strings.formatList, QuickFormatAction.BulletList),
+                    Triple(Icons.Rounded.Functions, strings.formatMath, QuickFormatAction.DisplayMath),
+                    Triple(Icons.Rounded.Code, strings.formatCode, QuickFormatAction.CodeBlock),
+                )
+                val visibleCount = (maxTargets - 1).coerceAtMost(primaryTools.size)
+                val visibleTools = primaryTools.take(visibleCount)
+                val overflowTools = primaryTools.drop(visibleCount)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                ) {
+                    visibleTools.forEach { (icon, desc, action) ->
+                        IconButton(
+                            onClick = { onFormat(action) },
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Icon(icon, contentDescription = desc, tint = colors.body, modifier = Modifier.size(20.dp))
+                        }
+                    }
+                    Box {
+                        IconButton(
+                            onClick = { moreExpanded = true },
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Icon(Icons.Rounded.MoreVert, contentDescription = strings.moreActionsDesc, tint = colors.body, modifier = Modifier.size(20.dp))
+                        }
+                        DropdownMenu(expanded = moreExpanded, onDismissRequest = { moreExpanded = false }) {
+                            overflowTools.forEach { (icon, desc, action) ->
+                                DropdownMenuItem(
+                                    text = { Text(desc) },
+                                    leadingIcon = { Icon(icon, null, modifier = Modifier.size(18.dp)) },
+                                    onClick = {
+                                        moreExpanded = false
+                                        onFormat(action)
+                                    },
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text(labels.formatItalic) },
+                                leadingIcon = { Icon(Icons.Rounded.FormatItalic, null, modifier = Modifier.size(18.dp)) },
+                                onClick = {
+                                    moreExpanded = false
+                                    onFormat(QuickFormatAction.Italic)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(strings.insertInlineCanvas) },
+                                leadingIcon = { Icon(Icons.Rounded.Draw, null, modifier = Modifier.size(18.dp)) },
+                                onClick = {
+                                    moreExpanded = false
+                                    onInlineCanvas()
+                                },
+                            )
+                            SaltHairlineDivider()
+                            DropdownMenuItem(
+                                text = { Text(v4.mobilePreviewAction) },
+                                leadingIcon = { Icon(Icons.Rounded.Preview, null, modifier = Modifier.size(18.dp)) },
+                                onClick = {
+                                    moreExpanded = false
+                                    onSwitchToPreview()
+                                },
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -772,11 +1068,12 @@ private fun MarkdownQuickFormatStrip(
     onInsertMaterialLink: (MaterialItemViewDto) -> Unit,
     onOpenMaterialsTab: () -> Unit,
     onInlineCanvas: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val strings = LocalSaltStrings.current
     val labels = strings.v05BetaStrings
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1218,6 +1515,7 @@ private fun DocumentHiddenToolsMenuButton(
 private fun DocumentPreviewPane(
     client: SaltNoteClient,
     pageId: String,
+    pageTitle: String,
     markdown: String,
     syncVersion: Long,
     stylusOnlyMode: Boolean,
@@ -1225,11 +1523,12 @@ private fun DocumentPreviewPane(
     onInlineStrokePersisted: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = SaltTheme.colors
     Surface(
         modifier = modifier,
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        shape = MaterialTheme.shapes.medium,
-        border = BorderStroke(1.dp, SaltTheme.colors.hairlineDivider),
+        color = colors.paper,
+        shape = SaltContours.Block,
+        border = BorderStroke(1.dp, colors.divider),
     ) {
         val segments = remember(markdown) { parseDocumentSegments(markdown) }
         Column(
@@ -1237,17 +1536,27 @@ private fun DocumentPreviewPane(
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(
-                    start = 22.dp,
-                    end = 22.dp,
+                    start = 24.dp,
+                    end = 24.dp,
                     top = 20.dp,
-                    bottom = 20.dp + LocalSaltCompactBottomBarInset.current,
+                    bottom = 24.dp + LocalSaltCompactBottomBarInset.current,
                 ),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            var dedupedFirstTextBlock = false
             segments.forEach { seg ->
                 when (seg) {
                     is MarkdownSegment.TextBlock -> {
-                        MarkdownLinesPreview(seg.lines)
+                        val titleToDedupe = if (!dedupedFirstTextBlock) {
+                            dedupedFirstTextBlock = true
+                            pageTitle
+                        } else {
+                            null
+                        }
+                        MarkdownLinesPreview(
+                            lines = seg.lines,
+                            dedupeHeadingTitle = titleToDedupe,
+                        )
                     }
                     is MarkdownSegment.InlineCanvasBlock -> {
                         InlineEmbeddedCanvasBlock(

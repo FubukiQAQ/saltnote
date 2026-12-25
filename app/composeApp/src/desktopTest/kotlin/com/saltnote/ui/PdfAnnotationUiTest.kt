@@ -337,6 +337,7 @@ class PdfAnnotationUiTest {
                     assertEquals(2, reader.edits.visibleInk.size)
                     onNodeWithTag("pdf-ink-status").assertTextEquals(labels.retry)
                     onNodeWithContentDescription(labels.nextPage).performClick()
+                    waitUntil(timeoutMillis = 8_000) { reader.edits.navigationBlocked }
                     onNodeWithText(labels.pendingInk).assertIsDisplayed()
                     assertEquals(0, reader.pageIndex)
                     onNodeWithText(labels.stayHere).performClick()
@@ -402,6 +403,7 @@ class PdfAnnotationUiTest {
                         ink.performTouchInput { swipe(center - Offset(25f, 0f), center + Offset(25f, 0f)) }
                         waitUntil(timeoutMillis = 8_000) { app.materialStudyState.reader!!.edits.saveStatus == InkSaveStatus.Retry }
                         runOnIdle { app.requestSwitchVaultDirectory(next) {} }
+                        waitUntil(timeoutMillis = 8_000) { app.materialStudyState.reader!!.edits.navigationBlocked }
                         onNodeWithText(labels.pendingInk).assertIsDisplayed()
                         assertEquals(native.vaultPath, app.client.vaultPath)
                         fail.set(false)

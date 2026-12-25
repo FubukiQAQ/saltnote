@@ -631,10 +631,10 @@ pub(crate) fn preserve_wal_forensics(paths: &VaultPaths) -> SaltResult<PathBuf> 
     let dir = paths.local_dir().join("forensics");
     fs::create_dir_all(&dir).map_err(io_error)?;
     let copy = dir.join(format!("wal_{}_{}.bin", now_utc_ms(), new_ulid()));
-    fs::copy(paths.wal_path(), &copy).map_err(io_error)?;
-    File::open(&copy)
-        .and_then(|f| f.sync_all())
-        .map_err(io_error)?;
+    let mut src = File::open(paths.wal_path()).map_err(io_error)?;
+    let mut dst = File::create(&copy).map_err(io_error)?;
+    std::io::copy(&mut src, &mut dst).map_err(io_error)?;
+    dst.sync_all().map_err(io_error)?;
     Ok(copy)
 }
 
@@ -1030,7 +1030,10 @@ struct CheckpointManifest {
 struct PrivateDirectory(PathBuf);
 impl PrivateDirectory {
     fn new(path: PathBuf) -> SaltResult<Self> {
+        #[cfg(unix)]
         let mut builder = fs::DirBuilder::new();
+        #[cfg(not(unix))]
+        let builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
@@ -1070,10 +1073,10 @@ fn checkpoint_files(root: &Path) -> SaltResult<Vec<BackupEntryMeta>> {
             .map_err(verification)?
             .to_str()
             .ok_or_else(|| verification("Non-UTF8 checkpoint path"))?;
+        let rel = rel.replace(std::path::MAIN_SEPARATOR, "/");
         if rel.contains('\\') {
             return Err(verification("Unsafe checkpoint path"));
         }
-        let rel = rel.replace(std::path::MAIN_SEPARATOR, "/");
         if rel == ".saltnote/local/maintenance.lock"
             || rel == ".saltnote/local/writer.lock"
             || rel.ends_with(".sqlite-shm")
@@ -1103,10 +1106,10 @@ fn copy_checkpoint_files(
         // Paths are produced from the filesystem, or verified against that exact listing.
         let out = dest.join(&entry.path);
         fs::create_dir_all(out.parent().unwrap()).map_err(io_error)?;
-        fs::copy(source.join(&entry.path), &out).map_err(io_error)?;
-        File::open(&out)
-            .and_then(|f| f.sync_all())
-            .map_err(io_error)?;
+        let mut src = File::open(source.join(&entry.path)).map_err(io_error)?;
+        let mut dst = File::create(&out).map_err(io_error)?;
+        std::io::copy(&mut src, &mut dst).map_err(io_error)?;
+        dst.sync_all().map_err(io_error)?;
         if file_digest(&out)? != (entry.size_bytes, entry.sha256.clone()) {
             return Err(SaltError::SourceChanged(
                 "Checkpoint source file changed".into(),
@@ -1233,6 +1236,14 @@ pub fn rollback_upgrade_checkpoint(
     let temp_paths = VaultPaths::new(&temp.0);
     let _new_writer = lock_writer(&temp_paths)?;
     let _new_lock = lock_maintenance_file(&temp_paths, true)?;
+    #[cfg(windows)]
+    {
+        // Windows forbids renaming directories while lock handles inside them remain open.
+        drop(_new_lock);
+        drop(_new_writer);
+        drop(_lock);
+        drop(_writer);
+    }
     // Keep the pre-rollback vault intact as a separate recovery copy.
     let old = parent.join(format!(".saltnote-pre-rollback-{}", new_ulid()));
     fs::rename(&root, &old).map_err(io_error)?;
